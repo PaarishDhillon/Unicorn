@@ -1,0 +1,616 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { QUICK_REACTIONS, type Attachment, type Message } from '@nexus/shared';
+import {
+  FileText,
+  Hash,
+  MonitorUp,
+  Paperclip,
+  Pencil,
+  PhoneCall,
+  Reply,
+  Send,
+  SmilePlus,
+  Trash2,
+  Users,
+  X
+} from 'lucide-react';
+import { api, resolveAssetUrl } from '../api/client';
+import { useAppStore } from '../store/useAppStore';
+import { Avatar } from './Avatar';
+
+function renderInlineMarkdown(text: string): ReactNode[] {
+  const tokenRegex = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|https?:\/\/[^\s<]+)/g;
+  const parts: ReactNode[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let key = 0;
+
+  while ((match = tokenRegex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push(text.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    if (token.startsWith('**') && token.endsWith('**')) {
+      parts.push(
+        <strong key={key++} className="font-semibold text-white">
+          {token.slice(2, -2)}
+        </strong>
+      );
+    } else if (token.startsWith('*') && token.endsWith('*')) {
+      parts.push(
+        <em key={key++} className="italic">
+          {token.slice(1, -1)}
+        </em>
+      );
+    } else if (token.startsWith('`') && token.endsWith('`')) {
+      parts.push(
+        <code
+          key={key++}
+          className="rounded bg-[#1e1f22] px-1.5 py-0.5 font-mono text-[13px] text-[#e8eaed]"
+        >
+          {token.slice(1, -1)}
+        </code>
+      );
+    } else if (token.startsWith('http://') || token.startsWith('https://')) {
+      parts.push(
+        <a
+          key={key++}
+          href={token}
+          target="_blank"
+          rel="noreferrer"
+          className="text-[#00a8fc] hover:underline break-all"
+        >
+          {token}
+        </a>
+      );
+    }
+    lastIndex = match.index + token.length;
+  }
+
+  if (lastIndex < text.length) {
+    parts.push(text.slice(lastIndex));
+  }
+  return parts;
+}
+
+function RichMessageContent({ content }: { content: string }) {
+  const segments = content.split(/(```[\s\S]*?```)/g);
+  return (
+    <div className="space-y-1.5 text-[15px] leading-relaxed text-[#dbdee1] break-words">
+      {segments.map((seg, i) => {
+        if (seg.startsWith('```') && seg.endsWith('```')) {
+          const inner = seg.slice(3, -3).replace(/^[a-zA-Z0-9_-]+\n/, '');
+          return (
+            <pre
+              key={i}
+              className="overflow-x-auto rounded-lg border border-white/10 bg-[#1e1f22] p-3 font-mono text-[13px] text-[#e8eaed]"
+            >
+              <code>{inner}</code>
+            </pre>
+          );
+        }
+        return (
+          <p key={i} className="whitespace-pre-wrap">
+            {renderInlineMarkdown(seg)}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
+export function ChatArea() {
+  const {
+    user,
+    serverUrl,
+    viewMode,
+    servers,
+    activeServerId,
+    activeTextChannelId,
+    dmThreads,
+    messagesByChannel,
+    typingByChannel,
+    replyingTo,
+    voiceChannelId,
+    showMemberList,
+    setReplyingTo,
+    sendMessage,
+    editMessage,
+    deleteMessage,
+    toggleReaction,
+    emitTyping,
+    toggleMemberList,
+    setShowVoiceStage,
+    startDirectCall,
+    showToast
+  } = useAppStore();
+
+  const [input, setInput] = useState('');
+  const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState('');
+  const [reactionPickerFor, setReactionPickerFor] = useState<string | null>(null);
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const currentServer = servers.find((s) => s.server.id === activeServerId) ?? null;
+  const activeChannel =
+    currentServer?.channels.find((c) => c.id === activeTextChannelId) ?? null;
+  const activeDmThread =
+    dmThreads.find((t) => t.channelId === activeTextChannelId) ?? null;
+
+  const messages = activeTextChannelId ? messagesByChannel[activeTextChannelId] ?? [] : [];
+  const typingUsers = useMemo(() => {
+    if (!activeTextChannelId) return [];
+    const now = Date.now();
+    return (typingByChannel[activeTextChannelId] ?? []).filter((t) => t.expiresAt > now);
+  }, [activeTextChannelId, typingByChannel]);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [activeTextChannelId, messages.length]);
+
+  async function handleFileSelect(files: FileList | null) {
+    if (!files || files.length === 0) return;
+    setUploading(true);
+    try {
+      const uploaded: Attachment[] = [];
+      for (const file of Array.from(files)) {
+        const { attachment } = await api.uploadFile(file);
+        uploaded.push(attachment);
+      }
+      setPendingAttachments((prev) => [...prev, ...uploaded]);
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function handleSend() {
+    if (!input.trim() && pendingAttachments.length === 0) return;
+    const text = input;
+    const atts = pendingAttachments;
+    setInput('');
+    setPendingAttachments([]);
+    try {
+      await sendMessage(text, atts);
+    } catch (err) {
+      setInput(text);
+      setPendingAttachments(atts);
+      showToast((err as Error).message, 'error');
+    }
+  }
+
+  function handleSaveEdit(msg: Message) {
+    if (!editDraft.trim()) return;
+    editMessage(msg.id, editDraft.trim());
+    setEditingId(null);
+    setEditDraft('');
+  }
+
+  const headerTitle = activeDmThread
+    ? activeDmThread.peer.displayName
+    : activeChannel
+      ? activeChannel.name
+      : 'Chat';
+
+  return (
+    <div
+      className="flex h-full flex-1 flex-col bg-[#313338] min-w-0"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault();
+        void handleFileSelect(e.dataTransfer.files);
+      }}
+    >
+      {/* Header */}
+      <header className="flex h-12 shrink-0 items-center justify-between border-b border-[#1f2023] px-4">
+        <div className="flex min-w-0 items-center gap-2.5">
+          {activeDmThread ? (
+            <Avatar user={activeDmThread.peer} size="xs" />
+          ) : (
+            <Hash className="h-5 w-5 shrink-0 text-[#80848e]" />
+          )}
+          <span className="truncate font-bold text-white">{headerTitle}</span>
+          {activeChannel?.topic && (
+            <span className="hidden truncate border-l border-white/10 pl-2.5 text-xs text-[#949ba4] md:inline">
+              {activeChannel.topic}
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {voiceChannelId && (
+            <button
+              type="button"
+              onClick={() => setShowVoiceStage(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#23a55a]/20 px-2.5 py-1 text-xs font-semibold text-[#3ba55d] hover:bg-[#23a55a]/30 cursor-pointer"
+            >
+              <MonitorUp className="h-3.5 w-3.5" />
+              View Voice / Stream
+            </button>
+          )}
+          {activeDmThread && (
+            <button
+              type="button"
+              onClick={() =>
+                startDirectCall(activeDmThread.peer.id, activeDmThread.channelId)
+              }
+              title="Start Voice & Stream Call"
+              className="rounded-lg p-1.5 text-[#b5bac1] hover:bg-white/10 hover:text-white cursor-pointer"
+            >
+              <PhoneCall className="h-4 w-4" />
+            </button>
+          )}
+          {viewMode === 'server' && (
+            <button
+              type="button"
+              onClick={toggleMemberList}
+              title="Toggle Member List"
+              className={`rounded-lg p-1.5 transition cursor-pointer ${
+                showMemberList ? 'text-white bg-white/10' : 'text-[#b5bac1] hover:bg-white/10'
+              }`}
+            >
+              <Users className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Messages Feed */}
+      <div className="flex-1 overflow-y-auto px-4 py-4 space-y-1">
+        {messages.length === 0 && (
+          <div className="py-10 text-center">
+            <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-[#404249] text-white">
+              <Hash className="h-7 w-7" />
+            </div>
+            <h3 className="text-lg font-bold text-white">Welcome to #{headerTitle}!</h3>
+            <p className="mt-1 text-sm text-[#949ba4]">
+              Start the conversation or drop images, videos, and clips directly here.
+            </p>
+          </div>
+        )}
+
+        {messages.map((msg, idx) => {
+          const prev = idx > 0 ? messages[idx - 1] : null;
+          const isGrouped =
+            prev &&
+            prev.authorId === msg.authorId &&
+            !msg.replyTo &&
+            msg.createdAt - prev.createdAt < 5 * 60 * 1000;
+          const isOwn = msg.authorId === user?.id;
+          const timeStr = new Date(msg.createdAt).toLocaleTimeString([], {
+            hour: '2-digit',
+            minute: '2-digit'
+          });
+
+          return (
+            <div
+              key={msg.id}
+              className={`group relative rounded-md px-2 py-1 hover:bg-[#2e3035] ${
+                isGrouped ? 'mt-0' : 'mt-3 pt-1'
+              }`}
+            >
+              {/* Hover Action Toolbar */}
+              <div className="absolute -top-3 right-3 hidden items-center gap-0.5 rounded-lg border border-white/10 bg-[#232428] p-0.5 shadow-lg group-hover:flex z-10">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setReactionPickerFor(reactionPickerFor === msg.id ? null : msg.id)
+                  }
+                  title="Add Reaction"
+                  className="rounded p-1.5 text-[#b5bac1] hover:bg-white/10 hover:text-white cursor-pointer"
+                >
+                  <SmilePlus className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReplyingTo(msg)}
+                  title="Reply"
+                  className="rounded p-1.5 text-[#b5bac1] hover:bg-white/10 hover:text-white cursor-pointer"
+                >
+                  <Reply className="h-3.5 w-3.5" />
+                </button>
+                {isOwn && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingId(msg.id);
+                        setEditDraft(msg.content);
+                      }}
+                      title="Edit"
+                      className="rounded p-1.5 text-[#b5bac1] hover:bg-white/10 hover:text-white cursor-pointer"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => deleteMessage(msg.id, msg.channelId)}
+                      title="Delete"
+                      className="rounded p-1.5 text-[#f23f43] hover:bg-[#f23f43]/15 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {reactionPickerFor === msg.id && (
+                <div className="absolute right-3 top-6 z-20 flex gap-1 rounded-xl border border-white/10 bg-[#1e1f22] p-1.5 shadow-xl">
+                  {QUICK_REACTIONS.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() => {
+                        toggleReaction(msg.id, msg.channelId, emoji);
+                        setReactionPickerFor(null);
+                      }}
+                      className="rounded p-1 text-base hover:bg-white/10 cursor-pointer"
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Quoted Reply */}
+              {msg.replyTo && (
+                <div className="mb-1 flex items-center gap-2 pl-12 text-xs text-[#949ba4]">
+                  <span className="h-2 w-4 rounded-tl border-l-2 border-t-2 border-[#4e5058]" />
+                  <span className="font-semibold text-[#dbdee1]">{msg.replyTo.authorName}</span>
+                  <span className="truncate">{msg.replyTo.content}</span>
+                </div>
+              )}
+
+              <div className="flex items-start gap-3">
+                {isGrouped ? (
+                  <span className="w-9 shrink-0 pt-1 text-center text-[10px] text-transparent group-hover:text-[#949ba4] select-none">
+                    {timeStr}
+                  </span>
+                ) : (
+                  <div className="pt-0.5">
+                    <Avatar user={msg.author} size="md" showPresence={false} />
+                  </div>
+                )}
+
+                <div className="min-w-0 flex-1">
+                  {!isGrouped && (
+                    <div className="flex items-baseline gap-2">
+                      <span className="font-semibold text-white">{msg.author.displayName}</span>
+                      <span className="text-[11px] text-[#949ba4]">{timeStr}</span>
+                    </div>
+                  )}
+
+                  {editingId === msg.id ? (
+                    <div className="mt-1 space-y-1.5">
+                      <input
+                        type="text"
+                        value={editDraft}
+                        onChange={(e) => setEditDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleSaveEdit(msg);
+                          if (e.key === 'Escape') setEditingId(null);
+                        }}
+                        autoFocus
+                        className="w-full rounded-lg bg-[#383a40] px-3 py-1.5 text-sm text-white outline-none ring-1 ring-[#5865f2]"
+                      />
+                      <div className="flex gap-2 text-xs text-[#949ba4]">
+                        <button
+                          type="button"
+                          onClick={() => handleSaveEdit(msg)}
+                          className="text-[#00a8fc] hover:underline cursor-pointer"
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingId(null)}
+                          className="hover:underline cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    msg.content && (
+                      <div className="flex items-baseline gap-1.5">
+                        <RichMessageContent content={msg.content} />
+                        {msg.editedAt && (
+                          <span className="text-[10px] text-[#949ba4]">(edited)</span>
+                        )}
+                      </div>
+                    )
+                  )}
+
+                  {/* Attachments */}
+                  {msg.attachments.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {msg.attachments.map((att) => {
+                        const fullUrl = resolveAssetUrl(serverUrl, att.url);
+                        if (att.mimeType.startsWith('image/')) {
+                          return (
+                            <img
+                              key={att.id}
+                              src={fullUrl}
+                              alt={att.filename}
+                              onClick={() => setLightboxUrl(fullUrl)}
+                              className="max-h-72 max-w-sm rounded-lg border border-white/10 object-cover cursor-pointer hover:opacity-95"
+                            />
+                          );
+                        }
+                        if (att.mimeType.startsWith('video/')) {
+                          return (
+                            <video
+                              key={att.id}
+                              src={fullUrl}
+                              controls
+                              className="max-h-72 max-w-md rounded-lg border border-white/10"
+                            />
+                          );
+                        }
+                        return (
+                          <a
+                            key={att.id}
+                            href={fullUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="flex items-center gap-2 rounded-lg border border-white/10 bg-[#2b2d31] px-3 py-2 text-xs text-[#00a8fc] hover:bg-[#35373c]"
+                          >
+                            <FileText className="h-4 w-4 shrink-0" />
+                            <span className="truncate max-w-[200px]">{att.filename}</span>
+                          </a>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Reactions */}
+                  {msg.reactions.length > 0 && (
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {msg.reactions.map((r) => {
+                        const reactedBySelf = user ? r.userIds.includes(user.id) : false;
+                        return (
+                          <button
+                            key={r.emoji}
+                            type="button"
+                            onClick={() => toggleReaction(msg.id, msg.channelId, r.emoji)}
+                            className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-xs transition cursor-pointer ${
+                              reactedBySelf
+                                ? 'border-[#5865f2] bg-[#5865f2]/20 text-white'
+                                : 'border-white/10 bg-[#2b2d31] text-[#b5bac1] hover:border-white/25'
+                            }`}
+                          >
+                            <span>{r.emoji}</span>
+                            <span className="font-semibold">{r.count}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+        <div ref={bottomRef} />
+      </div>
+
+      {/* Composer */}
+      <div className="shrink-0 px-4 pb-4">
+        {typingUsers.length > 0 && (
+          <div className="mb-1 px-1 text-xs text-[#b5bac1]">
+            <span className="font-semibold">
+              {typingUsers.map((t) => t.displayName).join(', ')}
+            </span>{' '}
+            {typingUsers.length === 1 ? 'is' : 'are'} typing...
+          </div>
+        )}
+
+        {replyingTo && (
+          <div className="flex items-center justify-between rounded-t-xl bg-[#2b2d31] px-3.5 py-2 text-xs text-[#b5bac1]">
+            <span>
+              Replying to{' '}
+              <strong className="text-white">{replyingTo.author.displayName}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => setReplyingTo(null)}
+              className="text-[#949ba4] hover:text-white cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
+        {pendingAttachments.length > 0 && (
+          <div className="flex flex-wrap gap-2 bg-[#2b2d31] px-3.5 py-2 border-b border-white/5">
+            {pendingAttachments.map((att) => (
+              <div
+                key={att.id}
+                className="flex items-center gap-2 rounded-lg bg-[#1e1f22] px-2.5 py-1 text-xs text-white"
+              >
+                <span className="truncate max-w-[160px]">{att.filename}</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPendingAttachments((list) => list.filter((x) => x.id !== att.id))
+                  }
+                  className="text-[#949ba4] hover:text-[#f23f43] cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div
+          className={`flex items-center gap-2 bg-[#383a40] px-3 py-2 ${
+            replyingTo || pendingAttachments.length > 0 ? 'rounded-b-xl' : 'rounded-xl'
+          }`}
+        >
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              void handleFileSelect(e.target.files);
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            disabled={uploading}
+            onClick={() => fileInputRef.current?.click()}
+            title="Attach File, Image or Clip (up to 50 MB)"
+            className="rounded-lg p-1.5 text-[#b5bac1] hover:bg-white/10 hover:text-white cursor-pointer"
+          >
+            <Paperclip className={`h-5 w-5 ${uploading ? 'animate-pulse text-[#5865f2]' : ''}`} />
+          </button>
+
+          <textarea
+            rows={1}
+            value={input}
+            onChange={(e) => {
+              setInput(e.target.value);
+              emitTyping();
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                void handleSend();
+              }
+            }}
+            placeholder={`Message ${activeDmThread ? `@${activeDmThread.peer.username}` : `#${headerTitle}`}`}
+            className="max-h-36 flex-1 resize-none bg-transparent text-[15px] text-white placeholder-[#80848e] outline-none"
+          />
+
+          <button
+            type="button"
+            onClick={() => void handleSend()}
+            className="rounded-lg bg-[#5865f2] p-2 text-white transition hover:bg-[#4752c4] cursor-pointer"
+            title="Send Message"
+          >
+            <Send className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Image Lightbox */}
+      {lightboxUrl && (
+        <div
+          onClick={() => setLightboxUrl(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-6"
+        >
+          <img src={lightboxUrl} alt="Preview" className="max-h-full max-w-full rounded-xl" />
+        </div>
+      )}
+    </div>
+  );
+}

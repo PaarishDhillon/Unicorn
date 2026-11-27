@@ -1,0 +1,264 @@
+import type {
+  Attachment,
+  Channel,
+  DmThread,
+  FriendEntry,
+  HostSecuritySettings,
+  Message,
+  PresenceStatus,
+  PublicUser,
+  RegistrationPolicy,
+  Server,
+  ServerDetail,
+  ServerNetworkInfo,
+  VoiceParticipant
+} from '@nexus/shared';
+
+function readStorage(key: string): string | null {
+  if (typeof localStorage === 'undefined') return null;
+  return localStorage.getItem(key);
+}
+
+function writeStorage(key: string, value: string | null): void {
+  if (typeof localStorage === 'undefined') return;
+  if (value) {
+    localStorage.setItem(key, value);
+  } else {
+    localStorage.removeItem(key);
+  }
+}
+
+export function resolveInitialServerUrl(): string {
+  const saved = readStorage('nexus_server_url');
+  if (saved && saved.trim()) return saved.replace(/\/+$/, '');
+  if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
+    return 'http://127.0.0.1:3001';
+  }
+  // In Vite dev or web browser served from server, relative '' works via same-origin / Vite proxy
+  return '';
+}
+
+export function resolveAssetUrl(serverUrl: string, pathOrUrl: string): string {
+  if (!pathOrUrl) return '';
+  if (/^https?:\/\//i.test(pathOrUrl) || pathOrUrl.startsWith('data:') || pathOrUrl.startsWith('blob:')) {
+    return pathOrUrl;
+  }
+  const base = serverUrl.replace(/\/+$/, '');
+  const rel = pathOrUrl.startsWith('/') ? pathOrUrl : `/${pathOrUrl}`;
+  return `${base}${rel}`;
+}
+
+export class NexusApiClient {
+  private serverUrl = resolveInitialServerUrl();
+  private token: string | null = readStorage('nexus_token');
+
+  getServerUrl(): string {
+    return this.serverUrl;
+  }
+
+  setServerUrl(url: string): void {
+    const clean = url.trim().replace(/\/+$/, '');
+    this.serverUrl = clean;
+    writeStorage('nexus_server_url', clean || null);
+  }
+
+  getToken(): string | null {
+    return this.token;
+  }
+
+  setToken(token: string | null): void {
+    this.token = token;
+    writeStorage('nexus_token', token);
+  }
+
+  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const headers = new Headers(init.headers);
+    if (this.token) {
+      headers.set('Authorization', `Bearer ${this.token}`);
+    }
+    if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+
+    const base = this.serverUrl;
+    const res = await fetch(`${base}${path}`, { ...init, headers });
+    const text = await res.text();
+    let json: unknown = {};
+    if (text) {
+      try {
+        json = JSON.parse(text);
+      } catch {
+        json = { error: text };
+      }
+    }
+    if (!res.ok) {
+      const msg =
+        typeof json === 'object' && json !== null && 'error' in json
+          ? String((json as { error: unknown }).error)
+          : `Request failed (${res.status})`;
+      throw new Error(msg);
+    }
+    return json as T;
+  }
+
+  health(overrideUrl?: string): Promise<{ ok: boolean; name: string }> {
+    const target = overrideUrl !== undefined ? overrideUrl.trim().replace(/\/+$/, '') : this.serverUrl;
+    return fetch(`${target}/api/health`).then(async (r) => {
+      if (!r.ok) throw new Error(`Server returned ${r.status}`);
+      return r.json();
+    });
+  }
+
+  getServerInfo(): Promise<ServerNetworkInfo> {
+    return this.request('/api/server-info');
+  }
+
+  getRegistrationPolicy(overrideUrl?: string): Promise<RegistrationPolicy> {
+    const target = overrideUrl !== undefined ? overrideUrl.trim().replace(/\/+$/, '') : this.serverUrl;
+    return fetch(`${target}/api/auth/policy`).then(async (r) => {
+      if (!r.ok) throw new Error(`Server returned ${r.status}`);
+      return r.json();
+    });
+  }
+
+  getHostSecurity(): Promise<HostSecuritySettings> {
+    return this.request('/api/host-security');
+  }
+
+  updateHostSecurity(patch: {
+    requirePasscode?: boolean;
+    regeneratePasscode?: boolean;
+    customPasscode?: string;
+  }): Promise<HostSecuritySettings> {
+    return this.request('/api/host-security', {
+      method: 'PATCH',
+      body: JSON.stringify(patch)
+    });
+  }
+
+  register(payload: {
+    username: string;
+    displayName?: string;
+    password: string;
+    passcode?: string;
+  }): Promise<{ token: string; user: PublicUser }> {
+    return this.request('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  }
+
+  login(payload: { username: string; password: string }): Promise<{ token: string; user: PublicUser }> {
+    return this.request('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  }
+
+  logout(): Promise<{ ok: boolean }> {
+    return this.request('/api/auth/logout', { method: 'POST' });
+  }
+
+  me(): Promise<{ user: PublicUser }> {
+    return this.request('/api/auth/me');
+  }
+
+  updateProfile(payload: {
+    displayName?: string;
+    statusText?: string;
+    presence?: Exclude<PresenceStatus, 'offline'>;
+  }): Promise<{ user: PublicUser }> {
+    return this.request('/api/users/me', {
+      method: 'PATCH',
+      body: JSON.stringify(payload)
+    });
+  }
+
+  listFriends(): Promise<{ friends: FriendEntry[] }> {
+    return this.request('/api/friends');
+  }
+
+  sendFriendRequest(username: string): Promise<{ ok: boolean }> {
+    return this.request('/api/friends/request', {
+      method: 'POST',
+      body: JSON.stringify({ username })
+    });
+  }
+
+  respondFriendRequest(friendshipId: string, accept: boolean): Promise<{ ok: boolean }> {
+    return this.request(`/api/friends/${friendshipId}/respond`, {
+      method: 'POST',
+      body: JSON.stringify({ accept })
+    });
+  }
+
+  listDmThreads(): Promise<{ threads: DmThread[] }> {
+    return this.request('/api/dm');
+  }
+
+  openDm(peerId: string): Promise<{ channel: Channel; peer: PublicUser }> {
+    return this.request('/api/dm/open', {
+      method: 'POST',
+      body: JSON.stringify({ peerId })
+    });
+  }
+
+  listServers(): Promise<{
+    servers: ServerDetail[];
+    voiceStates: Record<string, VoiceParticipant[]>;
+  }> {
+    return this.request('/api/servers');
+  }
+
+  createServer(name: string): Promise<{ detail: ServerDetail }> {
+    return this.request('/api/servers', {
+      method: 'POST',
+      body: JSON.stringify({ name })
+    });
+  }
+
+  joinServer(inviteCode: string): Promise<{ detail: ServerDetail }> {
+    return this.request('/api/servers/join', {
+      method: 'POST',
+      body: JSON.stringify({ inviteCode })
+    });
+  }
+
+  regenerateInvite(serverId: string): Promise<{ server: Server }> {
+    return this.request(`/api/servers/${serverId}/invite/regenerate`, {
+      method: 'POST'
+    });
+  }
+
+  createChannel(
+    serverId: string,
+    payload: { name: string; topic?: string; type: 'text' | 'voice' }
+  ): Promise<{ channel: Channel }> {
+    return this.request(`/api/servers/${serverId}/channels`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  }
+
+  deleteChannel(channelId: string): Promise<{ ok: boolean }> {
+    return this.request(`/api/channels/${channelId}`, {
+      method: 'DELETE'
+    });
+  }
+
+  listMessages(channelId: string, before?: number): Promise<{ messages: Message[] }> {
+    const qs = before ? `?before=${before}` : '';
+    return this.request(`/api/channels/${channelId}/messages${qs}`);
+  }
+
+  uploadFile(file: File): Promise<{ attachment: Attachment }> {
+    const form = new FormData();
+    form.append('file', file);
+    return this.request('/api/upload', {
+      method: 'POST',
+      body: form
+    });
+  }
+}
+
+export const api = new NexusApiClient();

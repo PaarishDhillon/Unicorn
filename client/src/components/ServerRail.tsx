@@ -1,0 +1,101 @@
+import { Compass, MessageSquare, Plus } from 'lucide-react';
+import { useAppStore } from '../store/useAppStore';
+
+export function ServerRail() {
+  const {
+    servers,
+    viewMode,
+    activeServerId,
+    friends,
+    voiceParticipantsByChannel,
+    setViewHome,
+    selectServer,
+    setActiveModal
+  } = useAppStore();
+
+  const incomingCount = friends.filter((f) => f.status === 'pending_incoming').length;
+
+  return (
+    <nav className="flex h-full w-[72px] shrink-0 flex-col items-center gap-2 bg-[#1e1f22] py-3 select-none overflow-y-auto">
+      {/* Home / DMs button */}
+      <div className="relative flex w-full items-center justify-center">
+        {viewMode === 'home' && (
+          <span className="absolute left-0 h-10 w-1 rounded-r-full bg-white" />
+        )}
+        <button
+          type="button"
+          onClick={setViewHome}
+          title="Direct Messages & Friends"
+          className={`relative flex h-12 w-12 items-center justify-center transition-all cursor-pointer ${
+            viewMode === 'home'
+              ? 'rounded-2xl bg-[#5865f2] text-white'
+              : 'rounded-[24px] bg-[#313338] text-[#dbdee1] hover:rounded-2xl hover:bg-[#5865f2] hover:text-white'
+          }`}
+        >
+          <MessageSquare className="h-5 w-5" />
+          {incomingCount > 0 && (
+            <span className="absolute -bottom-1 -right-1 flex h-5 min-w-5 items-center justify-center rounded-full border-2 border-[#1e1f22] bg-[#f23f43] px-1 text-[10px] font-bold text-white">
+              {incomingCount}
+            </span>
+          )}
+        </button>
+      </div>
+
+      <div className="mx-auto my-0.5 h-[2px] w-8 rounded-full bg-[#35373c]" />
+
+      {/* Servers */}
+      {servers.map(({ server, channels }) => {
+        const isActive = viewMode === 'server' && activeServerId === server.id;
+        const initials = server.name
+          .split(/\s+/)
+          .slice(0, 2)
+          .map((w) => w[0]?.toUpperCase() ?? '')
+          .join('');
+        const hasLiveVoice = channels.some(
+          (c) => c.type === 'voice' && (voiceParticipantsByChannel[c.id]?.length ?? 0) > 0
+        );
+
+        return (
+          <div key={server.id} className="relative flex w-full items-center justify-center">
+            {isActive && <span className="absolute left-0 h-10 w-1 rounded-r-full bg-white" />}
+            <button
+              type="button"
+              onClick={() => selectServer(server.id)}
+              title={server.name}
+              style={{ backgroundColor: isActive ? server.iconColor : undefined }}
+              className={`relative flex h-12 w-12 items-center justify-center text-sm font-bold text-white transition-all cursor-pointer ${
+                isActive
+                  ? 'rounded-2xl shadow-lg'
+                  : 'rounded-[24px] bg-[#313338] hover:rounded-2xl hover:bg-[#5865f2]'
+              }`}
+            >
+              {initials}
+              {hasLiveVoice && (
+                <span className="absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 rounded-full border-2 border-[#1e1f22] bg-[#23a55a]" />
+              )}
+            </button>
+          </div>
+        );
+      })}
+
+      {/* Add / Join Server */}
+      <button
+        type="button"
+        onClick={() => setActiveModal('createServer')}
+        title="Create a Server"
+        className="flex h-12 w-12 items-center justify-center rounded-[24px] bg-[#313338] text-[#23a55a] transition-all hover:rounded-2xl hover:bg-[#23a55a] hover:text-white cursor-pointer"
+      >
+        <Plus className="h-5 w-5" />
+      </button>
+
+      <button
+        type="button"
+        onClick={() => setActiveModal('joinServer')}
+        title="Join Server via Invite Code"
+        className="flex h-12 w-12 items-center justify-center rounded-[24px] bg-[#313338] text-[#23a55a] transition-all hover:rounded-2xl hover:bg-[#23a55a] hover:text-white cursor-pointer"
+      >
+        <Compass className="h-5 w-5" />
+      </button>
+    </nav>
+  );
+}

@@ -1,0 +1,22 @@
+{
+  "name": "nexus-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Free, zero-bloat Discord-inspired voice, chat, and native-source 60 FPS P2P streaming app.",
+  "workspaces": [
+    "shared",
+    "server",
+    "client",
+    "electron"
+  ],
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:server": "npm --workspace=server run dev",
+    "dev:client": "npm --workspace=client run dev",
+    "dev:electron": "npm --workspace=electron run dev",
+    "build": "npm --workspace=shared run build && npm --workspace=server run build && npm --workspace=client run build && npm --workspace=electron run build",
+    "start": "npm --workspace=server run start",
+    "start:desktop": "npm --workspace=electron run start",
+    "test": "npm --workspace=shared run test && npm --workspace=server run test && npm --workspace=client run test"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "name": "@nexus/electron",
+  "version": "1.0.0",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc && electron .",
+    "start": "tsc && electron ."
+  },
+  "dependencies": {
+    "@nexus/shared": "*"
+  },
+  "devDependencies": {
+    "electron": "^36.2.0",
+    "typescript": "^5.7.2"
+  }
+}

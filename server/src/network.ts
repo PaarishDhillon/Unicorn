@@ -1,0 +1,71 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import type { ServerAddressEntry, ServerNetworkInfo } from '@nexus/shared';
+
+function isTailscaleIp(ip: string): boolean {
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some(Number.isNaN)) return false;
+  // CGNAT 100.64.0.0/10 used by Tailscale
+  return parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127;
+}
+
+function resolvePublicTunnelUrl(publicUrlFile?: string): string | null {
+  const envUrl = process.env.NEXUS_PUBLIC_URL?.trim();
+  if (envUrl) return envUrl.replace(/\/+$/, '');
+  if (publicUrlFile && fs.existsSync(publicUrlFile)) {
+    const text = fs.readFileSync(publicUrlFile, 'utf8').trim();
+    if (text) return text.replace(/\/+$/, '');
+  }
+  return null;
+}
+
+export function getServerNetworkInfo(port: number, publicUrlFile?: string): ServerNetworkInfo {
+  const urls: ServerAddressEntry[] = [];
+
+  const tunnelUrl = resolvePublicTunnelUrl(publicUrlFile);
+  if (tunnelUrl) {
+    urls.push({
+      label: 'Internet HTTPS Tunnel (Share Outside Wi-Fi)',
+      url: tunnelUrl,
+      kind: 'tunnel'
+    });
+  }
+
+  urls.push({
+    label: 'This PC (Localhost)',
+    url: `http://localhost:${port}`,
+    kind: 'local'
+  });
+
+  const interfaces = os.networkInterfaces();
+  const seenIps = new Set<string>();
+
+  for (const [ifaceName, addrs] of Object.entries(interfaces)) {
+    if (!addrs) continue;
+    for (const addr of addrs) {
+      if (addr.family !== 'IPv4' || addr.internal) continue;
+      if (seenIps.has(addr.address)) continue;
+      seenIps.add(addr.address);
+
+      if (isTailscaleIp(addr.address)) {
+        urls.push({
+          label: `Tailscale (${ifaceName})`,
+          url: `http://${addr.address}:${port}`,
+          kind: 'tailscale'
+        });
+      } else {
+        urls.push({
+          label: `LAN (${ifaceName})`,
+          url: `http://${addr.address}:${port}`,
+          kind: 'lan'
+        });
+      }
+    }
+  }
+
+  return {
+    port,
+    hostname: os.hostname(),
+    urls
+  };
+}
