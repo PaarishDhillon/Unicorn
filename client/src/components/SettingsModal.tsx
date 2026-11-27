@@ -8,7 +8,7 @@ import {
   type StreamCodec,
   type StreamFps,
   type StreamResolution
-} from '@nexus/shared';
+} from '@unicorn/shared';
 import { Check, Copy, LogOut, Mic, MonitorPlay, Network, RefreshCw, ShieldCheck, User, X } from 'lucide-react';
 import { api } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
@@ -485,7 +485,7 @@ export function SettingsModal() {
                   <h4 className="text-sm font-bold text-white">Share Your Local Host With Friends</h4>
                   <p className="mt-1 text-xs text-[#949ba4]">
                     Friends on your Wi-Fi/LAN or Tailscale mesh can paste any address below into Chrome,
-                    Edge, or the Nexus Desktop App to join free with P2P WebRTC media.
+                    Edge, or the Unicorn Desktop App to join free with P2P WebRTC media.
                   </p>
                   <div className="mt-3 space-y-2">
                     {serverNetworkInfo?.urls.map((entry) => (

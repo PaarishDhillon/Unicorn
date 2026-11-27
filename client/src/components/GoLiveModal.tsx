@@ -6,7 +6,7 @@ import {
   RESOLUTION_OPTIONS,
   type DesktopSourceInfo,
   type StreamQualityConfig
-} from '@nexus/shared';
+} from '@unicorn/shared';
 import { Monitor, RefreshCw, Sparkles, Volume2, X, Zap } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 
@@ -19,7 +19,7 @@ export function GoLiveModal() {
     showToast
   } = useAppStore();
 
-  const isElectron = Boolean(window.nexusDesktop?.isElectron);
+  const isElectron = Boolean(window.unicornDesktop?.isElectron);
   const [sources, setSources] = useState<DesktopSourceInfo[]>([]);
   const [selectedSourceId, setSelectedSourceId] = useState<string>('');
   const [loadingSources, setLoadingSources] = useState(false);
@@ -29,10 +29,10 @@ export function GoLiveModal() {
   const [error, setError] = useState<string | null>(null);
 
   async function loadSources() {
-    if (!window.nexusDesktop) return;
+    if (!window.unicornDesktop) return;
     setLoadingSources(true);
     try {
-      const list = await window.nexusDesktop.getDesktopSources();
+      const list = await window.unicornDesktop.getDesktopSources();
       setSources(list);
       if (list.length > 0 && !list.some((s) => s.id === selectedSourceId)) {
         setSelectedSourceId(list[0].id);

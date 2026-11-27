@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { QUICK_REACTIONS, type Attachment, type Message } from '@nexus/shared';
+import { QUICK_REACTIONS, type Attachment, type Message } from '@unicorn/shared';
 import {
   FileText,
   Hash,

@@ -18,7 +18,7 @@ import {
   type StreamQualityConfig,
   type StreamTelemetry,
   type VoiceParticipant
-} from '@nexus/shared';
+} from '@unicorn/shared';
 import { api } from '../api/client';
 import { audioEngine, DEFAULT_AUDIO_PREFS, type AudioPreferences } from '../webrtc/audioEngine';
 import {
@@ -28,11 +28,11 @@ import {
   type PeerTransportStatus
 } from '../webrtc/peerManager';
 
-type NexusSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
+type UnicornSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
 
-function loadJsonPref<T>(key: string, fallback: T): T {
+function loadJsonPref<T>(key: string, fallback: T, legacyKey?: string): T {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = localStorage.getItem(key) ?? (legacyKey ? localStorage.getItem(legacyKey) : null);
     if (!raw) return fallback;
     return { ...fallback, ...(JSON.parse(raw) as Partial<T>) };
   } catch {
@@ -148,19 +148,23 @@ interface AppState {
   updateIceSettings: (patch: Partial<IceSettings>) => void;
 }
 
-let socketRef: NexusSocket | null = null;
-let videoSocketRef: NexusSocket | null = null;
+let socketRef: UnicornSocket | null = null;
+let videoSocketRef: UnicornSocket | null = null;
 let lastTypingSentAt = 0;
 
 export const useAppStore = create<AppState>((set, get) => {
-  const initialAudioPrefs = loadJsonPref('nexus_audio_prefs', DEFAULT_AUDIO_PREFS);
-  const rawStreamDefaults = loadJsonPref('nexus_stream_defaults', DEFAULT_STREAM_QUALITY);
+  const initialAudioPrefs = loadJsonPref('unicorn_audio_prefs', DEFAULT_AUDIO_PREFS, 'nexus_audio_prefs');
+  const rawStreamDefaults = loadJsonPref(
+    'unicorn_stream_defaults',
+    DEFAULT_STREAM_QUALITY,
+    'nexus_stream_defaults'
+  );
   const initialStreamDefaults: StreamQualityConfig = {
     ...rawStreamDefaults,
     fps: rawStreamDefaults.fps === 30 ? 30 : 60,
     maxBitrateKbps: Math.min(50000, Math.max(8000, rawStreamDefaults.maxBitrateKbps || 25000))
   };
-  const initialIceSettings = loadJsonPref('nexus_ice_settings', DEFAULT_ICE_SETTINGS);
+  const initialIceSettings = loadJsonPref('unicorn_ice_settings', DEFAULT_ICE_SETTINGS, 'nexus_ice_settings');
 
   audioEngine.setPreferences(initialAudioPrefs);
   peerManager.setIceSettings(initialIceSettings);
@@ -209,12 +213,12 @@ export const useAppStore = create<AppState>((set, get) => {
   function connectSocket(token: string, user: PublicUser): void {
     teardownSocket();
     const base = api.getServerUrl();
-    const socket: NexusSocket = io(base || undefined, {
+    const socket: UnicornSocket = io(base || undefined, {
       auth: { token },
       transports: ['websocket', 'polling']
     });
     const videoNamespaceUrl = base ? `${base.replace(/\/+$/, '')}/relay-video` : '/relay-video';
-    const videoSocket: NexusSocket = io(videoNamespaceUrl, {
+    const videoSocket: UnicornSocket = io(videoNamespaceUrl, {
       auth: { token },
       transports: ['websocket'],
       forceNew: true
@@ -417,19 +421,19 @@ export const useAppStore = create<AppState>((set, get) => {
 
     socket.on('rtc:offer', (payload) => {
       void peerManager.handleIncomingOffer(payload).catch((err) => {
-        console.error('[Nexus RTC Offer]', err);
+        console.error('[Unicorn RTC Offer]', err);
       });
     });
 
     socket.on('rtc:answer', (payload) => {
       void peerManager.handleIncomingAnswer(payload).catch((err) => {
-        console.error('[Nexus RTC Answer]', err);
+        console.error('[Unicorn RTC Answer]', err);
       });
     });
 
     socket.on('rtc:ice-candidate', (payload) => {
       void peerManager.handleIncomingIce(payload).catch((err) => {
-        console.error('[Nexus RTC ICE]', err);
+        console.error('[Unicorn RTC ICE]', err);
       });
     });
 
@@ -988,11 +992,11 @@ export const useAppStore = create<AppState>((set, get) => {
 
     updateAudioPrefs: (patch) => {
       const next = { ...get().audioPrefs, ...patch };
-      localStorage.setItem('nexus_audio_prefs', JSON.stringify(next));
+      localStorage.setItem('unicorn_audio_prefs', JSON.stringify(next));
       audioEngine.setPreferences(next);
       set({ audioPrefs: next });
       if (patch.pttEnabled !== undefined || patch.pttKey !== undefined) {
-        void window.nexusDesktop?.setPttShortcut(next.pttEnabled ? next.pttKey : null);
+        void window.unicornDesktop?.setPttShortcut(next.pttEnabled ? next.pttKey : null);
       }
       if (
         get().voiceChannelId &&
@@ -1007,13 +1011,13 @@ export const useAppStore = create<AppState>((set, get) => {
 
     updateStreamDefaults: (patch) => {
       const next = { ...get().streamDefaults, ...patch };
-      localStorage.setItem('nexus_stream_defaults', JSON.stringify(next));
+      localStorage.setItem('unicorn_stream_defaults', JSON.stringify(next));
       set({ streamDefaults: next });
     },
 
     updateIceSettings: (patch) => {
       const next = { ...get().iceSettings, ...patch };
-      localStorage.setItem('nexus_ice_settings', JSON.stringify(next));
+      localStorage.setItem('unicorn_ice_settings', JSON.stringify(next));
       peerManager.setIceSettings(next);
       set({ iceSettings: next });
     }

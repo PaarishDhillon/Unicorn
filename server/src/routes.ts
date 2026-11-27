@@ -4,8 +4,8 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { MAX_UPLOAD_BYTES, type Attachment, type PublicUser } from '@nexus/shared';
-import type { NexusDatabase } from './db.js';
+import { MAX_UPLOAD_BYTES, type Attachment, type PublicUser } from '@unicorn/shared';
+import type { UnicornDatabase } from './db.js';
 import type { LiveRoomManager } from './rooms.js';
 import {
   createAuthMiddleware,
@@ -28,7 +28,7 @@ function withLivePresence(user: PublicUser, rooms: LiveRoomManager): PublicUser 
 }
 
 export function createApiRouter(options: {
-  db: NexusDatabase;
+  db: UnicornDatabase;
   rooms: LiveRoomManager;
   uploadDir: string;
   publicUrlFile?: string;
@@ -57,7 +57,7 @@ export function createApiRouter(options: {
   });
 
   router.get('/health', (_req, res) => {
-    res.json({ ok: true, name: 'Nexus Local Host', timestamp: Date.now() });
+    res.json({ ok: true, name: 'Unicorn Local Host', timestamp: Date.now() });
   });
 
   router.get('/server-info', (_req, res) => {

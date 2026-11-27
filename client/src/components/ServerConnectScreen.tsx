@@ -5,7 +5,7 @@ import { useAppStore } from '../store/useAppStore';
 
 export function ServerConnectScreen() {
   const { serverUrl, setServerUrl, loginSuccess } = useAppStore();
-  const isElectron = Boolean(window.nexusDesktop?.isElectron);
+  const isElectron = Boolean(window.unicornDesktop?.isElectron);
 
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [urlInput, setUrlInput] = useState(
@@ -27,7 +27,7 @@ export function ServerConnectScreen() {
     const inv = params.get('invite');
     const pass = params.get('pass');
     if (inv) {
-      sessionStorage.setItem('nexus_pending_invite', inv);
+      sessionStorage.setItem('unicorn_pending_invite', inv);
     }
     if (pass) {
       setPasscode(pass);
@@ -42,7 +42,7 @@ export function ServerConnectScreen() {
       void checkHealth('');
       return;
     }
-    void window.nexusDesktop!.localServerControl.status().then((st) => {
+    void window.unicornDesktop!.localServerControl.status().then((st) => {
       setLocalHosting(st.running);
       if (st.running) {
         const localUrl = `http://127.0.0.1:${st.port}`;
@@ -75,9 +75,9 @@ export function ServerConnectScreen() {
   }
 
   async function handleStartLocalServer() {
-    if (!window.nexusDesktop) return;
+    if (!window.unicornDesktop) return;
     setError(null);
-    const res = await window.nexusDesktop.localServerControl.start();
+    const res = await window.unicornDesktop.localServerControl.start();
     if (res.running) {
       setLocalHosting(true);
       const localUrl = `http://127.0.0.1:${res.port}`;
@@ -104,7 +104,7 @@ export function ServerConnectScreen() {
         throw new Error(
           isElectron
             ? 'Cannot reach server. Click "Host on This PC" or verify your friend\'s URL.'
-            : 'Cannot reach Nexus host server.'
+            : 'Cannot reach Unicorn host server.'
         );
       }
 
@@ -120,8 +120,11 @@ export function ServerConnectScreen() {
 
       await loginSuccess(authRes.token, authRes.user);
 
-      const pendingInvite = sessionStorage.getItem('nexus_pending_invite');
+      const pendingInvite =
+        sessionStorage.getItem('unicorn_pending_invite') ??
+        sessionStorage.getItem('nexus_pending_invite');
       if (pendingInvite) {
+        sessionStorage.removeItem('unicorn_pending_invite');
         sessionStorage.removeItem('nexus_pending_invite');
         await api.joinServer(pendingInvite).catch(() => undefined);
         await useAppStore.getState().refreshWorkspace();
@@ -137,7 +140,7 @@ export function ServerConnectScreen() {
     <div className="flex h-full w-full flex-col bg-[#1e1f22] text-[#dbdee1]">
       {isElectron && (
         <div className="app-drag-region flex h-8 shrink-0 items-center justify-between bg-[#111214] px-4 text-xs font-medium text-[#949ba4]">
-          <span>Nexus Desktop</span>
+          <span>Unicorn Desktop</span>
         </div>
       )}
 
@@ -150,7 +153,7 @@ export function ServerConnectScreen() {
                 <Sparkles className="h-3.5 w-3.5" />
                 100% Free • Local GPU • Zero Bloat
               </div>
-              <h1 className="text-2xl font-bold tracking-tight">Nexus</h1>
+              <h1 className="text-2xl font-bold tracking-tight">Unicorn</h1>
               <p className="mt-2 text-sm text-white/85 leading-relaxed">
                 Stream your games &amp; desktop to friends at{' '}
                 <span className="font-semibold text-white">Native Source Quality</span> at a smooth{' '}
@@ -303,7 +306,7 @@ export function ServerConnectScreen() {
                     required
                     value={passcode}
                     onChange={(e) => setPasscode(e.target.value)}
-                    placeholder="Ask your friend hosting Nexus"
+                    placeholder="Ask your friend hosting Unicorn"
                     className="w-full rounded-lg bg-[#1e1f22] px-3.5 py-2.5 text-sm uppercase tracking-wider text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
                   />
                 </div>

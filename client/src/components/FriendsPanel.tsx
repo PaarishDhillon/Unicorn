@@ -106,7 +106,7 @@ export function FriendsPanel() {
           <div className="max-w-lg">
             <h3 className="text-base font-bold uppercase tracking-wide text-white">Add Friend</h3>
             <p className="mt-1 text-sm text-[#949ba4]">
-              Enter a friend&apos;s username registered on this Nexus server.
+              Enter a friend&apos;s username registered on this Unicorn server.
             </p>
             <form onSubmit={(e) => void handleAddFriend(e)} className="mt-4 flex gap-2">
               <input

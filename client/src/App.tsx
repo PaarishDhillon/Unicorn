@@ -30,7 +30,7 @@ export function App() {
     toggleMute
   } = useAppStore();
 
-  const isElectron = Boolean(window.nexusDesktop?.isElectron);
+  const isElectron = Boolean(window.unicornDesktop?.isElectron);
 
   useEffect(() => {
     void bootstrapSession();
@@ -67,14 +67,14 @@ export function App() {
 
   // Electron global shortcut listeners
   useEffect(() => {
-    if (!window.nexusDesktop) return;
+    if (!window.unicornDesktop) return;
     let pttTimer: number | null = null;
-    const unsubPtt = window.nexusDesktop.onPttTrigger(() => {
+    const unsubPtt = window.unicornDesktop.onPttTrigger(() => {
       audioEngine.setPttPressed(true);
       if (pttTimer !== null) window.clearTimeout(pttTimer);
       pttTimer = window.setTimeout(() => audioEngine.setPttPressed(false), 350);
     });
-    const unsubMute = window.nexusDesktop.onMuteToggle(() => {
+    const unsubMute = window.unicornDesktop.onMuteToggle(() => {
       toggleMute();
     });
     return () => {
@@ -87,7 +87,7 @@ export function App() {
   if (initializing) {
     return (
       <div className="flex h-full w-full items-center justify-center bg-[#1e1f22] text-sm text-[#949ba4]">
-        Connecting to Nexus...
+        Connecting to Unicorn...
       </div>
     );
   }
@@ -101,7 +101,7 @@ export function App() {
       {isElectron && (
         <div className="app-drag-region flex h-8 shrink-0 items-center justify-between border-b border-black/30 bg-[#1e1f22] px-4 text-xs font-medium text-[#949ba4]">
           <div className="flex items-center gap-2">
-            <span className="font-bold text-white">Nexus</span>
+            <span className="font-bold text-white">Unicorn</span>
             <span
               className={`h-2 w-2 rounded-full ${connected ? 'bg-[#23a55a]' : 'bg-[#f0b232]'}`}
               title={connected ? 'Connected' : 'Reconnecting...'}

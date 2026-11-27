@@ -3,22 +3,22 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
-import { createNexusApp } from './app.js';
+import { createUnicornApp } from './app.js';
 
-test('Nexus server REST + DB + rooms integration', async (t) => {
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-test-'));
-  const nexus = createNexusApp({
+test('Unicorn server REST + DB + rooms integration', async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'unicorn-test-'));
+  const unicorn = createUnicornApp({
     port: 0,
     host: '127.0.0.1',
     dbPath: path.join(tempDir, 'test.db'),
     uploadDir: path.join(tempDir, 'uploads')
   });
 
-  const port = await nexus.start();
+  const port = await unicorn.start();
   const baseUrl = `http://127.0.0.1:${port}/api`;
 
   t.after(async () => {
-    await nexus.close();
+    await unicorn.close();
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
@@ -76,7 +76,7 @@ test('Nexus server REST + DB + rooms integration', async (t) => {
     servers: { server: { id: string; name: string }; channels: { id: string; type: string }[] }[];
   };
   assert.equal(serversJson.servers.length, 1);
-  assert.equal(serversJson.servers[0].server.name, 'Nexus Lounge');
+  assert.equal(serversJson.servers[0].server.name, 'Unicorn Lounge');
   const textChannel = serversJson.servers[0].channels.find((c) => c.type === 'text');
   const voiceChannel = serversJson.servers[0].channels.find((c) => c.type === 'voice');
   assert.ok(textChannel && voiceChannel);
@@ -112,28 +112,28 @@ test('Nexus server REST + DB + rooms integration', async (t) => {
   assert.equal(acceptRes.status, 200);
 
   // 5. DB message + reaction + reply
-  const msg1 = nexus.db.createMessage({
+  const msg1 = unicorn.db.createMessage({
     channelId: textChannel.id,
     authorId: hostData.user.id,
     content: 'Testing 60fps stream room!'
   });
-  const msg2 = nexus.db.createMessage({
+  const msg2 = unicorn.db.createMessage({
     channelId: textChannel.id,
     authorId: friendData.user.id,
     content: 'Joining now',
     replyToId: msg1.id
   });
   assert.equal(msg2.replyTo?.id, msg1.id);
-  const reacted = nexus.db.toggleReaction(msg1.id, friendData.user.id, '🔥');
+  const reacted = unicorn.db.toggleReaction(msg1.id, friendData.user.id, '🔥');
   assert.equal(reacted?.reactions[0]?.count, 1);
 
   // 6. Voice & 60FPS stream state manager
-  const hostPublic = nexus.db.getUserById(hostData.user.id)!;
-  const friendPublic = nexus.db.getUserById(friendData.user.id)!;
-  nexus.rooms.joinVoiceChannel(voiceChannel.id, hostPublic);
-  nexus.rooms.joinVoiceChannel(voiceChannel.id, friendPublic);
+  const hostPublic = unicorn.db.getUserById(hostData.user.id)!;
+  const friendPublic = unicorn.db.getUserById(friendData.user.id)!;
+  unicorn.rooms.joinVoiceChannel(voiceChannel.id, hostPublic);
+  unicorn.rooms.joinVoiceChannel(voiceChannel.id, friendPublic);
 
-  const streamMeta = nexus.rooms.startStream(hostPublic.id, {
+  const streamMeta = unicorn.rooms.startStream(hostPublic.id, {
     resolution: 'source',
     fps: 60,
     maxBitrateKbps: 25000,
@@ -147,6 +147,6 @@ test('Nexus server REST + DB + rooms integration', async (t) => {
   assert.equal(streamMeta?.fps, 60);
   assert.equal(streamMeta?.resolution, 'source');
 
-  const watched = nexus.rooms.addStreamWatcher(voiceChannel.id, hostPublic.id, friendPublic.id);
+  const watched = unicorn.rooms.addStreamWatcher(voiceChannel.id, hostPublic.id, friendPublic.id);
   assert.equal(watched?.watcherCount, 1);
 });

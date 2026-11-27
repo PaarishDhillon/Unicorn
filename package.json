@@ -1,8 +1,8 @@
 {
-  "name": "nexus-monorepo",
+  "name": "unicorn-monorepo",
   "version": "1.0.0",
   "private": true,
-  "description": "Free, zero-bloat Discord-inspired voice, chat, and native-source 60 FPS P2P streaming app.",
+  "description": "Unicorn — Free, zero-bloat Discord-inspired voice, chat, and native-source 60 FPS P2P streaming app.",
   "workspaces": [
     "shared",
     "server",

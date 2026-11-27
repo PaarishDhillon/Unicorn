@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { resolveAssetUrl } from './client';
-import { DEFAULT_STREAM_QUALITY, enhanceSdp } from '@nexus/shared';
+import { DEFAULT_STREAM_QUALITY, enhanceSdp } from '@unicorn/shared';
 
 describe('client utilities', () => {
   it('resolves relative and absolute asset URLs cleanly', () => {

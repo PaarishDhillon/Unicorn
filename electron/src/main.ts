@@ -11,7 +11,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import type { DesktopSourceInfo } from '@nexus/shared';
+import type { DesktopSourceInfo } from '@unicorn/shared';
 
 // Optimize Chromium for high-FPS local GPU screen capture & WebRTC encoding
 app.commandLine.appendSwitch('ignore-gpu-blocklist');
@@ -62,6 +62,7 @@ function createWindow(): void {
     height: 840,
     minWidth: 960,
     minHeight: 620,
+    title: 'Unicorn',
     backgroundColor: '#1e1f22',
     titleBarStyle: 'hidden',
     titleBarOverlay: {
@@ -83,7 +84,7 @@ function createWindow(): void {
     return { action: 'deny' };
   });
 
-  const devUrl = process.env.NEXUS_DEV_URL;
+  const devUrl = process.env.UNICORN_DEV_URL ?? process.env.NEXUS_DEV_URL;
   if (devUrl) {
     void win.loadURL(devUrl);
   } else {
@@ -131,7 +132,7 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle('nexus:get-sources', async (): Promise<DesktopSourceInfo[]> => {
+  ipcMain.handle('unicorn:get-sources', async (): Promise<DesktopSourceInfo[]> => {
     const sources = await desktopCapturer.getSources({
       types: ['screen', 'window'],
       thumbnailSize: { width: 320, height: 180 },
@@ -148,19 +149,19 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle(
-    'nexus:select-source',
+    'unicorn:select-source',
     (_event, payload: { sourceId: string; includeAudio: boolean }) => {
       pendingSource = payload;
       return true;
     }
   );
 
-  ipcMain.handle('nexus:local-server-status', async () => {
+  ipcMain.handle('unicorn:local-server-status', async () => {
     const running = await checkLocalHealth(LOCAL_PORT);
     return { running, port: LOCAL_PORT };
   });
 
-  ipcMain.handle('nexus:local-server-start', async () => {
+  ipcMain.handle('unicorn:local-server-start', async () => {
     if (await checkLocalHealth(LOCAL_PORT)) {
       return { running: true, port: LOCAL_PORT };
     }
@@ -177,7 +178,7 @@ app.whenReady().then(() => {
 
     localServerProcess = spawn('node', [distEntry], {
       cwd: path.join(repoRoot, 'server'),
-      env: { ...process.env, NEXUS_PORT: String(LOCAL_PORT) },
+      env: { ...process.env, UNICORN_PORT: String(LOCAL_PORT) },
       stdio: 'ignore'
     });
 
@@ -191,7 +192,7 @@ app.whenReady().then(() => {
     return { running: false, port: LOCAL_PORT, error: 'Timed out waiting for local server' };
   });
 
-  ipcMain.handle('nexus:local-server-stop', async () => {
+  ipcMain.handle('unicorn:local-server-stop', async () => {
     if (localServerProcess) {
       localServerProcess.kill();
       localServerProcess = null;
@@ -199,7 +200,7 @@ app.whenReady().then(() => {
     return { running: false };
   });
 
-  ipcMain.handle('nexus:set-ptt-shortcut', (_event, code: string | null) => {
+  ipcMain.handle('unicorn:set-ptt-shortcut', (_event, code: string | null) => {
     if (currentPttShortcut) {
       globalShortcut.unregister(currentPttShortcut);
       currentPttShortcut = null;
@@ -209,7 +210,7 @@ app.whenReady().then(() => {
     if (!accel) return false;
     try {
       const ok = globalShortcut.register(accel, () => {
-        mainWindow?.webContents.send('nexus:ptt-trigger');
+        mainWindow?.webContents.send('unicorn:ptt-trigger');
       });
       if (ok) currentPttShortcut = accel;
       return ok;
@@ -219,7 +220,7 @@ app.whenReady().then(() => {
   });
 
   globalShortcut.register('CommandOrControl+Shift+M', () => {
-    mainWindow?.webContents.send('nexus:mute-toggle');
+    mainWindow?.webContents.send('unicorn:mute-toggle');
   });
 
   createWindow();

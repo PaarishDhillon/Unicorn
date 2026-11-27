@@ -37,7 +37,7 @@ function waitForUrl(url, timeoutMs = 20000) {
   });
 }
 
-console.log('[Nexus Dev] Building @nexus/shared...');
+console.log('[Unicorn Dev] Building @unicorn/shared...');
 const buildShared = spawnSync(npmCmd, ['--workspace=shared', 'run', 'build'], {
   cwd: rootDir,
   stdio: 'inherit',
@@ -47,7 +47,7 @@ if (buildShared.status !== 0) {
   process.exit(buildShared.status ?? 1);
 }
 
-console.log('[Nexus Dev] Building @nexus/electron...');
+console.log('[Unicorn Dev] Building @unicorn/electron...');
 const buildElectron = spawnSync(npmCmd, ['--workspace=electron', 'run', 'build'], {
   cwd: rootDir,
   stdio: 'inherit',
@@ -91,13 +91,13 @@ await Promise.all([
   waitForUrl('http://127.0.0.1:5173')
 ]);
 
-console.log('[Nexus Dev] Launching Electron desktop app...');
+console.log('[Unicorn Dev] Launching Electron desktop app...');
 const electronProc = spawn(
   isWin ? 'npx.cmd' : 'npx',
   ['--workspace=electron', 'electron', '.'],
   {
     cwd: rootDir,
-    env: { ...process.env, NEXUS_DEV_URL: 'http://127.0.0.1:5173' },
+    env: { ...process.env, UNICORN_DEV_URL: 'http://127.0.0.1:5173' },
     stdio: 'inherit',
     shell: isWin
   }

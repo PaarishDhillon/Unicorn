@@ -1,6 +1,6 @@
-import type { DesktopSourceInfo } from '@nexus/shared';
+import type { DesktopSourceInfo } from '@unicorn/shared';
 
-export interface NexusDesktopBridge {
+export interface UnicornDesktopBridge {
   isElectron: boolean;
   platform: string;
   getDesktopSources: () => Promise<DesktopSourceInfo[]>;
@@ -17,6 +17,6 @@ export interface NexusDesktopBridge {
 
 declare global {
   interface Window {
-    nexusDesktop?: NexusDesktopBridge;
+    unicornDesktop?: UnicornDesktopBridge;
   }
 }

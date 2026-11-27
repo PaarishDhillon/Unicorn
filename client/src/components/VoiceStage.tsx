@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { BITRATE_PRESETS_KBPS, FPS_OPTIONS, type StreamFps } from '@nexus/shared';
+import { BITRATE_PRESETS_KBPS, FPS_OPTIONS, type StreamFps } from '@unicorn/shared';
 import {
   Activity,
   Eye,

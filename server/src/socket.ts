@@ -4,15 +4,15 @@ import {
   type ClientToServerEvents,
   type PublicUser,
   type ServerToClientEvents
-} from '@nexus/shared';
-import type { NexusDatabase } from './db.js';
+} from '@unicorn/shared';
+import type { UnicornDatabase } from './db.js';
 import type { LiveRoomManager } from './rooms.js';
 
 interface SocketData {
   user: PublicUser;
 }
 
-export type NexusIO = SocketIOServer<
+export type UnicornIO = SocketIOServer<
   ClientToServerEvents,
   ServerToClientEvents,
   Record<string, never>,
@@ -20,8 +20,8 @@ export type NexusIO = SocketIOServer<
 >;
 
 export function attachSocketHandlers(
-  io: NexusIO,
-  db: NexusDatabase,
+  io: UnicornIO,
+  db: UnicornDatabase,
   rooms: LiveRoomManager
 ): {
   broadcastUserUpdated: (user: PublicUser) => void;

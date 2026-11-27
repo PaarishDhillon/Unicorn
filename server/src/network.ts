@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
-import type { ServerAddressEntry, ServerNetworkInfo } from '@nexus/shared';
+import type { ServerAddressEntry, ServerNetworkInfo } from '@unicorn/shared';
 
 function isTailscaleIp(ip: string): boolean {
   const parts = ip.split('.').map(Number);
@@ -10,7 +10,7 @@ function isTailscaleIp(ip: string): boolean {
 }
 
 function resolvePublicTunnelUrl(publicUrlFile?: string): string | null {
-  const envUrl = process.env.NEXUS_PUBLIC_URL?.trim();
+  const envUrl = (process.env.UNICORN_PUBLIC_URL ?? process.env.NEXUS_PUBLIC_URL)?.trim();
   if (envUrl) return envUrl.replace(/\/+$/, '');
   if (publicUrlFile && fs.existsSync(publicUrlFile)) {
     const text = fs.readFileSync(publicUrlFile, 'utf8').trim();

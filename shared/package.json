@@ -1,5 +1,5 @@
 {
-  "name": "@nexus/shared",
+  "name": "@unicorn/shared",
   "version": "1.0.0",
   "type": "module",
   "main": "./dist/index.js",

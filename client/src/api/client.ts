@@ -12,24 +12,29 @@ import type {
   ServerDetail,
   ServerNetworkInfo,
   VoiceParticipant
-} from '@nexus/shared';
+} from '@unicorn/shared';
 
-function readStorage(key: string): string | null {
+function readStorage(key: string, legacyKey?: string): string | null {
   if (typeof localStorage === 'undefined') return null;
-  return localStorage.getItem(key);
+  const val = localStorage.getItem(key);
+  if (val !== null) return val;
+  return legacyKey ? localStorage.getItem(legacyKey) : null;
 }
 
-function writeStorage(key: string, value: string | null): void {
+function writeStorage(key: string, value: string | null, legacyKey?: string): void {
   if (typeof localStorage === 'undefined') return;
   if (value) {
     localStorage.setItem(key, value);
   } else {
     localStorage.removeItem(key);
   }
+  if (legacyKey) {
+    localStorage.removeItem(legacyKey);
+  }
 }
 
 export function resolveInitialServerUrl(): string {
-  const saved = readStorage('nexus_server_url');
+  const saved = readStorage('unicorn_server_url', 'nexus_server_url');
   if (saved && saved.trim()) return saved.replace(/\/+$/, '');
   if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
     return 'http://127.0.0.1:3001';
@@ -48,9 +53,9 @@ export function resolveAssetUrl(serverUrl: string, pathOrUrl: string): string {
   return `${base}${rel}`;
 }
 
-export class NexusApiClient {
+export class UnicornApiClient {
   private serverUrl = resolveInitialServerUrl();
-  private token: string | null = readStorage('nexus_token');
+  private token: string | null = readStorage('unicorn_token', 'nexus_token');
 
   getServerUrl(): string {
     return this.serverUrl;
@@ -59,7 +64,7 @@ export class NexusApiClient {
   setServerUrl(url: string): void {
     const clean = url.trim().replace(/\/+$/, '');
     this.serverUrl = clean;
-    writeStorage('nexus_server_url', clean || null);
+    writeStorage('unicorn_server_url', clean || null, 'nexus_server_url');
   }
 
   getToken(): string | null {
@@ -68,7 +73,7 @@ export class NexusApiClient {
 
   setToken(token: string | null): void {
     this.token = token;
-    writeStorage('nexus_token', token);
+    writeStorage('unicorn_token', token, 'nexus_token');
   }
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -261,4 +266,4 @@ export class NexusApiClient {
   }
 }
 
-export const api = new NexusApiClient();
+export const api = new UnicornApiClient();

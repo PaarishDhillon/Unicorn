@@ -4,13 +4,13 @@ import fs from 'node:fs';
 import express from 'express';
 import cors from 'cors';
 import { Server as SocketIOServer } from 'socket.io';
-import type { ClientToServerEvents, PublicUser, ServerToClientEvents } from '@nexus/shared';
-import { NexusDatabase } from './db.js';
+import type { ClientToServerEvents, PublicUser, ServerToClientEvents } from '@unicorn/shared';
+import { UnicornDatabase } from './db.js';
 import { LiveRoomManager } from './rooms.js';
 import { createApiRouter } from './routes.js';
 import { attachSocketHandlers } from './socket.js';
 
-export interface NexusServerOptions {
+export interface UnicornServerOptions {
   port?: number;
   host?: string;
   dbPath: string;
@@ -19,8 +19,8 @@ export interface NexusServerOptions {
   clientDistDir?: string;
 }
 
-export function createNexusApp(options: NexusServerOptions) {
-  const db = new NexusDatabase(options.dbPath);
+export function createUnicornApp(options: UnicornServerOptions) {
+  const db = new UnicornDatabase(options.dbPath);
   const rooms = new LiveRoomManager();
   const app = express();
   const httpServer = http.createServer(app);

@@ -1,4 +1,4 @@
-import type { PresenceStatus, PublicUser } from '@nexus/shared';
+import type { PresenceStatus, PublicUser } from '@unicorn/shared';
 
 interface AvatarProps {
   user: Pick<PublicUser, 'displayName' | 'username' | 'avatarColor' | 'avatarUrl' | 'presence'>;

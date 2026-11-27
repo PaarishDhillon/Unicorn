@@ -5,7 +5,7 @@ import type {
   StreamMetadata,
   StreamQualityConfig,
   VoiceParticipant
-} from '@nexus/shared';
+} from '@unicorn/shared';
 
 interface InternalVoiceEntry {
   userId: string;

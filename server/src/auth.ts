@@ -1,7 +1,7 @@
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
-import type { NexusDatabase } from './db.js';
-import type { PublicUser } from '@nexus/shared';
+import type { UnicornDatabase } from './db.js';
+import type { PublicUser } from '@unicorn/shared';
 
 export function hashPassword(password: string): string {
   const salt = randomBytes(16).toString('hex');
@@ -34,7 +34,7 @@ export function extractBearerToken(headerValue: string | undefined): string | nu
   return match ? match[1] : null;
 }
 
-export function createAuthMiddleware(db: NexusDatabase) {
+export function createAuthMiddleware(db: UnicornDatabase) {
   return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     const token = extractBearerToken(req.headers.authorization);
     if (!token) {

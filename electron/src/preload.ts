@@ -1,37 +1,37 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { DesktopSourceInfo } from '@nexus/shared';
+import type { DesktopSourceInfo } from '@unicorn/shared';
 
-contextBridge.exposeInMainWorld('nexusDesktop', {
+contextBridge.exposeInMainWorld('unicornDesktop', {
   isElectron: true,
   platform: process.platform,
 
   getDesktopSources: (): Promise<DesktopSourceInfo[]> =>
-    ipcRenderer.invoke('nexus:get-sources'),
+    ipcRenderer.invoke('unicorn:get-sources'),
 
   selectDesktopSource: (sourceId: string, includeAudio: boolean): Promise<boolean> =>
-    ipcRenderer.invoke('nexus:select-source', { sourceId, includeAudio }),
+    ipcRenderer.invoke('unicorn:select-source', { sourceId, includeAudio }),
 
   localServerControl: {
     start: (): Promise<{ running: boolean; port: number; error?: string }> =>
-      ipcRenderer.invoke('nexus:local-server-start'),
+      ipcRenderer.invoke('unicorn:local-server-start'),
     stop: (): Promise<{ running: boolean }> =>
-      ipcRenderer.invoke('nexus:local-server-stop'),
+      ipcRenderer.invoke('unicorn:local-server-stop'),
     status: (): Promise<{ running: boolean; port: number }> =>
-      ipcRenderer.invoke('nexus:local-server-status')
+      ipcRenderer.invoke('unicorn:local-server-status')
   },
 
   setPttShortcut: (accelerator: string | null): Promise<boolean> =>
-    ipcRenderer.invoke('nexus:set-ptt-shortcut', accelerator),
+    ipcRenderer.invoke('unicorn:set-ptt-shortcut', accelerator),
 
   onPttTrigger: (callback: () => void) => {
     const handler = () => callback();
-    ipcRenderer.on('nexus:ptt-trigger', handler);
-    return () => ipcRenderer.removeListener('nexus:ptt-trigger', handler);
+    ipcRenderer.on('unicorn:ptt-trigger', handler);
+    return () => ipcRenderer.removeListener('unicorn:ptt-trigger', handler);
   },
 
   onMuteToggle: (callback: () => void) => {
     const handler = () => callback();
-    ipcRenderer.on('nexus:mute-toggle', handler);
-    return () => ipcRenderer.removeListener('nexus:mute-toggle', handler);
+    ipcRenderer.on('unicorn:mute-toggle', handler);
+    return () => ipcRenderer.removeListener('unicorn:mute-toggle', handler);
   }
 });

@@ -12,7 +12,7 @@ import {
   type StreamQualityConfig,
   type StreamTelemetry,
   type WebRtcStreamKind
-} from '@nexus/shared';
+} from '@unicorn/shared';
 import type { Socket } from 'socket.io-client';
 import { audioEngine } from './audioEngine';
 import { RelayScreenReceiver, RelayScreenSender } from './relayMedia';
@@ -144,7 +144,7 @@ function applyPreferredVideoCodec(pc: RTCPeerConnection, codec: StreamCodec): vo
   }
 }
 
-export class NexusPeerManager {
+export class UnicornPeerManager {
   private socket: Socket<ServerToClientEvents, ClientToServerEvents> | null = null;
   private videoSocket: Socket<ServerToClientEvents, ClientToServerEvents> | null = null;
   private selfUserId: string | null = null;
@@ -233,8 +233,8 @@ export class NexusPeerManager {
     config: StreamQualityConfig,
     electronSourceId?: string
   ): Promise<{ stream: MediaStream; actualWidth?: number; actualHeight?: number }> {
-    if (window.nexusDesktop?.isElectron && electronSourceId) {
-      await window.nexusDesktop.selectDesktopSource(electronSourceId, config.includeSystemAudio);
+    if (window.unicornDesktop?.isElectron && electronSourceId) {
+      await window.unicornDesktop.selectDesktopSource(electronSourceId, config.includeSystemAudio);
     }
 
     const resPreset = RESOLUTION_OPTIONS.find((r) => r.value === config.resolution);
@@ -1186,4 +1186,4 @@ export class NexusPeerManager {
   }
 }
 
-export const peerManager = new NexusPeerManager();
+export const peerManager = new UnicornPeerManager();

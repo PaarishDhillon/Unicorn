@@ -19,7 +19,7 @@ import {
   type RegistrationPolicy,
   type Server,
   type ServerDetail
-} from '@nexus/shared';
+} from '@unicorn/shared';
 
 interface UserRow {
   id: string;
@@ -75,7 +75,7 @@ function pickColor(seed: string): string {
   return AVATAR_PALETTE[hash % AVATAR_PALETTE.length];
 }
 
-export class NexusDatabase {
+export class UnicornDatabase {
   private readonly db: DatabaseSync;
 
   constructor(dbPath: string) {
@@ -329,7 +329,7 @@ export class NexusDatabase {
   }
 
   private createStarterServer(ownerId: string): void {
-    const server = this.createServer({ name: 'Nexus Lounge', ownerId, skipDefaultChannels: true });
+    const server = this.createServer({ name: 'Unicorn Lounge', ownerId, skipDefaultChannels: true });
     this.createChannel({
       serverId: server.id,
       name: 'general',

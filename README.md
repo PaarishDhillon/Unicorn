@@ -1,4 +1,4 @@
-# Nexus
+# Unicorn
 
 Free, zero-bloat Discord-inspired voice, chat, and **Native Source 60 FPS** P2P streaming application — processed locally on your PC with zero cloud transcoding fees, no Nitro paywalls, and no quests/shop clutter.
 
@@ -7,11 +7,11 @@ Free, zero-bloat Discord-inspired voice, chat, and **Native Source 60 FPS** P2P 
 - **Live Telemetry HUD**: Real-time WebRTC `getStats()` overlay showing actual FPS, resolution, bitrate (Mbps), ping (RTT ms), packet loss, codec, encoder pipeline (`MediaFoundation` / hardware vs software), and per-frame encode time.
 - **Voice Channels & 1-on-1 Direct Calls**: Mic mute, headphone deafen, Push-to-Talk (`Space` or global hotkey), VAD noise gate, echo cancellation/noise suppression toggles, and per-user volume sliders (0%–200%).
 - **Discord-Style Servers, Channels & DMs**: Text channels, voice/stream channels with live `LIVE 60` status badges, direct messages, friend requests, markdown + code blocks, quoted replies, emoji reactions, and local file/image/video sharing.
-- **Desktop + Browser Access**: Use the Electron Desktop App (with native window/screen thumbnail picker + 1-click "Host on This PC") or let friends join directly in Chrome/Edge via your LAN or Tailscale IP.
+- **Desktop + Browser Access**: Use the Unicorn Electron Desktop App (with native window/screen thumbnail picker + 1-click "Host on This PC") or let friends join directly in Chrome/Edge via your LAN or Tailscale IP.
 
 ## Running Locally
 
-From `nexus/`:
+From the project root:
 
 1. Install dependencies:
    ```bash
@@ -35,5 +35,5 @@ From `nexus/`:
 
 ## Connecting Friends Across the Internet (Free)
 - **Same Wi-Fi / LAN**: Open **Settings → Host & Network** and copy your `LAN` URL (`http://192.168.x.x:3001`).
-- **Over the Internet (Easiest & Secure)**: Install [Tailscale](https://tailscale.com/) (free for personal use) on your PCs; Nexus automatically detects your `100.x.y.z` Tailscale IP in **Settings → Host & Network** so friends can connect from anywhere without router port-forwarding.
+- **Over the Internet (Easiest & Secure)**: Install [Tailscale](https://tailscale.com/) (free for personal use) on your PCs; Unicorn automatically detects your `100.x.y.z` Tailscale IP in **Settings → Host & Network** so friends can connect from anywhere without router port-forwarding.
 - **Port Forwarding / Tunnel**: Forward TCP `3001` on your router (or point a tunnel like Cloudflare Tunnel at `http://localhost:3001`).

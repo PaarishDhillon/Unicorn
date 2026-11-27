@@ -1,4 +1,4 @@
-import type { StreamCodec, StreamQualityConfig, StreamResolution, StreamTelemetry } from '@nexus/shared';
+import type { StreamCodec, StreamQualityConfig, StreamResolution, StreamTelemetry } from '@unicorn/shared';
 
 export interface EncodedRelayFrame {
   kind: 'key' | 'delta';
@@ -30,7 +30,7 @@ function getMstp<T>(): MstpConstructor<T> | undefined {
 // ---- AudioWorklet Jitter Ring Buffer (eliminates main-thread crackles & drift) ----
 
 const JITTER_WORKLET_CODE = `
-class NexusJitterPlayerProcessor extends AudioWorkletProcessor {
+class UnicornJitterPlayerProcessor extends AudioWorkletProcessor {
   constructor(options) {
     super();
     const sr = (options && options.processorOptions && options.processorOptions.sampleRate) || sampleRate || 48000;
@@ -117,7 +117,7 @@ class NexusJitterPlayerProcessor extends AudioWorkletProcessor {
     return true;
   }
 }
-registerProcessor('nexus-jitter-player', NexusJitterPlayerProcessor);
+registerProcessor('unicorn-jitter-player', UnicornJitterPlayerProcessor);
 `;
 
 const workletReadyByContext = new WeakMap<AudioContext, Promise<boolean>>();
@@ -429,7 +429,7 @@ export class RelayOpusAudioReceiver {
         return;
       }
       try {
-        const node = new AudioWorkletNode(ctx, 'nexus-jitter-player', {
+        const node = new AudioWorkletNode(ctx, 'unicorn-jitter-player', {
           numberOfInputs: 0,
           numberOfOutputs: 1,
           outputChannelCount: [2],

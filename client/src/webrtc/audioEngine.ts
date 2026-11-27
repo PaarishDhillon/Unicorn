@@ -43,7 +43,7 @@ interface RemoteAudioSlot {
   volume: number; // 0..2
 }
 
-class NexusAudioEngine {
+class UnicornAudioEngine {
   private ctx: AudioContext | null = null;
   private localMicStream: MediaStream | null = null;
   private micSource: MediaStreamAudioSourceNode | null = null;
@@ -451,4 +451,4 @@ class NexusAudioEngine {
   }
 }
 
-export const audioEngine = new NexusAudioEngine();
+export const audioEngine = new UnicornAudioEngine();

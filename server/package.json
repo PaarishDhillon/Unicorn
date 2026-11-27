@@ -1,5 +1,5 @@
 {
-  "name": "@nexus/server",
+  "name": "@unicorn/server",
   "version": "1.0.0",
   "type": "module",
   "main": "./dist/index.js",
@@ -10,7 +10,7 @@
     "test": "tsc && node --test dist/server.test.js"
   },
   "dependencies": {
-    "@nexus/shared": "*",
+    "@unicorn/shared": "*",
     "cors": "^2.8.5",
     "express": "^5.1.0",
     "multer": "^2.0.0",

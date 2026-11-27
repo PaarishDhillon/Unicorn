@@ -1,5 +1,5 @@
 {
-  "name": "@nexus/electron",
+  "name": "@unicorn/electron",
   "version": "1.0.0",
   "main": "dist/main.js",
   "scripts": {
@@ -8,7 +8,7 @@
     "start": "tsc && electron ."
   },
   "dependencies": {
-    "@nexus/shared": "*"
+    "@unicorn/shared": "*"
   },
   "devDependencies": {
     "electron": "^36.2.0",
