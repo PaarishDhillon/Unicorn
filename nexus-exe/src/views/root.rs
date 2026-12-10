@@ -7,7 +7,10 @@ use gpui::{
 use serde_json::{Value, json};
 
 use crate::components::text_field::{TextField, TextFieldEvent};
-use crate::services::api::{ApiClient, MessageDto, ServerDetailDto, UserDto, run_blocking};
+use crate::services::api::{
+    ApiClient, MessageDto, ServerDetailDto, UserDto, VoiceParticipantDto, run_blocking,
+};
+use crate::services::voice::{VoiceCommand, VoiceEvent, connect_voice};
 use crate::services::ws::{WsCommand, connect_ws};
 use crate::theme;
 
@@ -40,6 +43,12 @@ pub struct RootView {
     status: SharedString,
     scroll: ScrollHandle,
     ws_commands: Option<tokio::sync::mpsc::UnboundedSender<WsCommand>>,
+    voice_tx: Option<tokio::sync::mpsc::UnboundedSender<VoiceCommand>>,
+    voice_channel_id: Option<String>,
+    pending_voice_channel: Option<String>,
+    voice_participants: Vec<VoiceParticipantDto>,
+    voice_muted: bool,
+    voice_deafened: bool,
     composer: Entity<TextField>,
     _composer_subscription: Subscription,
     typing: Vec<(String, String, i64)>,
@@ -93,6 +102,12 @@ impl RootView {
             status: SharedString::default(),
             scroll: ScrollHandle::new(),
             ws_commands: None,
+            voice_tx: None,
+            voice_channel_id: None,
+            pending_voice_channel: None,
+            voice_participants: Vec::new(),
+            voice_muted: false,
+            voice_deafened: false,
             composer,
             _composer_subscription: composer_subscription,
             typing: Vec::new(),
@@ -214,11 +229,99 @@ impl RootView {
                     }
                 }
             }
+            "voice:user-joined" => {
+                if let Ok(participant) =
+                    serde_json::from_value::<VoiceParticipantDto>(payload.clone())
+                {
+                    let is_self = self
+                        .user
+                        .as_ref()
+                        .map(|u| u.id == participant.user_id)
+                        .unwrap_or(false);
+                    let mut found = false;
+                    for p in &mut self.voice_participants {
+                        if p.user_id == participant.user_id {
+                            *p = participant.clone();
+                            found = true;
+                        }
+                    }
+                    if !found {
+                        self.voice_participants.push(participant.clone());
+                    }
+                    if !is_self {
+                        if let Some(tx) = &self.voice_tx {
+                            let _ = tx.send(VoiceCommand::PeerJoined {
+                                user_id: participant.user_id.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+            "voice:user-left" => {
+                if let Some(user_id) = payload.get("userId").and_then(|v| v.as_str()) {
+                    self.voice_participants.retain(|p| p.user_id != user_id);
+                    if let Some(tx) = &self.voice_tx {
+                        let _ = tx.send(VoiceCommand::PeerLeft {
+                            user_id: user_id.to_string(),
+                        });
+                    }
+                }
+            }
+            "voice:user-updated" => {
+                if let Ok(updated) = serde_json::from_value::<VoiceParticipantDto>(payload.clone())
+                {
+                    for p in &mut self.voice_participants {
+                        if p.user_id == updated.user_id {
+                            *p = updated.clone();
+                        }
+                    }
+                    self.sync_stage_mute();
+                }
+            }
+            "voice:channel-state" => {
+                let channel_id = payload.get("channelId").and_then(|v| v.as_str()).unwrap_or("");
+                if self.voice_channel_id.as_deref() == Some(channel_id) {
+                    if let Ok(participants) = serde_json::from_value::<Vec<VoiceParticipantDto>>(
+                        payload.get("participants").cloned().unwrap_or(Value::Null),
+                    ) {
+                        self.voice_participants = participants;
+                        self.sync_stage_mute();
+                        let self_id = self
+                            .user
+                            .as_ref()
+                            .map(|u| u.id.clone())
+                            .unwrap_or_default();
+                        let peer_ids: Vec<String> = self
+                            .voice_participants
+                            .iter()
+                            .map(|p| p.user_id.clone())
+                            .filter(|id| *id != self_id)
+                            .collect();
+                        if let Some(tx) = &self.voice_tx {
+                            let _ = tx.send(VoiceCommand::SyncPeers { peer_ids });
+                        }
+                    }
+                }
+            }
             "server:updated" => {
                 self.load_servers(cx);
             }
             "__ack" => {
-                if payload.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+                let ack_id = frame.get("ackId").and_then(|v| v.as_str()).unwrap_or("");
+                if ack_id == "voice-join" {
+                    if payload.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                        if let Ok(participants) = serde_json::from_value::<Vec<VoiceParticipantDto>>(
+                            payload.get("participants").cloned().unwrap_or(Value::Null),
+                        ) {
+                            if let Some(channel_id) = self.pending_voice_channel.take() {
+                                self.begin_voice(channel_id, participants, cx);
+                            }
+                        }
+                    } else if let Some(error) = payload.get("error").and_then(|v| v.as_str()) {
+                        self.pending_voice_channel = None;
+                        self.status = SharedString::from(error.to_string());
+                    }
+                } else if payload.get("ok").and_then(|v| v.as_bool()) == Some(false) {
                     if let Some(error) = payload.get("error").and_then(|v| v.as_str()) {
                         self.status = SharedString::from(error.to_string());
                     }
@@ -259,6 +362,167 @@ impl RootView {
             }
         })
         .detach();
+    }
+
+    fn join_voice(&mut self, channel_id: String, cx: &mut Context<Self>) {
+        if self.voice_channel_id.as_deref() == Some(channel_id.as_str()) {
+            return;
+        }
+        self.pending_voice_channel = Some(channel_id.clone());
+        self.send_ws("voice:join", json!(channel_id), Some("voice-join".to_string()));
+        cx.notify();
+    }
+
+    fn leave_voice(&mut self, cx: &mut Context<Self>) {
+        self.send_ws("voice:leave", Value::Null, None);
+        if let Some(tx) = &self.voice_tx {
+            let _ = tx.send(VoiceCommand::Leave);
+        }
+        self.voice_channel_id = None;
+        self.pending_voice_channel = None;
+        self.voice_participants.clear();
+        cx.notify();
+    }
+
+    fn begin_voice(
+        &mut self,
+        channel_id: String,
+        participants: Vec<VoiceParticipantDto>,
+        cx: &mut Context<Self>,
+    ) {
+        let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel::<VoiceEvent>();
+        let tx = connect_voice(events_tx);
+        let self_id = self.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
+        let peer_ids: Vec<String> = participants
+            .iter()
+            .map(|p| p.user_id.clone())
+            .filter(|id| *id != self_id)
+            .collect();
+        let _ = tx.send(VoiceCommand::Join {
+            channel_id: channel_id.clone(),
+            self_id,
+            peer_ids,
+        });
+        if self.voice_muted {
+            let _ = tx.send(VoiceCommand::SetMuted(true));
+        }
+        if self.voice_deafened {
+            let _ = tx.send(VoiceCommand::SetDeafened(true));
+        }
+        self.voice_tx = Some(tx);
+        self.voice_channel_id = Some(channel_id);
+        self.voice_participants = participants;
+        self.sync_stage_mute();
+        cx.spawn(async move |this, cx| {
+            let mut rx = events_rx;
+            while let Some(ev) = rx.recv().await {
+                let _ = this.update(cx, |view, cx| view.handle_voice_event(ev, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn handle_voice_event(&mut self, event: VoiceEvent, cx: &mut Context<Self>) {
+        match event {
+            VoiceEvent::SignalOut { event, payload } => {
+                self.send_ws(&event, payload, None);
+            }
+            VoiceEvent::LocalSpeaking(speaking) => {
+                if self.voice_channel_id.is_some() {
+                    self.send_ws(
+                        "voice:state",
+                        json!({
+                            "muted": self.voice_muted,
+                            "deafened": self.voice_deafened,
+                            "speaking": speaking
+                        }),
+                        None,
+                    );
+                }
+            }
+            VoiceEvent::RemoteSpeaking { user_id, speaking } => {
+                for p in &mut self.voice_participants {
+                    if p.user_id == user_id {
+                        p.speaking = speaking;
+                    }
+                }
+            }
+            VoiceEvent::Error(message) => {
+                self.status = SharedString::from(message);
+            }
+            VoiceEvent::Left => {
+                self.voice_channel_id = None;
+                self.voice_participants.clear();
+                self.voice_tx = None;
+            }
+        }
+        cx.notify();
+    }
+
+    fn sync_stage_mute(&mut self) {
+        let is_audience = self
+            .voice_participants
+            .iter()
+            .find(|p| self.user.as_ref().map(|u| u.id == p.user_id).unwrap_or(false))
+            .and_then(|p| p.stage_role.as_deref())
+            == Some("audience");
+        if is_audience && !self.voice_muted {
+            self.voice_muted = true;
+            if let Some(tx) = &self.voice_tx {
+                let _ = tx.send(VoiceCommand::SetMuted(true));
+            }
+        }
+    }
+
+    fn toggle_mute(&mut self, cx: &mut Context<Self>) {
+        let is_audience = self
+            .voice_participants
+            .iter()
+            .find(|p| self.user.as_ref().map(|u| u.id == p.user_id).unwrap_or(false))
+            .and_then(|p| p.stage_role.as_deref())
+            == Some("audience");
+        if is_audience {
+            return;
+        }
+        self.voice_muted = !self.voice_muted;
+        if !self.voice_muted {
+            self.voice_deafened = false;
+        }
+        if let Some(tx) = &self.voice_tx {
+            let _ = tx.send(VoiceCommand::SetMuted(self.voice_muted));
+            let _ = tx.send(VoiceCommand::SetDeafened(self.voice_deafened));
+        }
+        self.send_ws(
+            "voice:state",
+            json!({
+                "muted": self.voice_muted,
+                "deafened": self.voice_deafened,
+                "speaking": false
+            }),
+            None,
+        );
+        cx.notify();
+    }
+
+    fn toggle_deafen(&mut self, cx: &mut Context<Self>) {
+        self.voice_deafened = !self.voice_deafened;
+        if self.voice_deafened {
+            self.voice_muted = true;
+        }
+        if let Some(tx) = &self.voice_tx {
+            let _ = tx.send(VoiceCommand::SetMuted(self.voice_muted));
+            let _ = tx.send(VoiceCommand::SetDeafened(self.voice_deafened));
+        }
+        self.send_ws(
+            "voice:state",
+            json!({
+                "muted": self.voice_muted,
+                "deafened": self.voice_deafened,
+                "speaking": false
+            }),
+            None,
+        );
+        cx.notify();
     }
 
     fn load_servers(&mut self, cx: &mut Context<Self>) {
@@ -358,6 +622,12 @@ impl RootView {
     }
 
     fn logout(&mut self, cx: &mut Context<Self>) {
+        if let Some(tx) = self.voice_tx.take() {
+            let _ = tx.send(VoiceCommand::Close);
+        }
+        self.voice_channel_id = None;
+        self.pending_voice_channel = None;
+        self.voice_participants.clear();
         if let Some(tx) = self.ws_commands.take() {
             let _ = tx.send(WsCommand::Close);
         }
@@ -405,6 +675,21 @@ impl RootView {
                     .join(", ")
             )
         };
+
+        let voice_channel_name = self
+            .voice_channel_id
+            .as_ref()
+            .and_then(|vid| {
+                active_server.and_then(|s| s.channels.iter().find(|c| &c.id == vid))
+            })
+            .map(|c| c.name.clone())
+            .unwrap_or_default();
+        let my_stage_audience = self
+            .voice_participants
+            .iter()
+            .find(|p| self.user.as_ref().map(|u| u.id == p.user_id).unwrap_or(false))
+            .and_then(|p| p.stage_role.as_deref())
+            == Some("audience");
 
         div()
             .id("workspace")
@@ -549,19 +834,190 @@ impl RootView {
                                             .iter()
                                             .filter(|c| c.kind == "voice")
                                             .map(|c| {
-                                                div()
-                                                    .id(format!("voice-{}", c.id))
-                                                    .rounded_md()
-                                                    .px_2()
-                                                    .py_1()
-                                                    .text_sm()
-                                                    .text_color(rgb(theme::TEXT_MUTED))
-                                                    .child(format!("🔊 {}", c.name))
+                                                let cid = c.id.clone();
+                                                let is_joined =
+                                                    self.voice_channel_id.as_deref() == Some(cid.as_str());
+                                                let mut col = div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .child(
+                                                        div()
+                                                            .id(format!("voice-{cid}"))
+                                                            .rounded_md()
+                                                            .px_2()
+                                                            .py_1()
+                                                            .text_sm()
+                                                            .cursor_pointer()
+                                                            .when(is_joined, |d| {
+                                                                d.bg(rgb(theme::BG_ACTIVE))
+                                                                    .text_color(rgb(theme::GREEN))
+                                                            })
+                                                            .when(!is_joined, |d| {
+                                                                d.text_color(rgb(theme::TEXT_MUTED))
+                                                            })
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                this.join_voice(cid.clone(), cx);
+                                                            }))
+                                                            .child(format!(
+                                                                "🔊 {}{}{}",
+                                                                c.name,
+                                                                if c.is_locked { " 🔒" } else { "" },
+                                                                if c.is_stage { " [STAGE]" } else { "" }
+                                                            )),
+                                                    );
+                                                if is_joined {
+                                                    col = col.children(
+                                                        self.voice_participants
+                                                            .iter()
+                                                            .map(|p| {
+                                                                div()
+                                                                    .id(format!("vp-{}", p.user_id))
+                                                                    .flex()
+                                                                    .flex_row()
+                                                                    .items_center()
+                                                                    .gap_2()
+                                                                    .px_4()
+                                                                    .py_1()
+                                                                    .text_xs()
+                                                                    .child(
+                                                                        div()
+                                                                            .size(px(8.0))
+                                                                            .flex_none()
+                                                                            .rounded_full()
+                                                                            .bg(if p.speaking {
+                                                                                rgb(theme::GREEN)
+                                                                            } else if p.muted {
+                                                                                rgb(theme::RED)
+                                                                            } else {
+                                                                                rgb(theme::TEXT_FAINT)
+                                                                            })
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .truncate()
+                                                                            .text_color(rgb(theme::TEXT_BODY))
+                                                                            .child(p.user.display_name.clone()),
+                                                                    )
+                                                                    .when(p.muted, |d| {
+                                                                        d.child(
+                                                                            div()
+                                                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                                                .child("(muted)"),
+                                                                        )
+                                                                    })
+                                                            })
+                                                            .collect::<Vec<_>>(),
+                                                    );
+                                                }
+                                                col
                                             })
                                             .collect::<Vec<_>>()
                                     }).unwrap_or_default()),
                             ),
                     )
+                    .when(self.voice_channel_id.is_some(), |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .px_3()
+                                .py_2()
+                                .bg(rgb(theme::BG_ELEVATED))
+                                .border_t_1()
+                                .border_color(rgb(0x1F2023))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(theme::GREEN))
+                                                .child("Voice Connected"),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                .child(SharedString::from(voice_channel_name.clone())),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id("voice-mute")
+                                        .rounded_md()
+                                        .px_2()
+                                        .py_1()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .cursor_pointer()
+                                        .when(my_stage_audience, |b| {
+                                            b.text_color(rgb(theme::TEXT_FAINT))
+                                        })
+                                        .when(!my_stage_audience, |b| {
+                                            b.bg(rgb(theme::BG_MAIN))
+                                                .text_color(rgb(theme::TEXT_BODY))
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_mute(cx);
+                                        }))
+                                        .child(if my_stage_audience {
+                                            "Audience"
+                                        } else if self.voice_muted {
+                                            "Unmute"
+                                        } else {
+                                            "Mute"
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .id("voice-deafen")
+                                        .rounded_md()
+                                        .px_2()
+                                        .py_1()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .bg(rgb(theme::BG_MAIN))
+                                        .text_color(if self.voice_deafened {
+                                            rgb(theme::RED)
+                                        } else {
+                                            rgb(theme::TEXT_BODY)
+                                        })
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_deafen(cx);
+                                        }))
+                                        .child(if self.voice_deafened {
+                                            "Undeafen"
+                                        } else {
+                                            "Deafen"
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .id("voice-leave")
+                                        .rounded_md()
+                                        .px_2()
+                                        .py_1()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(theme::RED))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(rgb(theme::RED_HOVER)).text_color(gpui::white()))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.leave_voice(cx);
+                                        }))
+                                        .child("Leave"),
+                                ),
+                        )
+                    })
                     // Self footer + logout
                     .child(
                         div()

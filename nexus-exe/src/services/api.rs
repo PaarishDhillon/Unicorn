@@ -101,6 +101,24 @@ pub struct MessageDto {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceParticipantDto {
+    pub user_id: String,
+    pub user: UserDto,
+    pub channel_id: String,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub deafened: bool,
+    #[serde(default)]
+    pub speaking: bool,
+    #[serde(default)]
+    pub streaming: bool,
+    #[serde(default)]
+    pub stage_role: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct AuthData {
     pub token: String,
     pub user: UserDto,

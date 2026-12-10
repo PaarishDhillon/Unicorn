@@ -5,12 +5,14 @@ Native Windows desktop app for Unicorn, built with [GPUI](https://gpui.rs)
 native `.exe`; the existing Node server (`../server`) is reused unchanged
 at first, and the web app (`../client`, `../electron`) is untouched.
 
-**Status:** Phase 2 slice running — live chat over the server's plain
-WebSocket transport (`/ws`, shared rooms/events with the web client's
-Socket.IO transport): send/receive/edit/delete/react, typing indicators,
-presence updates, channel join/leave. Next: voice (cpal + webrtc-rs).
-Verified 2026-12-11: `cargo check`, `cargo build`, launched window titled
-"Unicorn"; server suite §18 covers the WS transport end-to-end.
+**Status:** Phase 3 slice running — voice chat: cpal mic capture +
+resampling, Opus encode, one `webrtc` peer connection per participant
+(48 kHz), remote decode into a per-user mixer with volumes/deafen,
+speaking detection, stage-audience muting. Signaling rides the same
+plain-WebSocket transport as chat (`voice:*`, `rtc:*`), interoperable
+with web clients. Next: screen share (capture + MediaFoundation encode
+spike) and 1-on-1/stage call UI. Verified 2026-12-11: `cargo check`,
+release build + launched window; server suite §19 covers WS voice.
 
 ## Planned layout
 

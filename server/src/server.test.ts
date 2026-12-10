@@ -832,4 +832,57 @@ test('Unicorn server REST + DB + rooms integration', async (t) => {
     });
     bad.close();
   });
+
+  // 19. WS voice: join ack/participants + rtc offer relay gating
+  const voiceHostWs = await wsConnect(hostData.token);
+  const voiceOutsiderWs = await wsConnect(outsider.token);
+  try {
+    const joinAck = await wsRequest(voiceOutsiderWs, 'voice:join', loungeBId, 'vj-1');
+    assert.equal(joinAck.ok, true);
+    assert.ok(
+      (joinAck.participants as { userId: string }[]).some((p) => p.userId === outsider.user.id)
+    );
+
+    const hostJoinAck = await wsRequest(voiceHostWs, 'voice:join', loungeBId, 'vj-2');
+    assert.equal(hostJoinAck.ok, true);
+
+    const offerPromise = wsNextEvent(voiceOutsiderWs, 'rtc:offer');
+    voiceHostWs.send(
+      JSON.stringify({
+        event: 'rtc:offer',
+        payload: {
+          toUserId: outsider.user.id,
+          channelId: loungeBId,
+          streamKind: 'voice',
+          sdp: { type: 'offer', sdp: 'test-sdp' }
+        }
+      })
+    );
+    const offer = await offerPromise;
+    assert.equal(offer.fromUserId, hostData.user.id);
+    assert.equal(offer.sdp.sdp, 'test-sdp');
+
+    // A non-friend outside the channel cannot be signaled (friend1: removed in §7, re-requested §15)
+    const friendWs = await wsConnect(friendData.token);
+    try {
+      const blockedOffer = wsNextEvent(friendWs, 'rtc:offer', 700);
+      voiceHostWs.send(
+        JSON.stringify({
+          event: 'rtc:offer',
+          payload: {
+            toUserId: friendData.user.id,
+            channelId: loungeBId,
+            streamKind: 'voice',
+            sdp: { type: 'offer', sdp: 'should-not-arrive' }
+          }
+        })
+      );
+      await assert.rejects(blockedOffer);
+    } finally {
+      friendWs.close();
+    }
+  } finally {
+    voiceHostWs.close();
+    voiceOutsiderWs.close();
+  }
 });

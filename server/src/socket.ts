@@ -227,25 +227,37 @@ export function attachSocketHandlers(
         channelId,
         participants
       });
+      wsPublishToRoom(`server:${channel.serverId}`, 'voice:channel-state', { channelId, participants });
     } else if (channel.type === 'dm') {
       io.to(`channel:${channelId}`).to(`voice:${channelId}`).emit('voice:channel-state', {
         channelId,
         participants
       });
+      const payload = { channelId, participants };
+      wsPublishToRoom(`channel:${channelId}`, 'voice:channel-state', payload);
+      wsPublishToRoom(`voice:${channelId}`, 'voice:channel-state', payload);
     }
   }
 
-  function leaveCurrentVoice(userId: string, socket: Socket): void {
+  function leaveCurrentVoice(userId: string, socket?: Socket): void {
     const left = rooms.leaveVoiceChannel(userId);
     if (!left) return;
-    socket.leave(`voice:${left.channelId}`);
+    socket?.leave(`voice:${left.channelId}`);
     if (left.hadStream) {
       io.to(`voice:${left.channelId}`).emit('stream:stopped', {
         channelId: left.channelId,
         userId
       });
+      wsPublishToRoom(`voice:${left.channelId}`, 'stream:stopped', {
+        channelId: left.channelId,
+        userId
+      });
     }
     io.to(`voice:${left.channelId}`).emit('voice:user-left', {
+      channelId: left.channelId,
+      userId
+    });
+    wsPublishToRoom(`voice:${left.channelId}`, 'voice:user-left', {
       channelId: left.channelId,
       userId
     });
@@ -482,6 +494,7 @@ export function attachSocketHandlers(
       socket.join(`voice:${channelId}`);
 
       socket.to(`voice:${channelId}`).emit('voice:user-joined', participant);
+      wsPublishToRoom(`voice:${channelId}`, 'voice:user-joined', participant, user.id);
       broadcastVoiceChannelState(channelId);
       ack?.({ ok: true, participants });
     });
@@ -495,6 +508,7 @@ export function attachSocketHandlers(
       const updated = rooms.updateVoiceState(user.id, state);
       if (!updated) return;
       io.to(`voice:${updated.channelId}`).emit('voice:user-updated', updated);
+      wsPublishToRoom(`voice:${updated.channelId}`, 'voice:user-updated', updated);
       broadcastVoiceChannelState(updated.channelId);
     });
 
@@ -648,6 +662,7 @@ export function attachSocketHandlers(
         ...payload,
         fromUserId: user.id
       });
+      wsPublishToUsers([payload.toUserId], 'rtc:offer', { ...payload, fromUserId: user.id });
     });
 
     socket.on('rtc:answer', (payload) => {
@@ -656,11 +671,16 @@ export function attachSocketHandlers(
         ...payload,
         fromUserId: user.id
       });
+      wsPublishToUsers([payload.toUserId], 'rtc:answer', { ...payload, fromUserId: user.id });
     });
 
     socket.on('rtc:ice-candidate', (payload) => {
       if (!canSignalWith(payload.toUserId)) return;
       io.to(`user:${payload.toUserId}`).emit('rtc:ice-candidate', {
+        ...payload,
+        fromUserId: user.id
+      });
+      wsPublishToUsers([payload.toUserId], 'rtc:ice-candidate', {
         ...payload,
         fromUserId: user.id
       });
@@ -841,6 +861,84 @@ export function attachSocketHandlers(
       }
       return;
     }
+    if (event === 'voice:join') {
+      const channelId = String(payload ?? '');
+      const fail = (error: string) => ack({ ok: false, error });
+      if (!channelId || !db.canAccessChannel(channelId, user.id)) {
+        fail('Cannot join this voice channel');
+        return;
+      }
+      const joinChannel = db.getChannelById(channelId);
+      if (
+        joinChannel?.serverId &&
+        !db.hasPermission(joinChannel.serverId, user.id, PERMISSIONS.CONNECT_VOICE, channelId)
+      ) {
+        fail('You do not have permission to connect to this voice channel');
+        return;
+      }
+      if (
+        joinChannel?.isLocked &&
+        joinChannel.serverId &&
+        !db.hasPermission(joinChannel.serverId, user.id, PERMISSIONS.MANAGE_CHANNELS, channelId)
+      ) {
+        fail('This channel is locked');
+        return;
+      }
+      const prevChannelId = rooms.getUserVoiceChannel(user.id);
+      if (prevChannelId && prevChannelId !== channelId) {
+        leaveCurrentVoice(user.id);
+      }
+      const freshUser = withLivePresence(db.getUserById(user.id) ?? user);
+      client.user = freshUser;
+      const { participant, participants } = rooms.joinVoiceChannel(
+        channelId,
+        freshUser,
+        stageJoinOptions(channelId, user.id)
+      );
+      wsJoinRoom(client, `voice:${channelId}`);
+      wsPublishToRoom(`voice:${channelId}`, 'voice:user-joined', participant, user.id);
+      io.to(`voice:${channelId}`).emit('voice:user-joined', participant);
+      broadcastVoiceChannelState(channelId);
+      ack({ ok: true, participants });
+      return;
+    }
+    if (event === 'voice:leave') {
+      const current = rooms.getUserVoiceChannel(user.id);
+      leaveCurrentVoice(user.id);
+      if (current) wsLeaveRoom(client, `voice:${current}`);
+      return;
+    }
+    if (event === 'voice:state') {
+      const p = (payload ?? {}) as { muted?: boolean; deafened?: boolean; speaking?: boolean };
+      rooms.touchUserActivity(user.id);
+      const updated = rooms.updateVoiceState(user.id, {
+        muted: Boolean(p.muted),
+        deafened: Boolean(p.deafened),
+        speaking: Boolean(p.speaking)
+      });
+      if (!updated) return;
+      io.to(`voice:${updated.channelId}`).emit('voice:user-updated', updated);
+      wsPublishToRoom(`voice:${updated.channelId}`, 'voice:user-updated', updated);
+      broadcastVoiceChannelState(updated.channelId);
+      return;
+    }
+    if (event === 'rtc:offer' || event === 'rtc:answer' || event === 'rtc:ice-candidate') {
+      const p = (payload ?? {}) as { toUserId?: string };
+      const toUserId = p.toUserId ?? '';
+      const mine = rooms.getUserVoiceChannel(user.id);
+      const canSignal =
+        Boolean(toUserId) &&
+        ((mine !== null && mine === rooms.getUserVoiceChannel(toUserId)) ||
+          db.isAcceptedFriend(user.id, toUserId));
+      if (!canSignal) return;
+      const relayPayload = { ...(payload as Record<string, unknown>), fromUserId: user.id };
+      const emitter = io.to(`user:${toUserId}`) as unknown as {
+        emit: (e: string, p: unknown) => void;
+      };
+      emitter.emit(event, relayPayload);
+      wsPublishToUsers([toUserId], event, relayPayload);
+      return;
+    }
     if (event === 'message:send') {
       const p = (payload ?? {}) as {
         channelId?: string;
@@ -983,6 +1081,13 @@ export function attachSocketHandlers(
         wsClients.delete(client);
         for (const room of client.rooms) wsRooms.get(room)?.delete(client);
         client.rooms.clear();
+        if (rooms.getUserVoiceChannel(user.id)) {
+          try {
+            leaveCurrentVoice(user.id);
+          } catch {
+            // Database may already be closing during shutdown
+          }
+        }
         try {
           const becameOffline = rooms.removeUserSocket(user.id, client.socketId);
           if (becameOffline) {
