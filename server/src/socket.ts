@@ -8,7 +8,8 @@ import {
   type ClientToServerEvents,
   type Message,
   type PublicUser,
-  type ServerToClientEvents
+  type ServerToClientEvents,
+  type StreamQualityConfig
 } from '@unicorn/shared';
 import type { UnicornDatabase } from './db.js';
 import type { LiveRoomManager } from './rooms.js';
@@ -529,6 +530,7 @@ export function attachSocketHandlers(
       const meta = rooms.startStream(user.id, config);
       if (!meta) return;
       io.to(`voice:${meta.channelId}`).emit('stream:started', meta);
+      wsPublishToRoom(`voice:${meta.channelId}`, 'stream:started', meta);
       broadcastVoiceChannelState(meta.channelId);
     });
 
@@ -536,6 +538,7 @@ export function attachSocketHandlers(
       const meta = rooms.updateStream(user.id, patch);
       if (!meta) return;
       io.to(`voice:${meta.channelId}`).emit('stream:updated', meta);
+      wsPublishToRoom(`voice:${meta.channelId}`, 'stream:updated', meta);
       broadcastVoiceChannelState(meta.channelId);
     });
 
@@ -543,6 +546,10 @@ export function attachSocketHandlers(
       const stopped = rooms.stopStream(user.id);
       if (!stopped) return;
       io.to(`voice:${stopped.channelId}`).emit('stream:stopped', {
+        channelId: stopped.channelId,
+        userId: user.id
+      });
+      wsPublishToRoom(`voice:${stopped.channelId}`, 'stream:stopped', {
         channelId: stopped.channelId,
         userId: user.id
       });
@@ -559,7 +566,13 @@ export function attachSocketHandlers(
         streamerUserId: payload.streamerUserId,
         watcherUserId: user.id
       });
+      wsPublishToUsers([payload.streamerUserId], 'stream:watcher-joined', {
+        channelId: payload.channelId,
+        streamerUserId: payload.streamerUserId,
+        watcherUserId: user.id
+      });
       io.to(`voice:${payload.channelId}`).emit('stream:updated', meta);
+      wsPublishToRoom(`voice:${payload.channelId}`, 'stream:updated', meta);
       broadcastVoiceChannelState(payload.channelId);
     });
 
@@ -570,8 +583,14 @@ export function attachSocketHandlers(
         streamerUserId: payload.streamerUserId,
         watcherUserId: user.id
       });
+      wsPublishToUsers([payload.streamerUserId], 'stream:watcher-left', {
+        channelId: payload.channelId,
+        streamerUserId: payload.streamerUserId,
+        watcherUserId: user.id
+      });
       if (meta) {
         io.to(`voice:${payload.channelId}`).emit('stream:updated', meta);
+        wsPublishToRoom(`voice:${payload.channelId}`, 'stream:updated', meta);
         broadcastVoiceChannelState(payload.channelId);
       }
     });
@@ -612,6 +631,10 @@ export function attachSocketHandlers(
         channelId: toChannelId,
         movedBy: user.displayName
       });
+      wsPublishToUsers([targetId], 'voice:moved', {
+        channelId: toChannelId,
+        movedBy: user.displayName
+      });
       ack?.({ ok: true });
     });
 
@@ -635,9 +658,18 @@ export function attachSocketHandlers(
           channelId,
           userId: payload.targetUserId
         });
+        wsPublishToRoom(`voice:${channelId}`, 'stream:stopped', {
+          channelId,
+          userId: payload.targetUserId
+        });
       }
       io.to(`voice:${channelId}`).emit('voice:user-updated', updated);
+      wsPublishToRoom(`voice:${channelId}`, 'voice:user-updated', updated);
       io.to(`user:${payload.targetUserId}`).emit('stage:role-changed', {
+        channelId,
+        role: updated.stageRole ?? 'audience'
+      });
+      wsPublishToUsers([payload.targetUserId], 'stage:role-changed', {
         channelId,
         role: updated.stageRole ?? 'audience'
       });
@@ -937,6 +969,179 @@ export function attachSocketHandlers(
       };
       emitter.emit(event, relayPayload);
       wsPublishToUsers([toUserId], event, relayPayload);
+      return;
+    }
+    if (event === 'stream:start') {
+      const currentChannelId = rooms.getUserVoiceChannel(user.id);
+      if (currentChannelId && rooms.getStageRole(currentChannelId, user.id) === 'audience') return;
+      if (currentChannelId) {
+        const streamChannel = db.getChannelById(currentChannelId);
+        if (
+          streamChannel?.serverId &&
+          !db.hasPermission(streamChannel.serverId, user.id, PERMISSIONS.STREAM, currentChannelId)
+        ) {
+          return;
+        }
+      }
+      const config = (payload ?? {}) as StreamQualityConfig & {
+        actualWidth?: number;
+        actualHeight?: number;
+      };
+      const meta = rooms.startStream(user.id, config);
+      if (!meta) return;
+      io.to(`voice:${meta.channelId}`).emit('stream:started', meta);
+      wsPublishToRoom(`voice:${meta.channelId}`, 'stream:started', meta);
+      broadcastVoiceChannelState(meta.channelId);
+      return;
+    }
+    if (event === 'stream:update') {
+      const patch = (payload ?? {}) as Partial<StreamQualityConfig> & {
+        actualWidth?: number;
+        actualHeight?: number;
+      };
+      const meta = rooms.updateStream(user.id, patch);
+      if (!meta) return;
+      io.to(`voice:${meta.channelId}`).emit('stream:updated', meta);
+      wsPublishToRoom(`voice:${meta.channelId}`, 'stream:updated', meta);
+      broadcastVoiceChannelState(meta.channelId);
+      return;
+    }
+    if (event === 'stream:stop') {
+      const stopped = rooms.stopStream(user.id);
+      if (!stopped) return;
+      io.to(`voice:${stopped.channelId}`).emit('stream:stopped', {
+        channelId: stopped.channelId,
+        userId: user.id
+      });
+      wsPublishToRoom(`voice:${stopped.channelId}`, 'stream:stopped', {
+        channelId: stopped.channelId,
+        userId: user.id
+      });
+      broadcastVoiceChannelState(stopped.channelId);
+      return;
+    }
+    if (event === 'stream:watch') {
+      const p = (payload ?? {}) as { channelId?: string; streamerUserId?: string };
+      const channelId = p.channelId ?? '';
+      const streamerUserId = p.streamerUserId ?? '';
+      if (rooms.getUserVoiceChannel(user.id) !== channelId) return;
+      const meta = rooms.addStreamWatcher(channelId, streamerUserId, user.id);
+      if (!meta) return;
+      io.to(`user:${streamerUserId}`).emit('stream:watcher-joined', {
+        channelId,
+        streamerUserId,
+        watcherUserId: user.id
+      });
+      wsPublishToUsers([streamerUserId], 'stream:watcher-joined', {
+        channelId,
+        streamerUserId,
+        watcherUserId: user.id
+      });
+      io.to(`voice:${channelId}`).emit('stream:updated', meta);
+      wsPublishToRoom(`voice:${channelId}`, 'stream:updated', meta);
+      broadcastVoiceChannelState(channelId);
+      return;
+    }
+    if (event === 'stream:unwatch') {
+      const p = (payload ?? {}) as { channelId?: string; streamerUserId?: string };
+      const channelId = p.channelId ?? '';
+      const streamerUserId = p.streamerUserId ?? '';
+      const meta = rooms.removeStreamWatcher(channelId, streamerUserId, user.id);
+      io.to(`user:${streamerUserId}`).emit('stream:watcher-left', {
+        channelId,
+        streamerUserId,
+        watcherUserId: user.id
+      });
+      wsPublishToUsers([streamerUserId], 'stream:watcher-left', {
+        channelId,
+        streamerUserId,
+        watcherUserId: user.id
+      });
+      if (meta) {
+        io.to(`voice:${channelId}`).emit('stream:updated', meta);
+        wsPublishToRoom(`voice:${channelId}`, 'stream:updated', meta);
+        broadcastVoiceChannelState(channelId);
+      }
+      return;
+    }
+    if (event === 'voice:move') {
+      const p = (payload ?? {}) as { targetUserId?: string; toChannelId?: string };
+      const fail = (error: string) => ack({ ok: false, error });
+      const targetId = p.targetUserId ?? '';
+      const toChannelId = p.toChannelId ?? '';
+      const fromChannelId = rooms.getUserVoiceChannel(targetId);
+      if (!fromChannelId || fromChannelId === toChannelId) {
+        fail('That person is not in another voice channel');
+        return;
+      }
+      const toChannel = db.getChannelById(toChannelId);
+      if (!toChannel || toChannel.type !== 'voice' || !toChannel.serverId) {
+        fail('Destination is not a voice channel');
+        return;
+      }
+      if (!db.hasPermission(toChannel.serverId, user.id, PERMISSIONS.MOVE_MEMBERS)) {
+        fail('You need the Move Members permission');
+        return;
+      }
+      if (!db.hasPermission(toChannel.serverId, targetId, PERMISSIONS.CONNECT_VOICE, toChannelId)) {
+        fail("That user doesn't have permission to connect there");
+        return;
+      }
+      if (
+        toChannel.isLocked &&
+        !db.hasPermission(toChannel.serverId, targetId, PERMISSIONS.MANAGE_CHANNELS, toChannelId)
+      ) {
+        fail('Destination channel is locked');
+        return;
+      }
+      io.to(`user:${targetId}`).emit('voice:moved', {
+        channelId: toChannelId,
+        movedBy: user.displayName
+      });
+      wsPublishToUsers([targetId], 'voice:moved', {
+        channelId: toChannelId,
+        movedBy: user.displayName
+      });
+      ack({ ok: true });
+      return;
+    }
+    if (event === 'stage:promote') {
+      const p = (payload ?? {}) as { targetUserId?: string; speaker?: boolean };
+      const targetUserId = p.targetUserId ?? '';
+      const channelId = rooms.getUserVoiceChannel(user.id);
+      if (!channelId) return;
+      const channel = db.getChannelById(channelId);
+      if (!channel?.isStage || !channel.serverId) return;
+      const server = db.getServerById(channel.serverId);
+      if (server?.ownerId !== user.id) return;
+      const target = rooms
+        .listVoiceParticipants(channelId)
+        .find((part) => part.userId === targetUserId);
+      if (!target) return;
+      const wasStreaming = target.streaming;
+      const updated = rooms.setStageSpeaker(channelId, targetUserId, Boolean(p.speaker));
+      if (!updated) return;
+      if (!p.speaker && wasStreaming) {
+        io.to(`voice:${channelId}`).emit('stream:stopped', {
+          channelId,
+          userId: targetUserId
+        });
+        wsPublishToRoom(`voice:${channelId}`, 'stream:stopped', {
+          channelId,
+          userId: targetUserId
+        });
+      }
+      io.to(`voice:${channelId}`).emit('voice:user-updated', updated);
+      wsPublishToRoom(`voice:${channelId}`, 'voice:user-updated', updated);
+      io.to(`user:${targetUserId}`).emit('stage:role-changed', {
+        channelId,
+        role: updated.stageRole ?? 'audience'
+      });
+      wsPublishToUsers([targetUserId], 'stage:role-changed', {
+        channelId,
+        role: updated.stageRole ?? 'audience'
+      });
+      broadcastVoiceChannelState(channelId);
       return;
     }
     if (event === 'message:send') {

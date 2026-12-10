@@ -881,6 +881,48 @@ test('Unicorn server REST + DB + rooms integration', async (t) => {
     } finally {
       friendWs.close();
     }
+
+    // 20. WS streams: start/watch over /ws + voice:move permission gate
+    const startedPromise = wsNextEvent(voiceOutsiderWs, 'stream:started');
+    voiceHostWs.send(
+      JSON.stringify({
+        event: 'stream:start',
+        payload: {
+          resolution: '720p',
+          fps: 30,
+          maxBitrateKbps: 2500,
+          codec: 'H264',
+          degradationPreference: 'maintain-framerate',
+          includeSystemAudio: false,
+          sourceName: 'Screen'
+        }
+      })
+    );
+    const started = await startedPromise;
+    assert.equal(started.userId, hostData.user.id);
+    assert.equal(started.channelId, loungeBId);
+
+    const watcherPromise = wsNextEvent(voiceHostWs, 'stream:watcher-joined');
+    voiceOutsiderWs.send(
+      JSON.stringify({
+        event: 'stream:watch',
+        payload: { channelId: loungeBId, streamerUserId: hostData.user.id }
+      })
+    );
+    const watcher = await watcherPromise;
+    assert.equal(watcher.watcherUserId, outsider.user.id);
+    assert.equal(watcher.streamerUserId, hostData.user.id);
+
+    const moveAck = await wsRequest(
+      voiceOutsiderWs,
+      'voice:move',
+      { targetUserId: hostData.user.id, toChannelId: lockedVoiceId },
+      'vm-1'
+    );
+    assert.equal(moveAck.ok, false);
+    assert.match(String(moveAck.error), /move members/i);
+
+    voiceHostWs.send(JSON.stringify({ event: 'stream:stop', payload: null }));
   } finally {
     voiceHostWs.close();
     voiceOutsiderWs.close();
