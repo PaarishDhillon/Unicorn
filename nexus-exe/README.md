@@ -5,16 +5,18 @@ Native Windows desktop app for Unicorn, built with [GPUI](https://gpui.rs)
 native `.exe`; the existing Node server (`../server`) is reused unchanged
 at first, and the web app (`../client`, `../electron`) is untouched.
 
-**Status:** Phase 4 slice running — Friends & DMs: rail 👥 button opens
-the friends view (add by username, incoming/outgoing requests, accepted
-friends with presence + Message/Remove/Block, blocked list with Unblock),
-a Direct Messages sidebar with threads, and DM chat reusing the server
-chat surface. Live refresh via the `friend:updated` WS event. Voice
-(Phase 3) is parked: GPUI↔web signaling completes (offer/answer/ICE) but
-audio was still silent in testing — diagnostics log at
-`%APPDATA%\Unicorn\voice.log`. Next: screen-share spike, call/stage UI,
-settings/server modals, notifications. Verified 2026-12-11: `cargo check`,
-release build + launched window; server suite §19 covers WS voice.
+**Status:** Feature-complete pass landed 2026-12-11 (all awaiting user
+test): Friends & DMs (👥 rail view, threads, DM chat); server create/join
+and channel-create modals; user settings (display name/status/presence);
+in-app toast notifications; per-user volume −/+ controls; voice Move and
+stage Promote/Demote buttons; DM 📞 Call button; screen-share *sender*
+(Windows.Graphics.Capture → NV12 720p → MediaFoundation H.264 →
+per-watcher WebRTC `screen` peers; server mirrors stream/stage/move
+events over `/ws`, suite §20). Known gaps: GPUI screen *receiving*,
+voice interop audio (parked; `%APPDATA%\Unicorn\voice.log`), drag-move
+UI (Move button instead), avatar upload in settings. Screen diagnostics
+log at `%APPDATA%\Unicorn\screen.log`. Verified 2026-12-11: `cargo check`,
+release build + launched window; server suites §19–§20 pass.
 
 ## Planned layout
 

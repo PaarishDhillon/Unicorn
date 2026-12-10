@@ -20,7 +20,7 @@ use windows_capture::settings::{
 };
 
 /// Append a diagnostic line to %APPDATA%\Unicorn\screen.log (best-effort).
-fn screen_log(message: &str) {
+pub(crate) fn screen_log(message: &str) {
     let Some(appdata) = std::env::var_os("APPDATA") else {
         return;
     };
@@ -115,4 +115,423 @@ pub fn capture_one_frame_spike() {
             Err(e) => screen_log(&format!("capture start/run failed: {e}")),
         }
     });
+}
+
+// ---- Continuous capture for screen sharing ----
+
+pub struct CapturedFrame {
+    pub width: u32,
+    pub height: u32,
+    /// Interleaved RGBA8, tightly packed (no row padding).
+    pub rgba: Vec<u8>,
+}
+
+struct ContinuousCapture {
+    tx: std::sync::mpsc::SyncSender<CapturedFrame>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl GraphicsCaptureApiHandler for ContinuousCapture {
+    type Flags = (
+        std::sync::mpsc::SyncSender<CapturedFrame>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    );
+    type Error = Box<dyn StdError + Send + Sync>;
+
+    fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
+        Ok(Self {
+            tx: ctx.flags.0,
+            stop: ctx.flags.1,
+        })
+    }
+
+    fn on_frame_arrived(
+        &mut self,
+        frame: &mut Frame,
+        capture_control: InternalCaptureControl,
+    ) -> Result<(), Self::Error> {
+        if self.stop.load(std::sync::atomic::Ordering::Relaxed) {
+            capture_control.stop();
+            return Ok(());
+        }
+        let mut buffer = match frame.buffer() {
+            Ok(b) => b,
+            Err(e) => {
+                screen_log(&format!("continuous frame.buffer() failed: {e}"));
+                return Ok(());
+            }
+        };
+        let (width, height) = (buffer.width(), buffer.height());
+        let rgba = match buffer.as_nopadding_buffer() {
+            Ok(bytes) => bytes.to_vec(),
+            Err(e) => {
+                screen_log(&format!("continuous as_nopadding_buffer failed: {e}"));
+                return Ok(());
+            }
+        };
+        // TrySend: drop frames when the encoder falls behind (real-time).
+        match self.tx.try_send(CapturedFrame {
+            width,
+            height,
+            rgba,
+        }) {
+            Ok(()) => {}
+            Err(std::sync::mpsc::TrySendError::Full(_)) => {}
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => capture_control.stop(),
+        }
+        Ok(())
+    }
+}
+
+/// Start capturing the primary monitor continuously on a background
+/// thread. Frames arrive on the returned receiver until `stop` is set
+/// (checked per frame) or the receiver is dropped.
+pub fn start_capture_stream(
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> std::sync::mpsc::Receiver<CapturedFrame> {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<CapturedFrame>(8);
+    std::thread::spawn(move || {
+        let monitor = match Monitor::primary() {
+            Ok(m) => m,
+            Err(e) => {
+                screen_log(&format!("continuous Monitor::primary failed: {e}"));
+                return;
+            }
+        };
+        let settings = Settings::new(
+            monitor,
+            CursorCaptureSettings::Default,
+            DrawBorderSettings::Default,
+            SecondaryWindowSettings::Default,
+            MinimumUpdateIntervalSettings::Default,
+            DirtyRegionSettings::Default,
+            ColorFormat::Rgba8,
+            (tx, stop),
+        );
+        screen_log("continuous capture starting");
+        match ContinuousCapture::start(settings) {
+            Ok(()) => screen_log("continuous capture finished"),
+            Err(e) => screen_log(&format!("continuous capture failed: {e}")),
+        }
+    });
+    rx
+}
+
+/// Convert an RGBA8 frame to NV12 at the requested output size
+/// (nearest-neighbor scale, BT.601 limited range, 2x2-averaged chroma).
+pub fn rgba_to_nv12(rgba: &[u8], src_w: u32, src_h: u32, out_w: u32, out_h: u32) -> Vec<u8> {
+    let mut nv12 = vec![0u8; (out_w * out_h * 3 / 2) as usize];
+    let px = |x: u32, y: u32| -> (f32, f32, f32) {
+        let sx = ((x as u64 * src_w as u64) / out_w as u64).min(src_w as u64 - 1) as usize;
+        let sy = ((y as u64 * src_h as u64) / out_h as u64).min(src_h as u64 - 1) as usize;
+        let i = (sy * src_w as usize + sx) * 4;
+        if i + 2 < rgba.len() {
+            (
+                rgba[i] as f32,
+                rgba[i + 1] as f32,
+                rgba[i + 2] as f32,
+            )
+        } else {
+            (0.0, 0.0, 0.0)
+        }
+    };
+    for y in 0..out_h {
+        for x in 0..out_w {
+            let (r, g, b) = px(x, y);
+            let yy = 0.257 * r + 0.504 * g + 0.098 * b + 16.0;
+            nv12[(y * out_w + x) as usize] = yy.clamp(0.0, 255.0) as u8;
+        }
+    }
+    let uv_start = (out_w * out_h) as usize;
+    for y in (0..out_h).step_by(2) {
+        for x in (0..out_w).step_by(2) {
+            let mut r = 0.0f32;
+            let mut g = 0.0f32;
+            let mut b = 0.0f32;
+            for dy in 0..2 {
+                for dx in 0..2 {
+                    if y + dy < out_h && x + dx < out_w {
+                        let (pr, pg, pb) = px(x + dx, y + dy);
+                        r += pr;
+                        g += pg;
+                        b += pb;
+                    }
+                }
+            }
+            r *= 0.25;
+            g *= 0.25;
+            b *= 0.25;
+            let u = -0.148 * r - 0.291 * g + 0.439 * b + 128.0;
+            let v = 0.439 * r - 0.368 * g - 0.071 * b + 128.0;
+            let idx = uv_start + ((y / 2) * out_w + x) as usize;
+            nv12[idx] = u.clamp(0.0, 255.0) as u8;
+            nv12[idx + 1] = v.clamp(0.0, 255.0) as u8;
+        }
+    }
+    nv12
+}
+
+// ---- MediaFoundation H.264 encoder ----
+
+use windows::Win32::Media::MediaFoundation::*;
+use windows::core::GUID;
+
+pub struct H264Encoder {
+    transform: IMFTransform,
+    width: u32,
+    height: u32,
+    out_sample: IMFSample,
+    first_logged: bool,
+}
+
+fn mf_err(context: &str, e: windows::core::Error) -> String {
+    format!("{context}: {e} (0x{:08X})", e.code().0 as u32)
+}
+
+impl H264Encoder {
+    pub fn new(width: u32, height: u32) -> Result<Self, String> {
+        unsafe {
+            MFStartup(MF_VERSION, 0).map_err(|e| mf_err("MFStartup", e))?;
+
+            let input_info = MFT_REGISTER_TYPE_INFO {
+                guidMajorType: MFMediaType_Video,
+                guidSubtype: MFVideoFormat_NV12,
+            };
+            let output_info = MFT_REGISTER_TYPE_INFO {
+                guidMajorType: MFMediaType_Video,
+                guidSubtype: MFVideoFormat_H264,
+            };
+            let mut activates: *mut Option<IMFActivate> = std::ptr::null_mut();
+            let mut count: u32 = 0;
+            MFTEnumEx(
+                MFT_CATEGORY_VIDEO_ENCODER,
+                MFT_ENUM_FLAG_SORTANDFILTER_APPROVED_ONLY,
+                Some(&input_info),
+                Some(&output_info),
+                &mut activates,
+                &mut count,
+            )
+            .map_err(|e| mf_err("MFTEnumEx(H264 encoder)", e))?;
+            if count == 0 || activates.is_null() {
+                return Err("no H.264 encoder MFT found on this system".to_string());
+            }
+            let activate: IMFActivate = (*activates)
+                .clone()
+                .ok_or_else(|| "encoder activate is null".to_string())?;
+            windows::Win32::System::Com::CoTaskMemFree(Some(activates as *const core::ffi::c_void));
+            screen_log(&format!("enumerated {count} H.264 encoder(s), using first"));
+
+            let transform: IMFTransform = activate
+                .ActivateObject()
+                .map_err(|e| mf_err("ActivateObject(IMFTransform)", e))?;
+
+            let pack = |a: u32, b: u32| -> u64 { ((a as u64) << 32) | b as u64 };
+
+            let in_type = MFCreateMediaType().map_err(|e| mf_err("MFCreateMediaType(in)", e))?;
+            in_type
+                .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+                .map_err(|e| mf_err("in major type", e))?;
+            in_type
+                .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)
+                .map_err(|e| mf_err("in subtype NV12", e))?;
+            in_type
+                .SetUINT32(&MF_MT_INTERLACE_MODE, 2) // MFInterlaceProgressive
+                .map_err(|e| mf_err("in interlace", e))?;
+            in_type
+                .SetUINT64(&MF_MT_FRAME_SIZE, pack(width, height))
+                .map_err(|e| mf_err("in frame size", e))?;
+            in_type
+                .SetUINT64(&MF_MT_FRAME_RATE, pack(30, 1))
+                .map_err(|e| mf_err("in frame rate", e))?;
+            in_type
+                .SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))
+                .map_err(|e| mf_err("in pixel aspect", e))?;
+            in_type
+                .SetUINT32(&MF_MT_DEFAULT_STRIDE, width)
+                .map_err(|e| mf_err("in stride", e))?;
+            transform
+                .SetInputType(0, &in_type, 0)
+                .map_err(|e| mf_err("SetInputType(NV12)", e))?;
+
+            let out_type =
+                MFCreateMediaType().map_err(|e| mf_err("MFCreateMediaType(out)", e))?;
+            out_type
+                .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+                .map_err(|e| mf_err("out major type", e))?;
+            out_type
+                .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)
+                .map_err(|e| mf_err("out subtype H264", e))?;
+            out_type
+                .SetUINT32(&MF_MT_INTERLACE_MODE, 2)
+                .map_err(|e| mf_err("out interlace", e))?;
+            out_type
+                .SetUINT64(&MF_MT_FRAME_SIZE, pack(width, height))
+                .map_err(|e| mf_err("out frame size", e))?;
+            out_type
+                .SetUINT64(&MF_MT_FRAME_RATE, pack(30, 1))
+                .map_err(|e| mf_err("out frame rate", e))?;
+            out_type
+                .SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))
+                .map_err(|e| mf_err("out pixel aspect", e))?;
+            transform
+                .SetOutputType(0, &out_type, 0)
+                .map_err(|e| mf_err("SetOutputType(H264)", e))?;
+
+            let info = transform
+                .GetOutputStreamInfo(0)
+                .map_err(|e| mf_err("GetOutputStreamInfo", e))?;
+
+            transform
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
+                .map_err(|e| mf_err("ProcessMessage(BEGIN_STREAMING)", e))?;
+
+            let out_sample = MFCreateSample().map_err(|e| mf_err("MFCreateSample(out)", e))?;
+            let out_buffer = MFCreateMemoryBuffer(info.cbSize.max(1024))
+                .map_err(|e| mf_err("MFCreateMemoryBuffer(out)", e))?;
+            out_sample
+                .AddBuffer(&out_buffer)
+                .map_err(|e| mf_err("out AddBuffer", e))?;
+
+            screen_log(&format!(
+                "H264 encoder ready {width}x{height} out_buffer={} bytes",
+                info.cbSize
+            ));
+            Ok(Self {
+                transform,
+                width,
+                height,
+                out_sample,
+                first_logged: false,
+            })
+        }
+    }
+
+    /// Encode one NV12 frame; returns any completed access units
+    /// (Annex B byte strings) produced by the encoder.
+    pub fn encode(&mut self, nv12: &[u8], time_100ns: i64) -> Result<Vec<Vec<u8>>, String> {
+        unsafe {
+            let sample = MFCreateSample().map_err(|e| mf_err("MFCreateSample(in)", e))?;
+            let buffer = MFCreateMemoryBuffer(nv12.len() as u32)
+                .map_err(|e| mf_err("MFCreateMemoryBuffer(in)", e))?;
+            let mut ptr: *mut u8 = std::ptr::null_mut();
+            buffer
+                .Lock(&mut ptr, None, None)
+                .map_err(|e| mf_err("in buffer Lock", e))?;
+            std::ptr::copy_nonoverlapping(nv12.as_ptr(), ptr, nv12.len());
+            let _ = buffer.Unlock();
+            buffer
+                .SetCurrentLength(nv12.len() as u32)
+                .map_err(|e| mf_err("in SetCurrentLength", e))?;
+            sample
+                .AddBuffer(&buffer)
+                .map_err(|e| mf_err("in AddBuffer", e))?;
+            sample
+                .SetSampleTime(time_100ns)
+                .map_err(|e| mf_err("SetSampleTime", e))?;
+            sample
+                .SetSampleDuration(333_333)
+                .map_err(|e| mf_err("SetSampleDuration", e))?;
+
+            match self.transform.ProcessInput(0, &sample, 0) {
+                Ok(()) => {}
+                Err(e) => {
+                    let mut outputs = self.drain()?;
+                    if e.code() == windows::core::HRESULT(0xC00D36B5u32 as i32) {
+                        // MF_E_NOTACCEPTING: drained above, retry once.
+                        self.transform
+                            .ProcessInput(0, &sample, 0)
+                            .map_err(|e2| mf_err("ProcessInput retry", e2))?;
+                    } else {
+                        return Err(mf_err("ProcessInput", e));
+                    }
+                    outputs.extend(self.drain()?);
+                    return Ok(outputs);
+                }
+            }
+            self.drain()
+        }
+    }
+
+    fn drain(&mut self) -> Result<Vec<Vec<u8>>, String> {
+        unsafe {
+        let mut outputs: Vec<Vec<u8>> = Vec::new();
+        loop {
+            // Reset current length on the reusable output buffer.
+            let contiguous = self
+                .out_sample
+                .ConvertToContiguousBuffer()
+                .map_err(|e| mf_err("out ConvertToContiguousBuffer(reset)", e))?;
+            contiguous
+                .SetCurrentLength(0)
+                .map_err(|e| mf_err("out SetCurrentLength(0)", e))?;
+
+            let mut buffers = [MFT_OUTPUT_DATA_BUFFER {
+                dwStreamID: 0,
+                pSample: std::mem::ManuallyDrop::new(Some(self.out_sample.clone())),
+                dwStatus: 0,
+                pEvents: std::mem::ManuallyDrop::new(None),
+            }];
+            let mut status: u32 = 0;
+            let result = self.transform.ProcessOutput(0, &mut buffers, &mut status);
+            // Release our clone of the sample (MFT does not retain it).
+            let taken = std::mem::replace(
+                &mut buffers[0].pSample,
+                std::mem::ManuallyDrop::new(None),
+            );
+            drop(std::mem::ManuallyDrop::into_inner(taken));
+            match result {
+                Ok(()) => {
+                    if status & 1 == 0 {
+                        // No sample ready this call; treat as drained.
+                        break;
+                    }
+                    let buffer = match self.out_sample.ConvertToContiguousBuffer() {
+                        Ok(b) => b,
+                        Err(e) => return Err(mf_err("out ConvertToContiguousBuffer", e)),
+                    };
+                    let len = buffer
+                        .GetCurrentLength()
+                        .map_err(|e| mf_err("out GetCurrentLength", e))? as usize;
+                    let mut ptr: *mut u8 = std::ptr::null_mut();
+                    buffer
+                        .Lock(&mut ptr, None, None)
+                        .map_err(|e| mf_err("out Lock", e))?;
+                    let data = std::slice::from_raw_parts(ptr, len).to_vec();
+                    let _ = buffer.Unlock();
+                    if !self.first_logged && !data.is_empty() {
+                        self.first_logged = true;
+                        screen_log(&format!(
+                            "H264 first access unit {} bytes ({}x{})",
+                            data.len(),
+                            self.width,
+                            self.height
+                        ));
+                    }
+                    if !data.is_empty() {
+                        outputs.push(data);
+                    }
+                    // Loop again: more output may already be queued.
+                }
+                Err(e) => {
+                    if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT {
+                        break;
+                    }
+                    return Err(mf_err("ProcessOutput", e));
+                }
+            }
+        }
+        Ok(outputs)
+        }
+    }
+}
+
+impl Drop for H264Encoder {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self
+                .transform
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+            let _ = MFShutdown();
+        }
+    }
 }

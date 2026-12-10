@@ -105,6 +105,7 @@ type Volumes = Arc<Mutex<HashMap<String, f32>>>;
 struct PcHandler {
     peer_id: String,
     channel_id: String,
+    stream_kind: String,
     out: mpsc::UnboundedSender<VoiceEvent>,
     mixer: MixerRings,
 }
@@ -137,7 +138,7 @@ impl PeerConnectionEventHandler for PcHandler {
             payload: json!({
                 "toUserId": self.peer_id,
                 "channelId": self.channel_id,
-                "streamKind": "voice",
+                "streamKind": self.stream_kind,
                 "candidate": {
                     "candidate": init.candidate,
                     "sdpMid": "0",
@@ -245,19 +246,23 @@ struct PeerConn {
     remote_description_set: bool,
 }
 
-fn parse_opus_payload_type(sdp: &str) -> Option<u8> {
+fn parse_codec_payload_type(sdp: &str, codec_prefix: &str) -> Option<u8> {
     for line in sdp.lines() {
         let line = line.trim();
         if let Some(rest) = line.strip_prefix("a=rtpmap:") {
             let mut parts = rest.splitn(2, ' ');
             if let (Some(pt), Some(desc)) = (parts.next(), parts.next()) {
-                if desc.to_lowercase().starts_with("opus") {
+                if desc.to_lowercase().starts_with(&codec_prefix.to_lowercase()) {
                     return pt.parse::<u8>().ok();
                 }
             }
         }
     }
     None
+}
+
+fn parse_opus_payload_type(sdp: &str) -> Option<u8> {
+    parse_codec_payload_type(sdp, "opus")
 }
 
 fn make_audio_track(ssrc: u32) -> Result<TrackLocalStaticSample, String> {
@@ -273,6 +278,32 @@ fn make_audio_track(ssrc: u32) -> Result<TrackLocalStaticSample, String> {
         "voice".to_string(),
         "Microphone".to_string(),
         RtpCodecKind::Audio,
+        vec![RTCRtpEncodingParameters {
+            rtp_coding_parameters: RTCRtpCodingParameters {
+                ssrc: Some(ssrc),
+                ..Default::default()
+            },
+            codec,
+            ..Default::default()
+        }],
+    );
+    TrackLocalStaticSample::new(Instant::now(), track).map_err(|e| e.to_string())
+}
+
+fn make_video_track(ssrc: u32) -> Result<TrackLocalStaticSample, String> {
+    let codec = RTCRtpCodec {
+        mime_type: "video/H264".to_string(),
+        clock_rate: 90000,
+        channels: 0,
+        sdp_fmtp_line: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
+            .to_string(),
+        rtcp_feedback: vec![],
+    };
+    let track = MediaStreamTrack::new(
+        "unicorn-screen".to_string(),
+        "screen".to_string(),
+        "Screen".to_string(),
+        RtpCodecKind::Video,
         vec![RTCRtpEncodingParameters {
             rtp_coding_parameters: RTCRtpCodingParameters {
                 ssrc: Some(ssrc),
@@ -302,6 +333,10 @@ struct VoiceService {
     writers: Arc<Mutex<HashMap<String, TrackWriter>>>,
     /// ICE candidates that arrived before their peer connection existed.
     pending_ice_unknown: HashMap<String, Vec<RTCIceCandidateInit>>,
+    screen_writers: Arc<Mutex<HashMap<String, TrackWriter>>>,
+    screen_stop: Arc<AtomicBool>,
+    screen_pump_handle: Option<tokio::task::AbortHandle>,
+    screen_sharing: bool,
 }
 
 /// Polite-peer rule mirrored from the web client (`ensureVoicePeer` in
@@ -332,6 +367,10 @@ impl VoiceService {
             local_track: None,
             writers: Arc::new(Mutex::new(HashMap::new())),
             pending_ice_unknown: HashMap::new(),
+            screen_writers: Arc::new(Mutex::new(HashMap::new())),
+            screen_stop: Arc::new(AtomicBool::new(false)),
+            screen_pump_handle: None,
+            screen_sharing: false,
         }
     }
 
@@ -351,6 +390,7 @@ impl VoiceService {
         let handler = Arc::new(PcHandler {
             peer_id: peer_id.to_string(),
             channel_id: self.channel_id.clone(),
+            stream_kind: "voice".to_string(),
             out: self.out.clone(),
             mixer: self.mixer.clone(),
         });
@@ -466,8 +506,27 @@ impl VoiceService {
             return;
         }
         voice_log(&format!("[{peer_id}] signal in {event}"));
+        let stream_kind = payload
+            .get("streamKind")
+            .and_then(|v| v.as_str())
+            .unwrap_or("voice")
+            .to_string();
+        let is_screen = stream_kind == "screen";
+        let key = if is_screen {
+            format!("screen:{peer_id}")
+        } else {
+            peer_id.clone()
+        };
         match event {
             "rtc:offer" => {
+                if is_screen {
+                    // Incoming screen offers mean a web peer is sharing to
+                    // us; GPUI screen receiving is not implemented yet.
+                    voice_log(&format!(
+                        "[screen:{peer_id}] incoming screen offer ignored (receiver not implemented)"
+                    ));
+                    return;
+                }
                 let sdp = payload
                     .get("sdp")
                     .and_then(|v| v.get("sdp"))
@@ -552,10 +611,10 @@ impl VoiceService {
                         return;
                     }
                 };
-                if let Some(peer) = self.peers.get_mut(&peer_id) {
+                if let Some(peer) = self.peers.get_mut(&key) {
                     peer.remote_description_set = true;
                 }
-                if let Some(peer) = self.peers.get(&peer_id) {
+                if let Some(peer) = self.peers.get(&key) {
                     if let Err(e) = peer.pc.set_remote_description(desc).await {
                         voice_log(&format!("[{peer_id}] set_remote answer failed: {e}"));
                     } else {
@@ -564,7 +623,7 @@ impl VoiceService {
                 } else {
                     voice_log(&format!("[{peer_id}] answer for unknown peer dropped"));
                 }
-                self.flush_pending_ice(&peer_id).await;
+                self.flush_pending_ice(&key).await;
             }
             "rtc:ice-candidate" => {
                 let cand = payload.get("candidate").cloned().unwrap_or(Value::Null);
@@ -588,10 +647,10 @@ impl VoiceService {
                         .map(|n| n as u16),
                     ..Default::default()
                 };
-                if let Some(peer) = self.peers.get_mut(&peer_id) {
+                if let Some(peer) = self.peers.get_mut(&key) {
                     if peer.remote_description_set {
                         let pc = peer.pc.clone();
-                        let pid = peer_id.clone();
+                        let pid = key.clone();
                         tokio::spawn(async move {
                             if let Err(e) = pc.add_ice_candidate(init).await {
                                 voice_log(&format!("[{pid}] add_ice_candidate failed: {e}"));
@@ -604,7 +663,7 @@ impl VoiceService {
                 } else {
                     voice_log(&format!("[{peer_id}] ice for unknown peer stashed"));
                     self.pending_ice_unknown
-                        .entry(peer_id.clone())
+                        .entry(key.clone())
                         .or_default()
                         .push(init);
                 }
@@ -632,9 +691,116 @@ impl VoiceService {
         }
     }
 
+    async fn start_screen_share(&mut self) -> Result<(), String> {
+        if self.screen_sharing {
+            return Ok(());
+        }
+        self.screen_sharing = true;
+        self.screen_stop.store(false, Ordering::Relaxed);
+        let stop = self.screen_stop.clone();
+        let frame_rx = crate::services::screen::start_capture_stream(stop.clone());
+        let (enc_tx, mut enc_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        // Capture -> NV12 720p -> MediaFoundation H.264 on a blocking thread.
+        std::thread::spawn(move || {
+            let mut encoder =
+                match crate::services::screen::H264Encoder::new(1280, 720) {
+                    Ok(e) => e,
+                    Err(e) => {
+                        crate::services::screen::screen_log(&format!(
+                            "screen encoder create failed: {e}"
+                        ));
+                        return;
+                    }
+                };
+            let started = Instant::now();
+            let mut encode_errors = 0u32;
+            while !stop.load(Ordering::Relaxed) {
+                match frame_rx.recv_timeout(Duration::from_millis(200)) {
+                    Ok(frame) => {
+                        let nv12 = crate::services::screen::rgba_to_nv12(
+                            &frame.rgba,
+                            frame.width,
+                            frame.height,
+                            1280,
+                            720,
+                        );
+                        let t = (started.elapsed().as_micros() / 10) as i64;
+                        match encoder.encode(&nv12, t) {
+                            Ok(samples) => {
+                                for s in samples {
+                                    if enc_tx.send(s).is_err() {
+                                        return;
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                if encode_errors < 5 {
+                                    encode_errors += 1;
+                                    crate::services::screen::screen_log(&format!(
+                                        "screen encode failed: {e}"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            crate::services::screen::screen_log("screen encode pump stopped");
+        });
+        // Encoded samples -> every watcher's video track.
+        let screen_writers = self.screen_writers.clone();
+        let handle = tokio::spawn(async move {
+            let mut first_write = true;
+            while let Some(data) = enc_rx.recv().await {
+                let mut sample = Sample::new(Instant::now());
+                sample.data = bytes::Bytes::from(data);
+                sample.duration = Duration::from_micros(33_333);
+                let targets: Vec<TrackWriter> = {
+                    let map = screen_writers.lock().unwrap();
+                    map.values().cloned().collect()
+                };
+                for w in targets {
+                    let pt = w.payload_type.lock().unwrap().unwrap_or(102);
+                    match w.track.write_sample(w.ssrc, pt, &sample, &[]).await {
+                        Ok(()) => {
+                            if first_write {
+                                first_write = false;
+                                voice_log("screen first sample written to watcher track");
+                            }
+                        }
+                        Err(e) => {
+                            voice_log(&format!("screen write_sample failed (pt={pt}): {e}"));
+                        }
+                    }
+                }
+            }
+        });
+        self.screen_pump_handle = Some(handle.abort_handle());
+        // Existing watchers get a video peer now that capture is running;
+        // later watchers arrive via ScreenWatcherJoined.
+        let watchers: Vec<String> = self
+            .peers
+            .keys()
+            .filter(|k| k.starts_with("screen:"))
+            .map(|k| k.trim_start_matches("screen:").to_string())
+            .collect();
+        for watcher in watchers {
+            let _ = self.create_screen_peer(&watcher).await;
+        }
+        Ok(())
+    }
+
     async fn stop_screen_share(&mut self) {
-        // Real sender teardown lands with the screen-share sender; for now
-        // just drop any screen peers (keys are `screen:<userId>`).
+        if !self.screen_sharing && self.screen_writers.lock().unwrap().is_empty() {
+            return;
+        }
+        self.screen_sharing = false;
+        self.screen_stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.screen_pump_handle.take() {
+            handle.abort();
+        }
         let ids: Vec<String> = self
             .peers
             .keys()
@@ -644,6 +810,103 @@ impl VoiceService {
         for id in ids {
             self.close_peer(&id).await;
         }
+        self.screen_writers.lock().unwrap().clear();
+        voice_log("screen share stopped");
+    }
+
+    async fn create_screen_peer(&mut self, user_id: &str) -> Result<(), String> {
+        let key = format!("screen:{user_id}");
+        if self.peers.contains_key(&key) {
+            return Ok(());
+        }
+        voice_log(&format!("[screen:{user_id}] create_screen_peer"));
+        let handler = Arc::new(PcHandler {
+            peer_id: user_id.to_string(),
+            channel_id: self.channel_id.clone(),
+            stream_kind: "screen".to_string(),
+            out: self.out.clone(),
+            mixer: self.mixer.clone(),
+        });
+        let mut media_engine = MediaEngine::default();
+        media_engine
+            .register_default_codecs()
+            .map_err(|e| e.to_string())?;
+        let config = RTCConfigurationBuilder::default()
+            .with_ice_servers(vec![RTCIceServer {
+                urls: vec![
+                    "stun:stun.l.google.com:19302".to_string(),
+                    "stun:stun1.l.google.com:19302".to_string(),
+                    "stun:stun.cloudflare.com:3478".to_string(),
+                ],
+                ..Default::default()
+            }])
+            .build();
+        let pc = PeerConnectionBuilder::new()
+            .with_configuration(config)
+            .with_media_engine(media_engine)
+            .with_handler(handler)
+            .with_udp_addrs(vec!["0.0.0.0:0".to_string()])
+            .build()
+            .await
+            .map_err(|e| e.to_string())?;
+        let pc: Arc<dyn PeerConnection> = Arc::new(pc);
+
+        let ssrc = self.next_ssrc();
+        let track = make_video_track(ssrc)?;
+        pc.add_track(Arc::new(track.clone()))
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let payload_type = Arc::new(Mutex::new(None));
+        let stashed_ice = self.pending_ice_unknown.remove(&key).unwrap_or_default();
+        self.screen_writers.lock().unwrap().insert(
+            key.clone(),
+            TrackWriter {
+                track: track.clone(),
+                ssrc,
+                payload_type: payload_type.clone(),
+            },
+        );
+        self.peers.insert(
+            key.clone(),
+            PeerConn {
+                pc: pc.clone(),
+                payload_type,
+                pending_ice: stashed_ice,
+                remote_description_set: false,
+            },
+        );
+
+        // Send the screen offer (fmtp/profile negotiated with the watcher).
+        let sdp_str = {
+            let peer = self.peers.get(&key).ok_or("unknown screen peer")?;
+            let offer = peer.pc.create_offer(None).await.map_err(|e| e.to_string())?;
+            let sdp = offer.sdp.clone();
+            peer.pc
+                .set_local_description(offer)
+                .await
+                .map_err(|e| e.to_string())?;
+            sdp
+        };
+        if let Some(pt) = parse_codec_payload_type(&sdp_str, "video/h264") {
+            if let Some(peer) = self.peers.get(&key) {
+                *peer.payload_type.lock().unwrap() = Some(pt);
+            }
+        }
+        voice_log(&format!(
+            "[screen:{user_id}] offer sent len={}",
+            sdp_str.len()
+        ));
+        let _ = self.out.send(VoiceEvent::SignalOut {
+            event: "rtc:offer".to_string(),
+            payload: json!({
+                "toUserId": user_id,
+                "channelId": self.channel_id,
+                "streamKind": "screen",
+                "sdp": { "type": "offer", "sdp": sdp_str }
+            }),
+        });
+        Ok(())
     }
 
     async fn close_screen_peer(&mut self, user_id: &str) {
@@ -655,10 +918,12 @@ impl VoiceService {
             let _ = peer.pc.close().await;
         }
         self.writers.lock().unwrap().remove(peer_id);
+        self.screen_writers.lock().unwrap().remove(peer_id);
         self.mixer.lock().unwrap().remove(peer_id);
     }
 
     async fn leave_all(&mut self) {
+        self.stop_screen_share().await;
         let ids: Vec<String> = self.peers.keys().cloned().collect();
         for id in ids {
             self.close_peer(&id).await;
@@ -1024,6 +1289,10 @@ async fn run_loop(
                     peer_ids.into_iter().filter(|id| *id != service.self_id).collect();
                 let existing: Vec<String> = service.peers.keys().cloned().collect();
                 for id in existing {
+                    // Screen peers are managed by watch events, not voice sync.
+                    if id.starts_with("screen:") {
+                        continue;
+                    }
                     if !wanted.contains(&id) {
                         service.close_peer(&id).await;
                     }
@@ -1054,7 +1323,12 @@ async fn run_loop(
                     .insert(user_id, volume.clamp(0.0, 2.0));
             }
             VoiceCommand::StartScreenShare => {
-                voice_log("screen share start requested (sender wiring in progress)");
+                if let Err(e) = service.start_screen_share().await {
+                    voice_log(&format!("start_screen_share failed: {e}"));
+                    let _ = out.send(VoiceEvent::Error(format!(
+                        "Screen share failed: {e}"
+                    )));
+                }
             }
             VoiceCommand::StopScreenShare => {
                 voice_log("screen share stop requested");
@@ -1062,6 +1336,11 @@ async fn run_loop(
             }
             VoiceCommand::ScreenWatcherJoined { user_id } => {
                 voice_log(&format!("screen watcher joined: {user_id}"));
+                if service.screen_sharing {
+                    if let Err(e) = service.create_screen_peer(&user_id).await {
+                        voice_log(&format!("[screen:{user_id}] create failed: {e}"));
+                    }
+                }
             }
             VoiceCommand::ScreenWatcherLeft { user_id } => {
                 voice_log(&format!("screen watcher left: {user_id}"));
