@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 
 use crate::components::text_field::{TextField, TextFieldEvent};
 use crate::services::api::{
-    ApiClient, MessageDto, ServerDetailDto, UserDto, VoiceParticipantDto, run_blocking,
+    ApiClient, DmThreadDto, FriendEntryDto, MessageDto, ServerDetailDto, UserDto,
+    VoiceParticipantDto, run_blocking,
 };
 use crate::services::voice::{VoiceCommand, VoiceEvent, connect_voice};
 use crate::services::ws::{WsCommand, connect_ws};
@@ -53,10 +54,27 @@ pub struct RootView {
     _composer_subscription: Subscription,
     typing: Vec<(String, String, i64)>,
     last_typing_sent_ms: i64,
+    show_friends: bool,
+    /// (channel_id, peer_id, peer display name) for the open DM, if any.
+    active_dm: Option<(String, String, String)>,
+    friends: Vec<FriendEntryDto>,
+    dm_threads: Vec<DmThreadDto>,
+    blocked_users: Vec<UserDto>,
+    friend_input: Entity<TextField>,
+    _friend_subscription: Subscription,
 }
 
 fn parse_hex_color(s: &str) -> u32 {
     u32::from_str_radix(s.trim_start_matches('#'), 16).unwrap_or(theme::ACCENT)
+}
+
+fn presence_color(presence: &str) -> u32 {
+    match presence {
+        "online" => theme::GREEN,
+        "idle" => theme::AMBER,
+        "dnd" => theme::RED,
+        _ => theme::TEXT_FAINT,
+    }
 }
 
 fn fmt_time(ms: i64) -> String {
@@ -88,6 +106,17 @@ impl RootView {
                 TextFieldEvent::Changed => this.maybe_typing(cx),
             },
         );
+        let friend_input = cx.new(|cx| {
+            TextField::new(cx, "friend-username", "", "Username or display name…", false)
+        });
+        let friend_subscription = cx.subscribe(
+            &friend_input,
+            |this, _emitter, event: &TextFieldEvent, cx| {
+                if matches!(event, TextFieldEvent::EnterPressed) {
+                    this.send_friend_request_from_input(cx);
+                }
+            },
+        );
         let mut view = Self {
             connect,
             screen: Screen::Connect,
@@ -112,6 +141,13 @@ impl RootView {
             _composer_subscription: composer_subscription,
             typing: Vec::new(),
             last_typing_sent_ms: 0,
+            show_friends: false,
+            active_dm: None,
+            friends: Vec::new(),
+            dm_threads: Vec::new(),
+            blocked_users: Vec::new(),
+            friend_input,
+            _friend_subscription: friend_subscription,
         };
         view.restore_session(cx);
         view
@@ -316,6 +352,9 @@ impl RootView {
                     let cid = cid.to_string();
                     self.join_voice(cid, cx);
                 }
+            }
+            "friend:updated" => {
+                self.load_social(cx);
             }
             "server:updated" => {
                 self.load_servers(cx);
@@ -539,6 +578,128 @@ impl RootView {
         cx.notify();
     }
 
+    fn load_social(&mut self, cx: &mut Context<Self>) {
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let client = ApiClient::new(self.base_url.clone(), Some(token));
+        let rx = run_blocking(move || {
+            let friends = client.friends()?;
+            let blocked = client.blocked_users()?;
+            let threads = client.dm_threads()?;
+            Ok::<_, String>((friends, blocked, threads))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = rx.await.unwrap_or_else(|_| Err("Request cancelled".into()));
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok((friends, blocked, threads)) => {
+                        view.friends = friends;
+                        view.blocked_users = blocked;
+                        view.dm_threads = threads;
+                    }
+                    Err(e) => {
+                        view.status = format!("Could not load friends: {e}").into();
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn run_social_action<F>(&mut self, cx: &mut Context<Self>, action: F)
+    where
+        F: FnOnce(ApiClient) -> Result<(), String> + Send + 'static,
+    {
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let client = ApiClient::new(self.base_url.clone(), Some(token));
+        let rx = run_blocking(move || action(client));
+        cx.spawn(async move |this, cx| {
+            let result = rx.await.unwrap_or_else(|_| Err("Request cancelled".into()));
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(()) => view.load_social(cx),
+                    Err(e) => {
+                        view.status = SharedString::from(e);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn send_friend_request_from_input(&mut self, cx: &mut Context<Self>) {
+        let username = self.friend_input.read(cx).text().trim().to_string();
+        if username.is_empty() {
+            return;
+        }
+        self.friend_input.update(cx, |field, cx| field.clear(cx));
+        self.run_social_action(cx, move |client| {
+            client.send_friend_request(&username)
+        });
+    }
+
+    fn open_dm_with_peer(&mut self, peer_id: String, cx: &mut Context<Self>) {
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let client = ApiClient::new(self.base_url.clone(), Some(token));
+        let rx = run_blocking(move || client.open_dm(&peer_id));
+        cx.spawn(async move |this, cx| {
+            let result = rx.await.unwrap_or_else(|_| Err("Request cancelled".into()));
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok((channel, peer)) => {
+                        let cid = channel.id.clone();
+                        let pid = peer.id.clone();
+                        let pname = peer.display_name.clone();
+                        view.open_dm_channel(cid, pid, pname, cx);
+                        view.load_social(cx);
+                    }
+                    Err(e) => {
+                        view.status = SharedString::from(e);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn open_dm_channel(
+        &mut self,
+        channel_id: String,
+        peer_id: String,
+        peer_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let prev_channel = self.active_channel.clone();
+        if let Some(prev) = prev_channel {
+            if prev != channel_id {
+                self.send_ws("channel:leave", json!(prev), None);
+            }
+        }
+        self.show_friends = true;
+        self.active_channel = Some(channel_id.clone());
+        self.active_dm = Some((channel_id.clone(), peer_id, peer_name));
+        self.messages.clear();
+        self.typing.clear();
+        self.send_ws("channel:join", json!(channel_id), None);
+        self.load_messages(cx);
+        cx.notify();
+    }
+
+    fn show_friends_view(&mut self, cx: &mut Context<Self>) {
+        self.show_friends = true;
+        self.active_dm = None;
+        self.load_social(cx);
+        cx.notify();
+    }
+
     fn load_servers(&mut self, cx: &mut Context<Self>) {
         let Some(token) = self.token.clone() else {
             return;
@@ -607,6 +768,8 @@ impl RootView {
     }
 
     fn select_server(&mut self, idx: usize, cx: &mut Context<Self>) {
+        self.show_friends = false;
+        self.active_dm = None;
         self.active_server = Some(idx);
         self.active_channel = self
             .servers
@@ -666,6 +829,20 @@ impl RootView {
                 .as_ref()
                 .and_then(|id| s.channels.iter().find(|c| &c.id == id))
         });
+        let friends_mgmt = self.show_friends && self.active_dm.is_none();
+        let sidebar_server = if self.show_friends { None } else { active_server };
+        let header_label = if friends_mgmt {
+            "Friends".to_string()
+        } else if let Some((_, _, peer_name)) = &self.active_dm {
+            format!("@{peer_name}")
+        } else {
+            active_channel
+                .map(|c| format!("# {}", c.name))
+                .unwrap_or_else(|| "Select a channel".to_string())
+        };
+        let has_incoming = self.friends.iter().any(|f| f.status == "pending_incoming");
+        let has_outgoing = self.friends.iter().any(|f| f.status == "pending_outgoing");
+        let has_accepted = self.friends.iter().any(|f| f.status == "accepted");
         let locked_for_me = active_channel.map(|c| c.is_locked).unwrap_or(false)
             && !active_server
                 .map(|s| {
@@ -722,6 +899,26 @@ impl RootView {
                     .gap_2()
                     .p_2()
                     .bg(rgb(theme::BG_RAIL))
+                    .child(
+                        div()
+                            .id("nav-friends")
+                            .size(px(48.0))
+                            .rounded_xl()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .bg(if self.show_friends {
+                                rgb(theme::ACCENT)
+                            } else {
+                                rgb(theme::BG_ELEVATED)
+                            })
+                            .text_sm()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_friends_view(cx);
+                            }))
+                            .child("👥"),
+                    )
                     .children(self.servers.iter().enumerate().map(|(ix, s)| {
                         let initials: String = s
                             .server
@@ -775,7 +972,13 @@ impl RootView {
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(rgb(theme::TEXT_BODY))
                                     .truncate()
-                                    .child(active_server.map(|s| s.server.name.clone()).unwrap_or_default()),
+                                    .child(if self.show_friends {
+                                        "Direct Messages".to_string()
+                                    } else {
+                                        active_server
+                                            .map(|s| s.server.name.clone())
+                                            .unwrap_or_default()
+                                    }),
                             ),
                     )
                     .child(
@@ -788,6 +991,138 @@ impl RootView {
                             .flex()
                             .flex_col()
                             .gap_4()
+                            .when(self.show_friends, |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .id("nav-friends-list")
+                                                .rounded_md()
+                                                .px_2()
+                                                .py_1()
+                                                .text_sm()
+                                                .cursor_pointer()
+                                                .when(friends_mgmt, |r| {
+                                                    r.bg(rgb(theme::BG_ACTIVE))
+                                                        .text_color(rgb(theme::TEXT_PRIMARY))
+                                                })
+                                                .when(!friends_mgmt, |r| {
+                                                    r.text_color(rgb(theme::TEXT_MUTED))
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.active_dm = None;
+                                                    cx.notify();
+                                                }))
+                                                .child("👥 Friends"),
+                                        )
+                                        .child(
+                                            div()
+                                                .px_2()
+                                                .pt_3()
+                                                .text_xs()
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                .child("DIRECT MESSAGES"),
+                                        )
+                                        .children(self.dm_threads.iter().map(|t| {
+                                            let cid = t.channel_id.clone();
+                                            let pid = t.peer.id.clone();
+                                            let pname = t.peer.display_name.clone();
+                                            let is_active = self
+                                                .active_dm
+                                                .as_ref()
+                                                .map(|(c, _, _)| c == &cid)
+                                                .unwrap_or(false);
+                                            div()
+                                                .id(format!("dm-{cid}"))
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap_2()
+                                                .rounded_md()
+                                                .px_2()
+                                                .py_1()
+                                                .cursor_pointer()
+                                                .when(is_active, |r| r.bg(rgb(theme::BG_ACTIVE)))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.open_dm_channel(
+                                                        cid.clone(),
+                                                        pid.clone(),
+                                                        pname.clone(),
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child(
+                                                    div()
+                                                        .size(px(32.0))
+                                                        .flex_none()
+                                                        .rounded_full()
+                                                        .bg(rgb(parse_hex_color(
+                                                            &t.peer.avatar_color,
+                                                        )))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::BOLD)
+                                                        .text_color(gpui::white())
+                                                        .child(
+                                                            t.peer
+                                                                .display_name
+                                                                .chars()
+                                                                .next()
+                                                                .map(|c| c.to_string())
+                                                                .unwrap_or_else(|| "?".to_string()),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .min_w_0()
+                                                        .flex_1()
+                                                        .child(
+                                                            div()
+                                                                .truncate()
+                                                                .text_sm()
+                                                                .text_color(rgb(theme::TEXT_BODY))
+                                                                .child(t.peer.display_name.clone()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .truncate()
+                                                                .text_xs()
+                                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                                .child(
+                                                                    t.last_message_preview
+                                                                        .clone()
+                                                                        .unwrap_or_default(),
+                                                                ),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .size(px(8.0))
+                                                        .flex_none()
+                                                        .rounded_full()
+                                                        .bg(rgb(presence_color(&t.peer.presence))),
+                                                )
+                                        }))
+                                        .when(self.dm_threads.is_empty(), |r| {
+                                            r.child(
+                                                div()
+                                                    .px_2()
+                                                    .py_1()
+                                                    .text_xs()
+                                                    .text_color(rgb(theme::TEXT_FAINT))
+                                                    .child("No conversations yet — open one from Friends."),
+                                            )
+                                        }),
+                                )
+                            })
                             .child(
                                 div()
                                     .flex()
@@ -799,9 +1134,13 @@ impl RootView {
                                             .text_xs()
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(rgb(theme::TEXT_FAINT))
-                                            .child("TEXT CHANNELS"),
+                                            .child(if self.show_friends {
+                                                ""
+                                            } else {
+                                                "TEXT CHANNELS"
+                                            }),
                                     )
-                                    .children(active_server.map(|s| {
+                                    .children(sidebar_server.map(|s| {
                                         s.channels
                                             .iter()
                                             .filter(|c| c.kind == "text")
@@ -841,9 +1180,13 @@ impl RootView {
                                             .text_xs()
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(rgb(theme::TEXT_FAINT))
-                                            .child("VOICE & STREAM"),
+                                            .child(if self.show_friends {
+                                                ""
+                                            } else {
+                                                "VOICE & STREAM"
+                                            }),
                                     )
-                                    .children(active_server.map(|s| {
+                                    .children(sidebar_server.map(|s| {
                                         s.channels
                                             .iter()
                                             .filter(|c| c.kind == "voice")
@@ -1121,10 +1464,7 @@ impl RootView {
                             .text_sm()
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(theme::TEXT_BODY))
-                            .child(format!(
-                                "{}",
-                                active_channel.map(|c| format!("# {}", c.name)).unwrap_or_else(|| "Select a channel".to_string())
-                            )),
+                            .child(header_label.clone()),
                     )
                     .when(!self.status.is_empty(), |d| {
                         d.child(
@@ -1147,7 +1487,400 @@ impl RootView {
                             .flex()
                             .flex_col()
                             .gap_4()
-                            .children(self.messages.iter().map(|m| {
+                            .when(friends_mgmt, |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_5()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .child(self.friend_input.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id("friend-send")
+                                                        .rounded_md()
+                                                        .px_3()
+                                                        .py_2()
+                                                        .text_sm()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .cursor_pointer()
+                                                        .bg(rgb(theme::GREEN))
+                                                        .text_color(gpui::white())
+                                                        .hover(|s| s.bg(rgb(theme::GREEN_HOVER)))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.send_friend_request_from_input(cx);
+                                                        }))
+                                                        .child("Send Friend Request"),
+                                                ),
+                                        )
+                                        .when(has_incoming, |s| {
+                                            s.child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(rgb(theme::TEXT_FAINT))
+                                                            .child("INCOMING REQUESTS"),
+                                                    )
+                                                    .children(
+                                                        self.friends
+                                                            .iter()
+                                                            .filter(|f| f.status == "pending_incoming")
+                                                            .map(|f| {
+                                                                let fid = f.id.clone();
+                                                                let fid_accept = fid.clone();
+                                                                let fid_decline = fid.clone();
+                                                                div()
+                                                                    .id(format!("friend-in-{}", f.user.id))
+                                                                    .flex()
+                                                                    .flex_row()
+                                                                    .items_center()
+                                                                    .gap_3()
+                                                                    .child(
+                                                                        div()
+                                                                            .size(px(36.0))
+                                                                            .flex_none()
+                                                                            .rounded_full()
+                                                                            .bg(rgb(parse_hex_color(&f.user.avatar_color)))
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .justify_center()
+                                                                            .text_xs()
+                                                                            .font_weight(FontWeight::BOLD)
+                                                                            .text_color(gpui::white())
+                                                                            .child(f.user.display_name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_string())),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .flex()
+                                                                            .flex_col()
+                                                                            .min_w_0()
+                                                                            .flex_1()
+                                                                            .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::TEXT_BODY)).child(f.user.display_name.clone()))
+                                                                            .child(div().truncate().text_xs().text_color(rgb(theme::TEXT_FAINT)).child(format!("@{} · {}", f.user.username, f.user.presence))),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .id(format!("friend-accept-{fid}"))
+                                                                            .rounded_md()
+                                                                            .px_3()
+                                                                            .py_1()
+                                                                            .text_xs()
+                                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                                            .cursor_pointer()
+                                                                            .bg(rgb(theme::GREEN))
+                                                                            .text_color(gpui::white())
+                                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                let fid_accept = fid_accept.clone();
+                                                                                this.run_social_action(cx, move |client| client.respond_friend(&fid_accept, true));
+                                                                            }))
+                                                                            .child("Accept"),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .id(format!("friend-decline-{fid}"))
+                                                                            .rounded_md()
+                                                                            .px_3()
+                                                                            .py_1()
+                                                                            .text_xs()
+                                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                                            .cursor_pointer()
+                                                                            .bg(rgb(theme::BG_ELEVATED))
+                                                                            .text_color(rgb(theme::RED))
+                                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                let fid_decline = fid_decline.clone();
+                                                                                this.run_social_action(cx, move |client| client.respond_friend(&fid_decline, false));
+                                                                            }))
+                                                                            .child("Decline"),
+                                                                    )
+                                                            })
+                                                            .collect::<Vec<_>>(),
+                                                    ),
+                                            )
+                                        })
+                                        .when(has_outgoing, |s| {
+                                            s.child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(rgb(theme::TEXT_FAINT))
+                                                            .child("OUTGOING REQUESTS"),
+                                                    )
+                                                    .children(
+                                                        self.friends
+                                                            .iter()
+                                                            .filter(|f| f.status == "pending_outgoing")
+                                                            .map(|f| {
+                                                                let pid = f.user.id.clone();
+                                                                div()
+                                                                    .id(format!("friend-out-{}", f.user.id))
+                                                                    .flex()
+                                                                    .flex_row()
+                                                                    .items_center()
+                                                                    .gap_3()
+                                                                    .child(
+                                                                        div()
+                                                                            .size(px(36.0))
+                                                                            .flex_none()
+                                                                            .rounded_full()
+                                                                            .bg(rgb(parse_hex_color(&f.user.avatar_color)))
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .justify_center()
+                                                                            .text_xs()
+                                                                            .font_weight(FontWeight::BOLD)
+                                                                            .text_color(gpui::white())
+                                                                            .child(f.user.display_name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_string())),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .flex()
+                                                                            .flex_col()
+                                                                            .min_w_0()
+                                                                            .flex_1()
+                                                                            .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::TEXT_BODY)).child(f.user.display_name.clone()))
+                                                                            .child(div().truncate().text_xs().text_color(rgb(theme::TEXT_FAINT)).child(format!("@{} · pending", f.user.username))),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .id(format!("friend-cancel-{pid}"))
+                                                                            .rounded_md()
+                                                                            .px_3()
+                                                                            .py_1()
+                                                                            .text_xs()
+                                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                                            .cursor_pointer()
+                                                                            .bg(rgb(theme::BG_ELEVATED))
+                                                                            .text_color(rgb(theme::RED))
+                                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                let pid = pid.clone();
+                                                                                this.run_social_action(cx, move |client| client.remove_friend(&pid));
+                                                                            }))
+                                                                            .child("Cancel"),
+                                                                    )
+                                                            })
+                                                            .collect::<Vec<_>>(),
+                                                    ),
+                                            )
+                                        })
+                                        .when(has_accepted, |s| {
+                                            s.child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(rgb(theme::TEXT_FAINT))
+                                                            .child("FRIENDS"),
+                                                    )
+                                                    .children(
+                                                        self.friends
+                                                            .iter()
+                                                            .filter(|f| f.status == "accepted")
+                                                            .map(|f| {
+                                                                let pid = f.user.id.clone();
+                                                                let pid_msg = pid.clone();
+                                                                let pid_remove = pid.clone();
+                                                                let pid_block = pid.clone();
+                                                                div()
+                                                                    .id(format!("friend-ok-{}", f.user.id))
+                                                                    .flex()
+                                                                    .flex_row()
+                                                                    .items_center()
+                                                                    .gap_3()
+                                                                    .child(
+                                                                        div()
+                                                                            .size(px(36.0))
+                                                                            .flex_none()
+                                                                            .rounded_full()
+                                                                            .relative()
+                                                                            .bg(rgb(parse_hex_color(&f.user.avatar_color)))
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .justify_center()
+                                                                            .text_xs()
+                                                                            .font_weight(FontWeight::BOLD)
+                                                                            .text_color(gpui::white())
+                                                                            .child(f.user.display_name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_string()))
+                                                                            .child(
+                                                                                div()
+                                                                                    .absolute()
+                                                                                    .bottom_0()
+                                                                                    .right_0()
+                                                                                    .size(px(10.0))
+                                                                                    .rounded_full()
+                                                                                    .bg(rgb(presence_color(&f.user.presence)))
+                                                                                    .border_2()
+                                                                                    .border_color(rgb(theme::BG_MAIN)),
+                                                                            ),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .flex()
+                                                                            .flex_col()
+                                                                            .min_w_0()
+                                                                            .flex_1()
+                                                                            .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::TEXT_BODY)).child(f.user.display_name.clone()))
+                                                                            .child(div().truncate().text_xs().text_color(rgb(theme::TEXT_FAINT)).child(format!("@{} · {}", f.user.username, f.user.presence))),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .id(format!("friend-msg-{pid}"))
+                                                                            .rounded_md()
+                                                                            .px_3()
+                                                                            .py_1()
+                                                                            .text_xs()
+                                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                                            .cursor_pointer()
+                                                                            .bg(rgb(theme::ACCENT))
+                                                                            .text_color(gpui::white())
+                                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                this.open_dm_with_peer(pid_msg.clone(), cx);
+                                                                            }))
+                                                                            .child("Message"),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .id(format!("friend-remove-{pid}"))
+                                                                            .rounded_md()
+                                                                            .px_3()
+                                                                            .py_1()
+                                                                            .text_xs()
+                                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                                            .cursor_pointer()
+                                                                            .bg(rgb(theme::BG_ELEVATED))
+                                                                            .text_color(rgb(theme::TEXT_BODY))
+                                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                let pid_remove = pid_remove.clone();
+                                                                                this.run_social_action(cx, move |client| client.remove_friend(&pid_remove));
+                                                                            }))
+                                                                            .child("Remove"),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .id(format!("friend-block-{pid}"))
+                                                                            .rounded_md()
+                                                                            .px_3()
+                                                                            .py_1()
+                                                                            .text_xs()
+                                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                                            .cursor_pointer()
+                                                                            .bg(rgb(theme::BG_ELEVATED))
+                                                                            .text_color(rgb(theme::RED))
+                                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                let pid_block = pid_block.clone();
+                                                                                this.run_social_action(cx, move |client| client.block_user(&pid_block));
+                                                                            }))
+                                                                            .child("Block"),
+                                                                    )
+                                                            })
+                                                            .collect::<Vec<_>>(),
+                                                    ),
+                                            )
+                                        })
+                                        .when(!self.blocked_users.is_empty(), |s| {
+                                            s.child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(rgb(theme::TEXT_FAINT))
+                                                            .child("BLOCKED"),
+                                                    )
+                                                    .children(
+                                                        self.blocked_users
+                                                            .iter()
+                                                            .map(|u| {
+                                                                let pid = u.id.clone();
+                                                                div()
+                                                                    .id(format!("blocked-{}", u.id))
+                                                                    .flex()
+                                                                    .flex_row()
+                                                                    .items_center()
+                                                                    .gap_3()
+                                                                    .child(
+                                                                        div()
+                                                                            .size(px(36.0))
+                                                                            .flex_none()
+                                                                            .rounded_full()
+                                                                            .bg(rgb(parse_hex_color(&u.avatar_color)))
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .justify_center()
+                                                                            .text_xs()
+                                                                            .font_weight(FontWeight::BOLD)
+                                                                            .text_color(gpui::white())
+                                                                            .child(u.display_name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_string())),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .flex()
+                                                                            .flex_col()
+                                                                            .min_w_0()
+                                                                            .flex_1()
+                                                                            .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::TEXT_BODY)).child(u.display_name.clone()))
+                                                                            .child(div().truncate().text_xs().text_color(rgb(theme::TEXT_FAINT)).child(format!("@{}", u.username))),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .id(format!("unblock-{pid}"))
+                                                                            .rounded_md()
+                                                                            .px_3()
+                                                                            .py_1()
+                                                                            .text_xs()
+                                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                                            .cursor_pointer()
+                                                                            .bg(rgb(theme::BG_ELEVATED))
+                                                                            .text_color(rgb(theme::TEXT_BODY))
+                                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                let pid = pid.clone();
+                                                                                this.run_social_action(cx, move |client| client.unblock_user(&pid));
+                                                                            }))
+                                                                            .child("Unblock"),
+                                                                    )
+                                                            })
+                                                            .collect::<Vec<_>>(),
+                                                    ),
+                                            )
+                                        })
+                                        .when(self.friends.is_empty() && self.blocked_users.is_empty(), |s| {
+                                            s.child(
+                                                div()
+                                                    .text_sm()
+                                                    .text_color(rgb(theme::TEXT_FAINT))
+                                                    .child("No friends yet — add someone by username above."),
+                                            )
+                                        }),
+                                )
+                            })
+                            .when(!friends_mgmt, |d| {
+                                d.children(self.messages.iter().map(|m| {
                                 div()
                                     .flex()
                                     .flex_row()
@@ -1206,12 +1939,13 @@ impl RootView {
                                             ),
                                     )
                             }))
-                            .when(self.messages.is_empty(), |d| {
+                            })
+                            .when(self.messages.is_empty() && !friends_mgmt, |d| {
                                 d.child(
                                     div()
                                         .text_sm()
                                         .text_color(rgb(theme::TEXT_FAINT))
-                                        .child("No messages yet — live sending arrives with the WebSocket slice."),
+                                        .child("No messages yet — say hello."),
                                 )
                             }),
                     )
@@ -1234,7 +1968,7 @@ impl RootView {
                                 div()
                                     .px_4()
                                     .py_3()
-                                    .when(locked_for_me, |d| {
+                                    .when(locked_for_me && !friends_mgmt, |d| {
                                         d.child(
                                             div()
                                                 .rounded_lg()
@@ -1246,7 +1980,7 @@ impl RootView {
                                                 .child("This channel is locked — only managers can send messages"),
                                         )
                                     })
-                                    .when(!locked_for_me, |d| d.child(self.composer.clone())),
+                                    .when(!locked_for_me && !friends_mgmt, |d| d.child(self.composer.clone())),
                             ),
                     ),
             )

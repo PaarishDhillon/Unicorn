@@ -119,6 +119,27 @@ pub struct VoiceParticipantDto {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FriendEntryDto {
+    pub id: String,
+    pub user: UserDto,
+    pub status: String,
+    #[serde(default)]
+    pub dm_channel_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DmThreadDto {
+    pub channel_id: String,
+    pub peer: UserDto,
+    #[serde(default)]
+    pub last_message_at: i64,
+    #[serde(default)]
+    pub last_message_preview: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct AuthData {
     pub token: String,
     pub user: UserDto,
@@ -222,6 +243,84 @@ impl ApiClient {
         let v = self.request(reqwest::Method::GET, "/api/servers", None)?;
         let list = v.get("servers").cloned().unwrap_or(Value::Null);
         serde_json::from_value(list).map_err(|e| format!("Invalid servers response: {e}"))
+    }
+
+    pub fn friends(&self) -> Result<Vec<FriendEntryDto>, String> {
+        let v = self.request(reqwest::Method::GET, "/api/friends", None)?;
+        let list = v.get("friends").cloned().unwrap_or(Value::Null);
+        serde_json::from_value(list).map_err(|e| format!("Invalid friends response: {e}"))
+    }
+
+    pub fn blocked_users(&self) -> Result<Vec<UserDto>, String> {
+        let v = self.request(reqwest::Method::GET, "/api/friends/blocked", None)?;
+        let list = v.get("users").cloned().unwrap_or(Value::Null);
+        serde_json::from_value(list).map_err(|e| format!("Invalid blocked response: {e}"))
+    }
+
+    pub fn dm_threads(&self) -> Result<Vec<DmThreadDto>, String> {
+        let v = self.request(reqwest::Method::GET, "/api/dm", None)?;
+        let list = v.get("threads").cloned().unwrap_or(Value::Null);
+        serde_json::from_value(list).map_err(|e| format!("Invalid DM threads response: {e}"))
+    }
+
+    pub fn open_dm(&self, peer_id: &str) -> Result<(ChannelDto, UserDto), String> {
+        let v = self.request(
+            reqwest::Method::POST,
+            "/api/dm/open",
+            Some(serde_json::json!({ "peerId": peer_id })),
+        )?;
+        let channel: ChannelDto = serde_json::from_value(
+            v.get("channel").cloned().unwrap_or(Value::Null),
+        )
+        .map_err(|e| format!("Invalid DM open response: {e}"))?;
+        let peer: UserDto = serde_json::from_value(v.get("peer").cloned().unwrap_or(Value::Null))
+            .map_err(|e| format!("Invalid DM open response: {e}"))?;
+        Ok((channel, peer))
+    }
+
+    pub fn send_friend_request(&self, username: &str) -> Result<(), String> {
+        self.request(
+            reqwest::Method::POST,
+            "/api/friends/request",
+            Some(serde_json::json!({ "username": username })),
+        )?;
+        Ok(())
+    }
+
+    pub fn respond_friend(&self, friendship_id: &str, accept: bool) -> Result<(), String> {
+        self.request(
+            reqwest::Method::POST,
+            &format!("/api/friends/{friendship_id}/respond"),
+            Some(serde_json::json!({ "accept": accept })),
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_friend(&self, peer_id: &str) -> Result<(), String> {
+        self.request(
+            reqwest::Method::POST,
+            "/api/friends/remove",
+            Some(serde_json::json!({ "peerId": peer_id })),
+        )?;
+        Ok(())
+    }
+
+    pub fn block_user(&self, peer_id: &str) -> Result<(), String> {
+        self.request(
+            reqwest::Method::POST,
+            "/api/friends/block",
+            Some(serde_json::json!({ "peerId": peer_id })),
+        )?;
+        Ok(())
+    }
+
+    pub fn unblock_user(&self, peer_id: &str) -> Result<(), String> {
+        self.request(
+            reqwest::Method::POST,
+            "/api/friends/unblock",
+            Some(serde_json::json!({ "peerId": peer_id })),
+        )?;
+        Ok(())
     }
 
     pub fn messages(&self, channel_id: &str) -> Result<Vec<MessageDto>, String> {

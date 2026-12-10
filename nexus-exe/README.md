@@ -5,13 +5,15 @@ Native Windows desktop app for Unicorn, built with [GPUI](https://gpui.rs)
 native `.exe`; the existing Node server (`../server`) is reused unchanged
 at first, and the web app (`../client`, `../electron`) is untouched.
 
-**Status:** Phase 3 slice running — voice chat: cpal mic capture +
-resampling, Opus encode, one `webrtc` peer connection per participant
-(48 kHz), remote decode into a per-user mixer with volumes/deafen,
-speaking detection, stage-audience muting. Signaling rides the same
-plain-WebSocket transport as chat (`voice:*`, `rtc:*`), interoperable
-with web clients. Next: screen share (capture + MediaFoundation encode
-spike) and 1-on-1/stage call UI. Verified 2026-12-11: `cargo check`,
+**Status:** Phase 4 slice running — Friends & DMs: rail 👥 button opens
+the friends view (add by username, incoming/outgoing requests, accepted
+friends with presence + Message/Remove/Block, blocked list with Unblock),
+a Direct Messages sidebar with threads, and DM chat reusing the server
+chat surface. Live refresh via the `friend:updated` WS event. Voice
+(Phase 3) is parked: GPUI↔web signaling completes (offer/answer/ICE) but
+audio was still silent in testing — diagnostics log at
+`%APPDATA%\Unicorn\voice.log`. Next: screen-share spike, call/stage UI,
+settings/server modals, notifications. Verified 2026-12-11: `cargo check`,
 release build + launched window; server suite §19 covers WS voice.
 
 ## Planned layout
