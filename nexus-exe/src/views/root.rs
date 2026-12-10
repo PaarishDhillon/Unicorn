@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use gpui::prelude::*;
 use gpui::{
     Context, Entity, FontWeight, ScrollHandle, SharedString, Subscription, TaskExt, Window, div,
@@ -28,6 +30,15 @@ fn now_ms() -> i64 {
 enum Screen {
     Connect,
     Workspace,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Modal {
+    None,
+    CreateServer,
+    JoinServer,
+    CreateChannel,
+    Settings,
 }
 
 pub struct RootView {
@@ -62,6 +73,21 @@ pub struct RootView {
     blocked_users: Vec<UserDto>,
     friend_input: Entity<TextField>,
     _friend_subscription: Subscription,
+    modal: Modal,
+    server_name_input: Entity<TextField>,
+    _server_name_subscription: Subscription,
+    invite_input: Entity<TextField>,
+    _invite_subscription: Subscription,
+    channel_name_input: Entity<TextField>,
+    _channel_name_subscription: Subscription,
+    settings_name_input: Entity<TextField>,
+    settings_status_input: Entity<TextField>,
+    settings_presence: String,
+    new_channel_kind: String,
+    user_volumes: HashMap<String, f32>,
+    /// (title, body, expires_at_ms) toast notifications.
+    notifications: Vec<(String, String, i64)>,
+    sharing_screen: bool,
 }
 
 fn parse_hex_color(s: &str) -> u32 {
@@ -117,6 +143,41 @@ impl RootView {
                 }
             },
         );
+        let server_name_input = cx.new(|cx| {
+            TextField::new(cx, "server-name", "", "Server name", false)
+        });
+        let server_name_subscription = cx.subscribe(
+            &server_name_input,
+            |this, _emitter, event: &TextFieldEvent, cx| {
+                if matches!(event, TextFieldEvent::EnterPressed) {
+                    this.submit_create_server(cx);
+                }
+            },
+        );
+        let invite_input =
+            cx.new(|cx| TextField::new(cx, "invite-code", "", "Invite code", false));
+        let invite_subscription = cx.subscribe(
+            &invite_input,
+            |this, _emitter, event: &TextFieldEvent, cx| {
+                if matches!(event, TextFieldEvent::EnterPressed) {
+                    this.submit_join_server(cx);
+                }
+            },
+        );
+        let channel_name_input =
+            cx.new(|cx| TextField::new(cx, "channel-name", "", "Channel name", false));
+        let channel_name_subscription = cx.subscribe(
+            &channel_name_input,
+            |this, _emitter, event: &TextFieldEvent, cx| {
+                if matches!(event, TextFieldEvent::EnterPressed) {
+                    this.submit_create_channel(cx);
+                }
+            },
+        );
+        let settings_name_input =
+            cx.new(|cx| TextField::new(cx, "settings-name", "", "Display name", false));
+        let settings_status_input =
+            cx.new(|cx| TextField::new(cx, "settings-status", "", "Status text", false));
         let mut view = Self {
             connect,
             screen: Screen::Connect,
@@ -148,6 +209,20 @@ impl RootView {
             blocked_users: Vec::new(),
             friend_input,
             _friend_subscription: friend_subscription,
+            modal: Modal::None,
+            server_name_input,
+            _server_name_subscription: server_name_subscription,
+            invite_input,
+            _invite_subscription: invite_subscription,
+            channel_name_input,
+            _channel_name_subscription: channel_name_subscription,
+            settings_name_input,
+            settings_status_input,
+            settings_presence: "online".to_string(),
+            new_channel_kind: "text".to_string(),
+            user_volumes: HashMap::new(),
+            notifications: Vec::new(),
+            sharing_screen: false,
         };
         view.restore_session(cx);
         view
@@ -213,9 +288,16 @@ impl RootView {
         match event {
             "message:new" => {
                 if let Ok(message) = serde_json::from_value::<MessageDto>(payload) {
-                    if self.active_channel.as_deref() == Some(message.channel_id.as_str())
-                        && !self.messages.iter().any(|m| m.id == message.id)
-                    {
+                    let is_active = self.active_channel.as_deref() == Some(message.channel_id.as_str());
+                    let is_self = self
+                        .user
+                        .as_ref()
+                        .map(|u| u.id == message.author.id)
+                        .unwrap_or(false);
+                    if !is_self && !is_active {
+                        self.push_notification(&message.author.display_name, &message.content);
+                    }
+                    if is_active && !self.messages.iter().any(|m| m.id == message.id) {
                         self.messages.push(message);
                         self.scroll.scroll_to_bottom();
                     }
@@ -355,6 +437,51 @@ impl RootView {
             }
             "friend:updated" => {
                 self.load_social(cx);
+                self.push_notification("Friends", "Your friends list changed");
+            }
+            "stream:watcher-joined" => {
+                if payload.get("streamerUserId").and_then(|v| v.as_str())
+                    == self.user.as_ref().map(|u| u.id.as_str())
+                {
+                    if let Some(watcher) = payload.get("watcherUserId").and_then(|v| v.as_str()) {
+                        if let Some(tx) = &self.voice_tx {
+                            let _ = tx.send(VoiceCommand::ScreenWatcherJoined {
+                                user_id: watcher.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+            "stream:watcher-left" => {
+                if payload.get("streamerUserId").and_then(|v| v.as_str())
+                    == self.user.as_ref().map(|u| u.id.as_str())
+                {
+                    if let Some(watcher) = payload.get("watcherUserId").and_then(|v| v.as_str()) {
+                        if let Some(tx) = &self.voice_tx {
+                            let _ = tx.send(VoiceCommand::ScreenWatcherLeft {
+                                user_id: watcher.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+            "stream:started" => {
+                let is_self = payload.get("userId").and_then(|v| v.as_str())
+                    == self.user.as_ref().map(|u| u.id.as_str());
+                if !is_self {
+                    self.push_notification("Screen share", "Someone started sharing their screen");
+                }
+            }
+            "stream:stopped" => {
+                let is_self = payload.get("userId").and_then(|v| v.as_str())
+                    == self.user.as_ref().map(|u| u.id.as_str());
+                if is_self && self.sharing_screen {
+                    self.sharing_screen = false;
+                    if let Some(tx) = &self.voice_tx {
+                        let _ = tx.send(VoiceCommand::StopScreenShare);
+                    }
+                    self.push_notification("Screen share", "Your screen share ended");
+                }
             }
             "server:updated" => {
                 self.load_servers(cx);
@@ -434,6 +561,7 @@ impl RootView {
         self.voice_channel_id = None;
         self.pending_voice_channel = None;
         self.voice_participants.clear();
+        self.sharing_screen = false;
         cx.notify();
     }
 
@@ -700,6 +828,255 @@ impl RootView {
         cx.notify();
     }
 
+    fn push_notification(&mut self, title: &str, body: &str) {
+        let now = now_ms();
+        self.notifications.retain(|(_, _, expires)| *expires > now);
+        let body: String = body.chars().take(90).collect();
+        self.notifications
+            .push((title.to_string(), body, now + 6_000));
+        while self.notifications.len() > 4 {
+            self.notifications.remove(0);
+        }
+    }
+
+    fn close_modal(&mut self, cx: &mut Context<Self>) {
+        self.modal = Modal::None;
+        cx.notify();
+    }
+
+    fn open_create_server(&mut self, cx: &mut Context<Self>) {
+        self.server_name_input.update(cx, |field, cx| field.clear(cx));
+        self.modal = Modal::CreateServer;
+        cx.notify();
+    }
+
+    fn open_join_server(&mut self, cx: &mut Context<Self>) {
+        self.invite_input.update(cx, |field, cx| field.clear(cx));
+        self.modal = Modal::JoinServer;
+        cx.notify();
+    }
+
+    fn open_create_channel(&mut self, cx: &mut Context<Self>) {
+        self.channel_name_input.update(cx, |field, cx| field.clear(cx));
+        self.new_channel_kind = "text".to_string();
+        self.modal = Modal::CreateChannel;
+        cx.notify();
+    }
+
+    fn open_settings(&mut self, cx: &mut Context<Self>) {
+        let (name, status, presence) = self
+            .user
+            .as_ref()
+            .map(|u| {
+                (
+                    u.display_name.clone(),
+                    u.status_text.clone(),
+                    if u.presence.is_empty() {
+                        "online".to_string()
+                    } else {
+                        u.presence.clone()
+                    },
+                )
+            })
+            .unwrap_or_default();
+        self.settings_presence = presence;
+        self.settings_name_input =
+            cx.new(|cx| TextField::new(cx, "settings-name", &name, "Display name", false));
+        self.settings_status_input =
+            cx.new(|cx| TextField::new(cx, "settings-status", &status, "Status text", false));
+        self.modal = Modal::Settings;
+        cx.notify();
+    }
+
+    fn mutation_task<F>(
+        &mut self,
+        cx: &mut Context<Self>,
+        action: F,
+        on_done: fn(&mut Self, &mut Context<Self>),
+    ) where
+        F: FnOnce(ApiClient) -> Result<(), String> + Send + 'static,
+    {
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let client = ApiClient::new(self.base_url.clone(), Some(token));
+        let rx = run_blocking(move || action(client));
+        cx.spawn(async move |this, cx| {
+            let result = rx.await.unwrap_or_else(|_| Err("Request cancelled".into()));
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(()) => on_done(view, cx),
+                    Err(e) => {
+                        view.status = SharedString::from(e);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn submit_create_server(&mut self, cx: &mut Context<Self>) {
+        let name = self.server_name_input.read(cx).text().trim().to_string();
+        if name.len() < 2 {
+            self.status = "Server name must be 2–48 characters".into();
+            cx.notify();
+            return;
+        }
+        self.mutation_task(
+            cx,
+            move |client| client.create_server(&name).map(|_| ()),
+            |view, cx| {
+                view.modal = Modal::None;
+                view.status = "Server created".into();
+                view.load_servers(cx);
+            },
+        );
+    }
+
+    fn submit_join_server(&mut self, cx: &mut Context<Self>) {
+        let code = self.invite_input.read(cx).text().trim().to_string();
+        if code.is_empty() {
+            self.status = "Invite code is required".into();
+            cx.notify();
+            return;
+        }
+        self.mutation_task(
+            cx,
+            move |client| client.join_server(&code).map(|_| ()),
+            |view, cx| {
+                view.modal = Modal::None;
+                view.status = "Joined server".into();
+                view.load_servers(cx);
+            },
+        );
+    }
+
+    fn submit_create_channel(&mut self, cx: &mut Context<Self>) {
+        let name = self.channel_name_input.read(cx).text().trim().to_string();
+        if name.is_empty() {
+            self.status = "Channel name is required".into();
+            cx.notify();
+            return;
+        }
+        let Some(server_id) = self.active_server_id() else {
+            self.status = "Select a server first".into();
+            cx.notify();
+            return;
+        };
+        let kind = self.new_channel_kind.clone();
+        self.mutation_task(
+            cx,
+            move |client| client.create_channel(&server_id, &name, &kind).map(|_| ()),
+            |view, cx| {
+                view.modal = Modal::None;
+                view.status = "Channel created".into();
+                view.load_servers(cx);
+            },
+        );
+    }
+
+    fn submit_settings(&mut self, cx: &mut Context<Self>) {
+        let display = self.settings_name_input.read(cx).text().trim().to_string();
+        let status_text = self.settings_status_input.read(cx).text().trim().to_string();
+        let presence = self.settings_presence.clone();
+        if display.is_empty() {
+            self.status = "Display name cannot be empty".into();
+            cx.notify();
+            return;
+        }
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let client = ApiClient::new(self.base_url.clone(), Some(token));
+        let rx = run_blocking(move || client.update_profile(&display, &status_text, &presence));
+        cx.spawn(async move |this, cx| {
+            let result = rx.await.unwrap_or_else(|_| Err("Request cancelled".into()));
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(user) => {
+                        view.user = Some(user);
+                        view.modal = Modal::None;
+                        view.status = "Profile saved".into();
+                        view.load_servers(cx);
+                    }
+                    Err(e) => {
+                        view.status = SharedString::from(e);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn active_server_id(&self) -> Option<String> {
+        self.active_server
+            .and_then(|i| self.servers.get(i))
+            .map(|s| s.server.id.clone())
+    }
+
+    fn adjust_user_volume(&mut self, user_id: String, delta: f32, cx: &mut Context<Self>) {
+        let entry = self.user_volumes.entry(user_id.clone()).or_insert(1.0);
+        *entry = (*entry + delta).clamp(0.0, 2.0);
+        let volume = *entry;
+        if let Some(tx) = &self.voice_tx {
+            let _ = tx.send(VoiceCommand::SetUserVolume(user_id, volume));
+        }
+        cx.notify();
+    }
+
+    fn move_participant(&mut self, target_user_id: String, to_channel_id: String, cx: &mut Context<Self>) {
+        self.send_ws(
+            "voice:move",
+            json!({ "targetUserId": target_user_id, "toChannelId": to_channel_id }),
+            Some("voice-move".to_string()),
+        );
+        cx.notify();
+    }
+
+    fn toggle_stage_speaker(&mut self, target_user_id: String, speaker: bool, cx: &mut Context<Self>) {
+        self.send_ws(
+            "stage:promote",
+            json!({ "targetUserId": target_user_id, "speaker": speaker }),
+            None,
+        );
+        cx.notify();
+    }
+
+    fn toggle_share_screen(&mut self, cx: &mut Context<Self>) {
+        if self.sharing_screen {
+            self.send_ws("stream:stop", Value::Null, None);
+            if let Some(tx) = &self.voice_tx {
+                let _ = tx.send(VoiceCommand::StopScreenShare);
+            }
+            self.sharing_screen = false;
+            self.status = "Screen share stopped".into();
+        } else if self.voice_channel_id.is_none() {
+            self.status = "Join a voice channel before sharing your screen".into();
+        } else {
+            self.send_ws(
+                "stream:start",
+                json!({
+                    "resolution": "720p",
+                    "fps": 30,
+                    "maxBitrateKbps": 2500,
+                    "codec": "H264",
+                    "degradationPreference": "maintain-framerate",
+                    "includeSystemAudio": false,
+                    "sourceName": "Screen"
+                }),
+                None,
+            );
+            if let Some(tx) = &self.voice_tx {
+                let _ = tx.send(VoiceCommand::StartScreenShare);
+            }
+            self.sharing_screen = true;
+            self.status = "Sharing your screen".into();
+        }
+        cx.notify();
+    }
+
     fn load_servers(&mut self, cx: &mut Context<Self>) {
         let Some(token) = self.token.clone() else {
             return;
@@ -820,6 +1197,316 @@ impl RootView {
         cx.notify();
     }
 
+    fn modal_primary_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+        handler: fn(&mut Self, &mut Context<Self>),
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .rounded_md()
+            .px_4()
+            .py_2()
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .cursor_pointer()
+            .bg(rgb(theme::ACCENT))
+            .text_color(gpui::white())
+            .hover(|s| s.bg(rgb(theme::ACCENT_HOVER)))
+            .on_click(cx.listener(move |this, _, _, cx| handler(this, cx)))
+            .child(label)
+    }
+
+    fn modal_cancel_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("modal-cancel")
+            .rounded_md()
+            .px_4()
+            .py_2()
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .cursor_pointer()
+            .text_color(rgb(theme::TEXT_MUTED))
+            .hover(|s| s.bg(rgb(theme::BG_HOVER)).text_color(rgb(theme::TEXT_BODY)))
+            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
+            .child("Cancel")
+    }
+
+    fn render_modal(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (title, body): (&str, gpui::Div) = match self.modal {
+            Modal::CreateServer => (
+                "Create a server",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(self.server_name_input.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_end()
+                            .items_center()
+                            .gap_2()
+                            .child(self.modal_cancel_button(cx))
+                            .child(self.modal_primary_button(
+                                "modal-create-server-confirm",
+                                "Create",
+                                cx,
+                                Self::submit_create_server,
+                            )),
+                    ),
+            ),
+            Modal::JoinServer => (
+                "Join a server",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(self.invite_input.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_end()
+                            .items_center()
+                            .gap_2()
+                            .child(self.modal_cancel_button(cx))
+                            .child(self.modal_primary_button(
+                                "modal-join-server-confirm",
+                                "Join",
+                                cx,
+                                Self::submit_join_server,
+                            )),
+                    ),
+            ),
+            Modal::CreateChannel => (
+                "New channel",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(self.channel_name_input.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("channel-kind-text")
+                                    .rounded_md()
+                                    .px_3()
+                                    .py_1()
+                                    .text_sm()
+                                    .cursor_pointer()
+                                    .when(self.new_channel_kind == "text", |b| {
+                                        b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                                    })
+                                    .when(self.new_channel_kind != "text", |b| {
+                                        b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_MUTED))
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.new_channel_kind = "text".to_string();
+                                        cx.notify();
+                                    }))
+                                    .child("# Text"),
+                            )
+                            .child(
+                                div()
+                                    .id("channel-kind-voice")
+                                    .rounded_md()
+                                    .px_3()
+                                    .py_1()
+                                    .text_sm()
+                                    .cursor_pointer()
+                                    .when(self.new_channel_kind == "voice", |b| {
+                                        b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                                    })
+                                    .when(self.new_channel_kind != "voice", |b| {
+                                        b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_MUTED))
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.new_channel_kind = "voice".to_string();
+                                        cx.notify();
+                                    }))
+                                    .child("🔊 Voice"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_end()
+                            .items_center()
+                            .gap_2()
+                            .child(self.modal_cancel_button(cx))
+                            .child(self.modal_primary_button(
+                                "modal-create-channel-confirm",
+                                "Create Channel",
+                                cx,
+                                Self::submit_create_channel,
+                            )),
+                    ),
+            ),
+            Modal::Settings => (
+                "User Settings",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT_FAINT)).child("DISPLAY NAME"))
+                    .child(self.settings_name_input.clone())
+                    .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT_FAINT)).child("STATUS TEXT"))
+                    .child(self.settings_status_input.clone())
+                    .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT_FAINT)).child("PRESENCE"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .children(["online", "idle", "dnd", "invisible"].iter().map(|p| {
+                                let selected = self.settings_presence == *p;
+                                let value = p.to_string();
+                                div()
+                                    .id(format!("presence-{p}"))
+                                    .rounded_md()
+                                    .px_3()
+                                    .py_1()
+                                    .text_sm()
+                                    .cursor_pointer()
+                                    .when(selected, |b| {
+                                        b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                                    })
+                                    .when(!selected, |b| {
+                                        b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_MUTED))
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.settings_presence = value.clone();
+                                        cx.notify();
+                                    }))
+                                    .child(match *p {
+                                        "online" => "Online",
+                                        "idle" => "Idle",
+                                        "dnd" => "Do Not Disturb",
+                                        _ => "Invisible",
+                                    })
+                            }))
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_end()
+                            .items_center()
+                            .gap_2()
+                            .child(self.modal_cancel_button(cx))
+                            .child(self.modal_primary_button(
+                                "modal-settings-save",
+                                "Save",
+                                cx,
+                                Self::submit_settings,
+                            )),
+                    ),
+            ),
+            Modal::None => ("", div()),
+        };
+
+        div()
+            .id("modal-overlay")
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgb(0x111214))
+            .child(
+                div()
+                    .w(px(440.0))
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .p_5()
+                    .rounded_lg()
+                    .bg(rgb(theme::BG_ELEVATED))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .child(title),
+                    )
+                    .child(body),
+            )
+    }
+
+    fn render_toasts(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("toasts")
+            .absolute()
+            .top_2()
+            .right_2()
+            .w(px(320.0))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .children(self.notifications.iter().map(|(title, body, expires)| {
+                let expires = *expires;
+                div()
+                    .id(format!("notif-{expires}"))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .rounded_md()
+                    .p_3()
+                    .bg(rgb(theme::BG_ELEVATED))
+                    .border_1()
+                    .border_color(rgb(theme::ACCENT))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme::TEXT_PRIMARY))
+                                    .child(title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child(body.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(format!("notif-close-{expires}"))
+                            .rounded_sm()
+                            .px_1()
+                            .cursor_pointer()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .hover(|s| s.text_color(gpui::white()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.notifications.retain(|(_, _, e)| *e != expires);
+                                cx.notify();
+                            }))
+                            .child("✕"),
+                    )
+            }))
+    }
+
     fn render_workspace(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let active_server = self
             .active_server
@@ -839,6 +1526,10 @@ impl RootView {
             active_channel
                 .map(|c| format!("# {}", c.name))
                 .unwrap_or_else(|| "Select a channel".to_string())
+        };
+        let dm_in_call = match (&self.voice_channel_id, &self.active_dm) {
+            (Some(vid), Some((cid, _, _))) => vid == cid,
+            _ => false,
         };
         let has_incoming = self.friends.iter().any(|f| f.status == "pending_incoming");
         let has_outgoing = self.friends.iter().any(|f| f.status == "pending_outgoing");
@@ -874,7 +1565,13 @@ impl RootView {
                 active_server.and_then(|s| s.channels.iter().find(|c| &c.id == vid))
             })
             .map(|c| c.name.clone())
-            .unwrap_or_default();
+            .unwrap_or_else(|| {
+                self.active_dm
+                    .as_ref()
+                    .filter(|(cid, _, _)| self.voice_channel_id.as_ref() == Some(cid))
+                    .map(|(_, _, name)| name.clone())
+                    .unwrap_or_default()
+            });
         let my_stage_audience = self
             .voice_participants
             .iter()
@@ -947,7 +1644,43 @@ impl RootView {
                                 this.select_server(ix, cx);
                             }))
                             .child(initials)
-                    })),
+                    }))
+                    .child(
+                        div()
+                            .id("nav-create-server")
+                            .size(px(48.0))
+                            .rounded_xl()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .bg(rgb(theme::BG_ELEVATED))
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .text_base()
+                            .hover(|s| s.bg(rgb(theme::BG_HOVER)).text_color(rgb(theme::TEXT_BODY)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_create_server(cx);
+                            }))
+                            .child("+"),
+                    )
+                    .child(
+                        div()
+                            .id("nav-join-server")
+                            .size(px(48.0))
+                            .rounded_xl()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .bg(rgb(theme::BG_ELEVATED))
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .text_xs()
+                            .hover(|s| s.bg(rgb(theme::BG_HOVER)).text_color(rgb(theme::TEXT_BODY)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_join_server(cx);
+                            }))
+                            .child("Join"),
+                    )
             )
             // Channel sidebar
             .child(
@@ -978,8 +1711,26 @@ impl RootView {
                                         active_server
                                             .map(|s| s.server.name.clone())
                                             .unwrap_or_default()
-                                    }),
-                            ),
+                                    }))
+                            .child(div().flex_1())
+                            .when(!self.show_friends, |d| {
+                                d.child(
+                                    div()
+                                        .id("nav-create-channel")
+                                        .size(px(28.0))
+                                        .rounded_md()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .text_color(rgb(theme::TEXT_MUTED))
+                                        .hover(|s| s.bg(rgb(theme::BG_HOVER)).text_color(rgb(theme::TEXT_BODY)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_create_channel(cx);
+                                        }))
+                                        .child("+"),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -1227,6 +1978,68 @@ impl RootView {
                                                         self.voice_participants
                                                             .iter()
                                                             .map(|p| {
+                                                                let is_self_row = self
+                                                                    .user
+                                                                    .as_ref()
+                                                                    .map(|u| u.id == p.user_id)
+                                                                    .unwrap_or(false);
+                                                                let vol_pct = (self
+                                                                    .user_volumes
+                                                                    .get(&p.user_id)
+                                                                    .copied()
+                                                                    .unwrap_or(1.0)
+                                                                    * 100.0) as i32;
+                                                                let vol_uid_minus = p.user_id.clone();
+                                                                let vol_uid_plus = p.user_id.clone();
+                                                                let move_uid = p.user_id.clone();
+                                                                let promote_uid = p.user_id.clone();
+                                                                let joined_is_stage = active_server
+                                                                    .and_then(|s| {
+                                                                        self.voice_channel_id.as_ref().and_then(|vid| {
+                                                                            s.channels.iter().find(|c| &c.id == vid)
+                                                                        })
+                                                                    })
+                                                                    .map(|c| c.is_stage)
+                                                                    .unwrap_or(false);
+                                                                let is_server_owner = active_server
+                                                                    .map(|s| {
+                                                                        self.user
+                                                                            .as_ref()
+                                                                            .map(|u| s.server.owner_id == u.id)
+                                                                            .unwrap_or(false)
+                                                                    })
+                                                                    .unwrap_or(false);
+                                                                let can_promote = joined_is_stage
+                                                                    && is_server_owner
+                                                                    && !is_self_row;
+                                                                let move_target: Option<String> = {
+                                                                    let voice_ids: Vec<String> = active_server
+                                                                        .map(|s| {
+                                                                            s.channels
+                                                                                .iter()
+                                                                                .filter(|c| c.kind == "voice")
+                                                                                .map(|c| c.id.clone())
+                                                                                .collect()
+                                                                        })
+                                                                        .unwrap_or_default();
+                                                                    if voice_ids.len() > 1 {
+                                                                        let cur = self
+                                                                            .voice_channel_id
+                                                                            .as_ref()
+                                                                            .and_then(|vid| {
+                                                                                voice_ids.iter().position(|id| id == vid)
+                                                                            })
+                                                                            .unwrap_or(0);
+                                                                        Some(
+                                                                            voice_ids[(cur + 1) % voice_ids.len()]
+                                                                                .clone(),
+                                                                        )
+                                                                    } else {
+                                                                        None
+                                                                    }
+                                                                };
+                                                                let promote_to_speaker =
+                                                                    p.stage_role.as_deref() != Some("speaker");
                                                                 div()
                                                                     .id(format!("vp-{}", p.user_id))
                                                                     .flex()
@@ -1255,6 +2068,82 @@ impl RootView {
                                                                             .text_color(rgb(theme::TEXT_BODY))
                                                                             .child(p.user.display_name.clone()),
                                                                     )
+                                                                    .when(!is_self_row, |d| {
+                                                                        d.child(
+                                                                            div()
+                                                                                .flex()
+                                                                                .flex_row()
+                                                                                .items_center()
+                                                                                .gap_1()
+                                                                                .child(
+                                                                                    div()
+                                                                                        .id(format!("vol-minus-{}", p.user_id))
+                                                                                        .rounded_sm()
+                                                                                        .px_1()
+                                                                                        .cursor_pointer()
+                                                                                        .text_color(rgb(theme::TEXT_MUTED))
+                                                                                        .hover(|s| s.bg(rgb(theme::BG_HOVER)).text_color(gpui::white()))
+                                                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                            this.adjust_user_volume(vol_uid_minus.clone(), -0.25, cx);
+                                                                                        }))
+                                                                                        .child("−"),
+                                                                                )
+                                                                                .child(
+                                                                                    div()
+                                                                                        .text_color(rgb(theme::TEXT_FAINT))
+                                                                                        .child(format!("{vol_pct}%")),
+                                                                                )
+                                                                                .child(
+                                                                                    div()
+                                                                                        .id(format!("vol-plus-{}", p.user_id))
+                                                                                        .rounded_sm()
+                                                                                        .px_1()
+                                                                                        .cursor_pointer()
+                                                                                        .text_color(rgb(theme::TEXT_MUTED))
+                                                                                        .hover(|s| s.bg(rgb(theme::BG_HOVER)).text_color(gpui::white()))
+                                                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                            this.adjust_user_volume(vol_uid_plus.clone(), 0.25, cx);
+                                                                                        }))
+                                                                                        .child("+"),
+                                                                                )
+                                                                                .when(move_target.is_some(), |r| {
+                                                                                    r.child(
+                                                                                        div()
+                                                                                            .id(format!("move-{}", p.user_id))
+                                                                                            .rounded_sm()
+                                                                                            .px_1()
+                                                                                            .cursor_pointer()
+                                                                                            .text_color(rgb(theme::TEXT_MUTED))
+                                                                                            .hover(|s| s.bg(rgb(theme::BG_HOVER)).text_color(gpui::white()))
+                                                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                                if let Some(target) = move_target.clone() {
+                                                                                                    this.move_participant(move_uid.clone(), target, cx);
+                                                                                                }
+                                                                                            }))
+                                                                                            .child("Move"),
+                                                                                    )
+                                                                                })
+                                                                                .when(can_promote, |r| {
+                                                                                    r.child(
+                                                                                        div()
+                                                                                            .id(format!("promote-{}", p.user_id))
+                                                                                            .rounded_sm()
+                                                                                            .px_1()
+                                                                                            .cursor_pointer()
+                                                                                            .text_color(rgb(theme::GREEN))
+                                                                                            .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                                this.toggle_stage_speaker(promote_uid.clone(), promote_to_speaker, cx);
+                                                                                            }))
+                                                                                            .child(if promote_to_speaker {
+                                                                                                "Promote"
+                                                                                            } else {
+                                                                                                "Demote"
+                                                                                            }),
+                                                                                    )
+                                                                                }),
+                                                                        )
+                                                                    })
                                                                     .when(p.muted, |d| {
                                                                         d.child(
                                                                             div()
@@ -1359,6 +2248,30 @@ impl RootView {
                                 )
                                 .child(
                                     div()
+                                        .id("voice-share")
+                                        .rounded_md()
+                                        .px_2()
+                                        .py_1()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .cursor_pointer()
+                                        .when(self.sharing_screen, |b| {
+                                            b.bg(rgb(theme::GREEN)).text_color(gpui::white())
+                                        })
+                                        .when(!self.sharing_screen, |b| {
+                                            b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::ACCENT))
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_share_screen(cx);
+                                        }))
+                                        .child(if self.sharing_screen {
+                                            "Stop Share"
+                                        } else {
+                                            "🖥 Share"
+                                        }),
+                                )
+                                .child(
+                                    div()
                                         .id("voice-leave")
                                         .rounded_md()
                                         .px_2()
@@ -1429,6 +2342,21 @@ impl RootView {
                             .child(div().flex_1())
                             .child(
                                 div()
+                                    .id("nav-settings")
+                                    .rounded_md()
+                                    .px_2()
+                                    .py_1()
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .hover(|s| s.bg(rgb(theme::BG_HOVER)).text_color(rgb(theme::TEXT_BODY)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_settings(cx);
+                                    }))
+                                    .child("⚙"),
+                            )
+                            .child(
+                                div()
                                     .id("screen-spike")
                                     .rounded_md()
                                     .px_2()
@@ -1481,7 +2409,36 @@ impl RootView {
                             .text_sm()
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(theme::TEXT_BODY))
-                            .child(header_label.clone()),
+                            .child(header_label.clone())
+                            .child(div().flex_1())
+                            .when(self.active_dm.is_some(), |d| {
+                                d.child(
+                                    div()
+                                        .id("dm-call")
+                                        .rounded_md()
+                                        .px_3()
+                                        .py_1()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .cursor_pointer()
+                                        .when(dm_in_call, |b| {
+                                            b.bg(rgb(theme::BG_ELEVATED)).text_color(rgb(theme::RED))
+                                        })
+                                        .when(!dm_in_call, |b| {
+                                            b.bg(rgb(theme::GREEN)).text_color(gpui::white())
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some((cid, _, _)) = this.active_dm.clone() {
+                                                if this.voice_channel_id.as_deref() == Some(cid.as_str()) {
+                                                    this.leave_voice(cx);
+                                                } else {
+                                                    this.join_voice(cid, cx);
+                                                }
+                                            }
+                                        }))
+                                        .child(if dm_in_call { "Leave Call" } else { "📞 Call" }),
+                                )
+                            }),
                     )
                     .when(!self.status.is_empty(), |d| {
                         d.child(
@@ -2010,6 +2967,8 @@ impl gpui::Render for RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let now = now_ms();
+        self.notifications.retain(|(_, _, expires)| *expires > now);
         div()
             .id("app")
             .size_full()
@@ -2018,5 +2977,13 @@ impl gpui::Render for RootView {
             .when(self.screen == Screen::Workspace, |d| {
                 d.child(self.render_workspace(cx))
             })
+            .when(
+                self.screen == Screen::Workspace && !self.notifications.is_empty(),
+                |d| d.child(self.render_toasts(cx)),
+            )
+            .when(
+                self.screen == Screen::Workspace && self.modal != Modal::None,
+                |d| d.child(self.render_modal(cx)),
+            )
     }
 }

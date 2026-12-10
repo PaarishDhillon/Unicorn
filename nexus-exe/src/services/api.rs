@@ -323,6 +323,60 @@ impl ApiClient {
         Ok(())
     }
 
+    pub fn create_server(&self, name: &str) -> Result<ServerDetailDto, String> {
+        let v = self.request(
+            reqwest::Method::POST,
+            "/api/servers",
+            Some(serde_json::json!({ "name": name })),
+        )?;
+        serde_json::from_value(v.get("detail").cloned().unwrap_or(Value::Null))
+            .map_err(|e| format!("Invalid create-server response: {e}"))
+    }
+
+    pub fn join_server(&self, invite_code: &str) -> Result<ServerDetailDto, String> {
+        let v = self.request(
+            reqwest::Method::POST,
+            "/api/servers/join",
+            Some(serde_json::json!({ "inviteCode": invite_code })),
+        )?;
+        serde_json::from_value(v.get("detail").cloned().unwrap_or(Value::Null))
+            .map_err(|e| format!("Invalid join-server response: {e}"))
+    }
+
+    pub fn create_channel(
+        &self,
+        server_id: &str,
+        name: &str,
+        kind: &str,
+    ) -> Result<ChannelDto, String> {
+        let v = self.request(
+            reqwest::Method::POST,
+            &format!("/api/servers/{server_id}/channels"),
+            Some(serde_json::json!({ "name": name, "type": kind })),
+        )?;
+        serde_json::from_value(v.get("channel").cloned().unwrap_or(Value::Null))
+            .map_err(|e| format!("Invalid create-channel response: {e}"))
+    }
+
+    pub fn update_profile(
+        &self,
+        display_name: &str,
+        status_text: &str,
+        presence: &str,
+    ) -> Result<UserDto, String> {
+        let v = self.request(
+            reqwest::Method::PATCH,
+            "/api/users/me",
+            Some(serde_json::json!({
+                "displayName": display_name,
+                "statusText": status_text,
+                "presence": presence
+            })),
+        )?;
+        serde_json::from_value(v.get("user").cloned().unwrap_or(Value::Null))
+            .map_err(|e| format!("Invalid profile response: {e}"))
+    }
+
     pub fn messages(&self, channel_id: &str) -> Result<Vec<MessageDto>, String> {
         let v = self.request(
             reqwest::Method::GET,

@@ -77,6 +77,10 @@ pub enum VoiceCommand {
     SetMuted(bool),
     SetDeafened(bool),
     SetUserVolume(String, f32),
+    StartScreenShare,
+    StopScreenShare,
+    ScreenWatcherJoined { user_id: String },
+    ScreenWatcherLeft { user_id: String },
     Leave,
     Close,
 }
@@ -628,6 +632,24 @@ impl VoiceService {
         }
     }
 
+    async fn stop_screen_share(&mut self) {
+        // Real sender teardown lands with the screen-share sender; for now
+        // just drop any screen peers (keys are `screen:<userId>`).
+        let ids: Vec<String> = self
+            .peers
+            .keys()
+            .filter(|k| k.starts_with("screen:"))
+            .cloned()
+            .collect();
+        for id in ids {
+            self.close_peer(&id).await;
+        }
+    }
+
+    async fn close_screen_peer(&mut self, user_id: &str) {
+        self.close_peer(&format!("screen:{user_id}")).await;
+    }
+
     async fn close_peer(&mut self, peer_id: &str) {
         if let Some(peer) = self.peers.remove(peer_id) {
             let _ = peer.pc.close().await;
@@ -1030,6 +1052,20 @@ async fn run_loop(
                     .lock()
                     .unwrap()
                     .insert(user_id, volume.clamp(0.0, 2.0));
+            }
+            VoiceCommand::StartScreenShare => {
+                voice_log("screen share start requested (sender wiring in progress)");
+            }
+            VoiceCommand::StopScreenShare => {
+                voice_log("screen share stop requested");
+                service.stop_screen_share().await;
+            }
+            VoiceCommand::ScreenWatcherJoined { user_id } => {
+                voice_log(&format!("screen watcher joined: {user_id}"));
+            }
+            VoiceCommand::ScreenWatcherLeft { user_id } => {
+                voice_log(&format!("screen watcher left: {user_id}"));
+                service.close_screen_peer(&user_id).await;
             }
             VoiceCommand::Leave => {
                 service.leave_all().await;
