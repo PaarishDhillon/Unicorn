@@ -1,0 +1,232 @@
+//! REST client for the existing Node server (Bearer-token JSON API).
+//!
+//! Requests run on a plain background thread via `reqwest::blocking` and
+//! results cross into GPUI through a futures oneshot channel awaited inside
+//! `cx.spawn` — the UI thread never blocks on network I/O.
+
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+// ---- DTOs mirroring shared/src/types.ts wire shapes ----
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserDto {
+    pub id: String,
+    pub username: String,
+    pub display_name: String,
+    pub avatar_color: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub banner_url: Option<String>,
+    #[serde(default)]
+    pub status_text: String,
+    #[serde(default)]
+    pub presence: String,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelDto {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub topic: String,
+    #[serde(default)]
+    pub category_id: Option<String>,
+    #[serde(default)]
+    pub slowmode_seconds: i64,
+    #[serde(default)]
+    pub is_stage: bool,
+    #[serde(default)]
+    pub is_locked: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerDto {
+    pub id: String,
+    pub name: String,
+    pub icon_color: String,
+    pub owner_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryDto {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerDetailDto {
+    pub server: ServerDto,
+    #[serde(default)]
+    pub channels: Vec<ChannelDto>,
+    #[serde(default)]
+    pub members: Vec<UserDto>,
+    #[serde(default)]
+    pub categories: Vec<CategoryDto>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentDto {
+    pub id: String,
+    pub filename: String,
+    #[serde(default)]
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageDto {
+    pub id: String,
+    pub channel_id: String,
+    pub author_id: String,
+    pub author: UserDto,
+    pub content: String,
+    #[serde(default)]
+    pub attachments: Vec<AttachmentDto>,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AuthData {
+    pub token: String,
+    pub user: UserDto,
+}
+
+// ---- Blocking client (call from a background thread only) ----
+
+#[derive(Clone)]
+pub struct ApiClient {
+    base_url: String,
+    token: Option<String>,
+}
+
+impl ApiClient {
+    pub fn new(base_url: impl Into<String>, token: Option<String>) -> Self {
+        Self {
+            base_url: base_url.into().trim_end_matches('/').to_string(),
+            token,
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{}", self.base_url, path)
+    }
+
+    fn request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, String> {
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let mut req = client.request(method, self.url(path));
+        if let Some(token) = &self.token {
+            req = req.bearer_auth(token);
+        }
+        if let Some(body) = body {
+            req = req.json(&body);
+        }
+        let resp = req
+            .send()
+            .map_err(|e| format!("Cannot reach server at {}: {e}", self.base_url))?;
+        let status = resp.status();
+        if status.is_success() {
+            resp.json::<Value>()
+                .map_err(|e| format!("Invalid server response: {e}"))
+        } else {
+            let text = resp.text().unwrap_or_default();
+            let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            let message = parsed
+                .get("error")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("HTTP {status}"));
+            Err(message)
+        }
+    }
+
+    pub fn health(&self) -> Result<(), String> {
+        self.request(reqwest::Method::GET, "/api/health", None)?;
+        Ok(())
+    }
+
+    pub fn login(&self, username: &str, password: &str) -> Result<AuthData, String> {
+        let v = self.request(
+            reqwest::Method::POST,
+            "/api/auth/login",
+            Some(serde_json::json!({ "username": username, "password": password })),
+        )?;
+        serde_json::from_value(v).map_err(|e| format!("Invalid login response: {e}"))
+    }
+
+    pub fn register(
+        &self,
+        username: &str,
+        display_name: &str,
+        password: &str,
+    ) -> Result<AuthData, String> {
+        let v = self.request(
+            reqwest::Method::POST,
+            "/api/auth/register",
+            Some(serde_json::json!({
+                "username": username,
+                "displayName": display_name,
+                "password": password
+            })),
+        )?;
+        serde_json::from_value(v).map_err(|e| format!("Invalid register response: {e}"))
+    }
+
+    pub fn me(&self) -> Result<UserDto, String> {
+        let v = self.request(reqwest::Method::GET, "/api/auth/me", None)?;
+        let user = v.get("user").cloned().unwrap_or(Value::Null);
+        serde_json::from_value(user).map_err(|e| format!("Invalid me response: {e}"))
+    }
+
+    pub fn servers(&self) -> Result<Vec<ServerDetailDto>, String> {
+        let v = self.request(reqwest::Method::GET, "/api/servers", None)?;
+        let list = v.get("servers").cloned().unwrap_or(Value::Null);
+        serde_json::from_value(list).map_err(|e| format!("Invalid servers response: {e}"))
+    }
+
+    pub fn messages(&self, channel_id: &str) -> Result<Vec<MessageDto>, String> {
+        let v = self.request(
+            reqwest::Method::GET,
+            &format!("/api/channels/{channel_id}/messages?limit=80"),
+            None,
+        )?;
+        let list = v.get("messages").cloned().unwrap_or(Value::Null);
+        serde_json::from_value(list).map_err(|e| format!("Invalid messages response: {e}"))
+    }
+}
+
+/// Run blocking work on a background thread; await the receiver inside a
+/// GPUI `cx.spawn` closure.
+pub fn run_blocking<T, F>(f: F) -> futures::channel::oneshot::Receiver<Result<T, String>>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    let (tx, rx) = futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx
+}

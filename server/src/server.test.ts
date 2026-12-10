@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -32,15 +33,17 @@ test('Unicorn server REST + DB + rooms integration', async (t) => {
   const hostData = (await regHostRes.json()) as { token: string; user: { id: string } };
   assert.ok(hostData.token);
 
-  // 2. Verify registration passcode gate rejects uninvited registration
-  const blockedRes = await fetch(`${baseUrl}/auth/register`, {
+  // 2. Registration is open — no passcode gate; new accounts start server-less
+  const regStrangerRes = await fetch(`${baseUrl}/auth/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username: 'stranger', displayName: 'Stranger', password: 'password123' })
   });
-  assert.equal(blockedRes.status, 403);
+  assert.equal(regStrangerRes.status, 201);
+  const strangerAccount = (await regStrangerRes.json()) as { token: string; user: { id: string } };
+  assert.ok(strangerAccount.token);
 
-  // Fetch host passcode and register friend1 cleanly
+  // Fetch host security (passcode gate removed — defaults off) and register friend1
   const secRes = await fetch(`${baseUrl}/host-security`, {
     headers: { Authorization: `Bearer ${hostData.token}` }
   });
@@ -51,7 +54,7 @@ test('Unicorn server REST + DB + rooms integration', async (t) => {
     joinPasscode: string;
   };
   assert.equal(secJson.isHost, true);
-  assert.equal(secJson.requirePasscode, true);
+  assert.equal(secJson.requirePasscode, false);
   assert.ok(secJson.joinPasscode.length >= 4);
 
   const regFriendRes = await fetch(`${baseUrl}/auth/register`, {
@@ -60,16 +63,21 @@ test('Unicorn server REST + DB + rooms integration', async (t) => {
     body: JSON.stringify({
       username: 'friend1',
       displayName: 'Friend One',
-      password: 'password123',
-      passcode: secJson.joinPasscode
+      password: 'password123'
     })
   });
   assert.equal(regFriendRes.status, 201);
   const friendData = (await regFriendRes.json()) as { token: string; user: { id: string } };
 
-  // 3. List servers and verify starter channels exist
-  const serversRes = await fetch(`${baseUrl}/servers`, {
+  // 3. New accounts start with NO servers (no auto-join); host's lounge has starter channels
+  const friendServersRes = await fetch(`${baseUrl}/servers`, {
     headers: { Authorization: `Bearer ${friendData.token}` }
+  });
+  const friendServersJson = (await friendServersRes.json()) as { servers: unknown[] };
+  assert.equal(friendServersJson.servers.length, 0);
+
+  const serversRes = await fetch(`${baseUrl}/servers`, {
+    headers: { Authorization: `Bearer ${hostData.token}` }
   });
   assert.equal(serversRes.status, 200);
   const serversJson = (await serversRes.json()) as {
@@ -149,4 +157,580 @@ test('Unicorn server REST + DB + rooms integration', async (t) => {
 
   const watched = unicorn.rooms.addStreamWatcher(voiceChannel.id, hostPublic.id, friendPublic.id);
   assert.equal(watched?.watcherCount, 1);
+
+  // 7. Friends-only access control: DMs, blocking, remove-friend
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const call = async (method: string, urlPath: string, token?: string, body?: unknown) => {
+    const res = await fetch(`${baseUrl}${urlPath}`, {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {})
+      },
+      body: body ? JSON.stringify(body) : undefined
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const json: any = await res.json().catch(() => ({}));
+    return { status: res.status, json };
+  };
+
+  // Register a second non-host user with the invite passcode
+  const regOutsider = await call('POST', '/auth/register', undefined, {
+    username: 'outsider',
+    displayName: 'Outsider',
+    password: 'password123',
+    passcode: secJson.joinPasscode
+  });
+  assert.equal(regOutsider.status, 201);
+  const outsider = regOutsider.json as { token: string; user: { id: string } };
+
+  // Holding an account is not enough: no DM with host while not friends
+  const deniedDm = await call('POST', '/dm/open', outsider.token, { peerId: hostData.user.id });
+  assert.equal(deniedDm.status, 403);
+
+  // A pending request is not friendship yet — DMs stay closed
+  const sentReq = await call('POST', '/friends/request', outsider.token, { username: 'hostuser' });
+  assert.equal(sentReq.status, 200);
+  const pendingDm = await call('POST', '/dm/open', outsider.token, { peerId: hostData.user.id });
+  assert.equal(pendingDm.status, 403);
+
+  // Host accepts -> DM opens
+  const hostFriends = await call('GET', '/friends', hostData.token);
+  const incoming = (hostFriends.json.friends as { id: string; status: string }[]).find(
+    (f) => f.status === 'pending_incoming'
+  );
+  assert.ok(incoming);
+  const acceptOutsider = await call(
+    'POST',
+    `/friends/${incoming!.id}/respond`,
+    hostData.token,
+    { accept: true }
+  );
+  assert.equal(acceptOutsider.status, 200);
+  const okDm = await call('POST', '/dm/open', outsider.token, { peerId: hostData.user.id });
+  assert.equal(okDm.status, 200);
+
+  // Outsider never joined the voice channel -> cannot watch the host stream
+  assert.equal(unicorn.rooms.addStreamWatcher(voiceChannel.id, hostPublic.id, outsider.user.id), null);
+
+  // Block: friendship dropped; DM and friend requests both cut off
+  const blockRes = await call('POST', '/friends/block', hostData.token, { peerId: outsider.user.id });
+  assert.equal(blockRes.status, 200);
+  const blockedDm = await call('POST', '/dm/open', outsider.token, { peerId: hostData.user.id });
+  assert.equal(blockedDm.status, 403);
+  const blockedReq = await call('POST', '/friends/request', outsider.token, { username: 'hostuser' });
+  assert.equal(blockedReq.status, 400);
+
+  // Blocked list shows the user; unblocking restores the ability to request
+  const blockedList = await call('GET', '/friends/blocked', hostData.token);
+  assert.equal(blockedList.status, 200);
+  assert.ok((blockedList.json.users as { id: string }[]).some((u) => u.id === outsider.user.id));
+  const unblockRes = await call('POST', '/friends/unblock', hostData.token, {
+    peerId: outsider.user.id
+  });
+  assert.equal(unblockRes.status, 200);
+  const reReq = await call('POST', '/friends/request', outsider.token, { username: 'hostuser' });
+  assert.equal(reReq.status, 200);
+
+  // Removing a friend revokes DM access again
+  const removeRes = await call('POST', '/friends/remove', hostData.token, {
+    peerId: friendData.user.id
+  });
+  assert.equal(removeRes.status, 200);
+  const revokedDm = await call('POST', '/dm/open', friendData.token, { peerId: hostData.user.id });
+  assert.equal(revokedDm.status, 403);
+
+  // 8. Categories: owner creates, channel lands in it, delete uncategorizes
+  const starterServerId = serversJson.servers[0].server.id;
+  const catRes = await call('POST', `/servers/${starterServerId}/categories`, hostData.token, {
+    name: 'Game Night'
+  });
+  assert.equal(catRes.status, 201);
+  const catId = catRes.json.category.id as string;
+  assert.ok(catId);
+
+  const chRes = await call('POST', `/servers/${starterServerId}/channels`, hostData.token, {
+    name: 'ranked-queue',
+    type: 'text',
+    categoryId: catId
+  });
+  assert.equal(chRes.status, 201);
+  assert.equal(chRes.json.channel.categoryId, catId);
+
+  // Non-owner cannot create categories
+  const outsiderCat = await call('POST', `/servers/${starterServerId}/categories`, outsider.token, {
+    name: 'Nope'
+  });
+  assert.equal(outsiderCat.status, 403);
+
+  // Deleting the category keeps the channel, now uncategorized
+  const delCat = await call('DELETE', `/servers/${starterServerId}/categories/${catId}`, hostData.token);
+  assert.equal(delCat.status, 200);
+  const afterServers = await call('GET', '/servers', hostData.token);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const moved = (afterServers.json.servers[0].channels as any[]).find(
+    (c) => c.id === chRes.json.channel.id
+  );
+  assert.ok(moved);
+  assert.equal(moved.categoryId, null);
+
+  // 9. Slowmode: rooms slot gate + owner-only persistence via PATCH
+  assert.equal(unicorn.rooms.consumeSlowmodeSlot(hostPublic.id, textChannel.id, 0), 0);
+  assert.equal(unicorn.rooms.consumeSlowmodeSlot(friendData.user.id, textChannel.id, 30), 0);
+  const blockedFor = unicorn.rooms.consumeSlowmodeSlot(friendData.user.id, textChannel.id, 30);
+  assert.ok(blockedFor > 0 && blockedFor <= 30);
+
+  const patchSlow = await call('PATCH', `/channels/${textChannel.id}`, hostData.token, {
+    slowmodeSeconds: 30
+  });
+  assert.equal(patchSlow.status, 200);
+  assert.equal(patchSlow.json.channel.slowmodeSeconds, 30);
+
+  const patchSlowDenied = await call('PATCH', `/channels/${textChannel.id}`, outsider.token, {
+    slowmodeSeconds: 0
+  });
+  assert.equal(patchSlowDenied.status, 403);
+
+  // 10. Profile banner persists through PATCH /users/me
+  const bannerRes = await call('PATCH', '/users/me', hostData.token, {
+    bannerUrl: '/uploads/test-banner.png'
+  });
+  assert.equal(bannerRes.status, 200);
+  assert.equal(bannerRes.json.user.bannerUrl, '/uploads/test-banner.png');
+  const meRes = await call('GET', '/auth/me', hostData.token);
+  assert.equal(meRes.status, 200);
+  assert.equal(meRes.json.user.bannerUrl, '/uploads/test-banner.png');
+
+  // 11. Auto-idle presence + DND call screening
+  assert.equal(unicorn.rooms.isUserIdle('never-seen-user'), true);
+  unicorn.rooms.addUserSocket(hostData.user.id, 'test-socket-1');
+  unicorn.rooms.touchUserActivity(hostData.user.id, Date.now() - 6 * 60 * 1000);
+  assert.equal(unicorn.rooms.isUserIdle(hostData.user.id), true);
+  const idleMe = await call('GET', '/auth/me', hostData.token);
+  assert.equal(idleMe.json.user.presence, 'idle');
+  unicorn.rooms.touchUserActivity(hostData.user.id);
+  const activeMe = await call('GET', '/auth/me', hostData.token);
+  assert.equal(activeMe.json.user.presence, 'online');
+  unicorn.rooms.removeUserSocket(hostData.user.id, 'test-socket-1');
+
+  // DND: accept outsider friendship (pending from section 7), set DND,
+  // then a real socket call:ring must be refused without ringing
+  const hostFriends2 = await call('GET', '/friends', hostData.token);
+  const incoming2 = (hostFriends2.json.friends as { id: string; status: string }[]).find(
+    (f) => f.status === 'pending_incoming'
+  );
+  assert.ok(incoming2);
+  const accept2 = await call('POST', `/friends/${incoming2!.id}/respond`, hostData.token, {
+    accept: true
+  });
+  assert.equal(accept2.status, 200);
+  const dndPatch = await call('PATCH', '/users/me', outsider.token, { presence: 'dnd' });
+  assert.equal(dndPatch.status, 200);
+  const dmForCall = await call('POST', '/dm/open', hostData.token, { peerId: outsider.user.id });
+  assert.equal(dmForCall.status, 200);
+
+  const { io: ioClient } = await import('socket.io-client');
+  const hostSocket = ioClient(`http://127.0.0.1:${port}`, {
+    auth: { token: hostData.token },
+    transports: ['websocket']
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      hostSocket.on('connect', () => resolve());
+      hostSocket.on('connect_error', (err: Error) => reject(err));
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const ringRes: any = await hostSocket
+      .timeout(5000)
+      .emitWithAck('call:ring', { channelId: dmForCall.json.channel.id, calleeId: outsider.user.id });
+    assert.equal(ringRes.ok, false);
+    assert.match(String(ringRes.error), /Do Not Disturb/);
+  } finally {
+    hostSocket.disconnect();
+  }
+  const backOnline = await call('PATCH', '/users/me', outsider.token, { presence: 'online' });
+  assert.equal(backOnline.status, 200);
+
+  // 12. Stage channels: create/patch + rooms audience enforcement
+  const stageRes = await call('POST', `/servers/${starterServerId}/channels`, hostData.token, {
+    name: 'Town Hall',
+    type: 'voice',
+    isStage: true
+  });
+  assert.equal(stageRes.status, 201);
+  assert.equal(stageRes.json.channel.isStage, true);
+  const stageId = stageRes.json.channel.id as string;
+
+  const outsiderPublic = unicorn.db.getUserById(outsider.user.id)!;
+  const joinedStage = unicorn.rooms.joinVoiceChannel(stageId, outsiderPublic, {
+    stageRole: 'audience'
+  });
+  assert.equal(joinedStage.participant.stageRole, 'audience');
+  const forcedMuted = unicorn.rooms.updateVoiceState(outsider.user.id, {
+    muted: false,
+    deafened: false,
+    speaking: true
+  });
+  assert.equal(forcedMuted?.muted, true);
+  assert.equal(forcedMuted?.speaking, false);
+
+  const promoted = unicorn.rooms.setStageSpeaker(stageId, outsider.user.id, true);
+  assert.equal(promoted?.stageRole, 'speaker');
+  assert.equal(unicorn.rooms.isStageSpeaker(stageId, outsider.user.id), true);
+  const unmuted = unicorn.rooms.updateVoiceState(outsider.user.id, {
+    muted: false,
+    deafened: false,
+    speaking: true
+  });
+  assert.equal(unmuted?.muted, false);
+  assert.equal(unmuted?.speaking, true);
+
+  // 13. Roles & permissions: default role, lock-down, deny/allow overrides
+  // Permission bits: VIEW=1 SEND=2 CONNECT=4 STREAM=8 MANAGE_CHANNELS=16 MANAGE_SERVER=32
+  const serversWithRoles = await call('GET', '/servers', hostData.token);
+  const allRoles = serversWithRoles.json.servers[0].roles as {
+    id: string;
+    name: string;
+    isDefault: boolean;
+    permissions: number;
+  }[];
+  const everyone = allRoles.find((r) => r.isDefault);
+  assert.ok(everyone);
+  // Default role = VIEW|SEND|CONNECT|STREAM (15); management stays owner-only
+  assert.equal(everyone!.permissions, 15);
+
+  const roleRes = await call('POST', `/servers/${starterServerId}/roles`, hostData.token, {
+    name: 'Quiet',
+    color: '#f0b232',
+    permissions: 1 | 4 | 8 // VIEW | CONNECT | STREAM (no SEND)
+  });
+  assert.equal(roleRes.status, 201);
+  const quietRoleId = roleRes.json.role.id as string;
+  // Outsider is an accepted friend (section 11) but no longer auto-joins
+  // servers — host adds them via the friend-invite endpoint first
+  const addOutsider = await call('POST', `/servers/${starterServerId}/members`, hostData.token, {
+    userId: outsider.user.id
+  });
+  assert.equal(addOutsider.status, 200);
+  const assignRes = await call(
+    'POST',
+    `/servers/${starterServerId}/members/${outsider.user.id}/roles`,
+    hostData.token,
+    { roleIds: [quietRoleId] }
+  );
+  assert.equal(assignRes.status, 200);
+
+  // Lock Everyone down to VIEW|CONNECT|STREAM (13): no SEND, no management
+  const everyoneUpdate = await call(
+    'PATCH',
+    `/servers/${starterServerId}/roles/${everyone!.id}`,
+    hostData.token,
+    { permissions: 13 }
+  );
+  assert.equal(everyoneUpdate.status, 200);
+  assert.equal(unicorn.db.hasPermission(starterServerId, outsider.user.id, 2), false);
+
+  // Channel override: allow SEND for Quiet in the text channel (allow beats missing base)
+  const ovRes = await call('PUT', `/channels/${textChannel.id}/permissions`, hostData.token, {
+    roleId: quietRoleId,
+    permission: 2,
+    allowed: true
+  });
+  assert.equal(ovRes.status, 200);
+  assert.equal(unicorn.db.hasPermission(starterServerId, outsider.user.id, 2, textChannel.id), true);
+
+  // Deny VIEW for Everyone in the voice channel: outsider loses access, owner keeps it
+  const denyView = await call('PUT', `/channels/${voiceChannel.id}/permissions`, hostData.token, {
+    roleId: everyone!.id,
+    permission: 1,
+    allowed: false
+  });
+  assert.equal(denyView.status, 200);
+  assert.equal(unicorn.db.canAccessChannel(voiceChannel.id, outsider.user.id), false);
+  assert.equal(unicorn.db.canAccessChannel(voiceChannel.id, hostData.user.id), true);
+
+  // Non-managers cannot create channels or roles; default role is undeletable
+  const badChannel = await call('POST', `/servers/${starterServerId}/channels`, outsider.token, {
+    name: 'nope',
+    type: 'text'
+  });
+  assert.equal(badChannel.status, 403);
+  const badRole = await call('POST', `/servers/${starterServerId}/roles`, outsider.token, {
+    name: 'Nope',
+    permissions: 63
+  });
+  assert.equal(badRole.status, 403);
+  const delEveryone = await call(
+    'DELETE',
+    `/servers/${starterServerId}/roles/${everyone!.id}`,
+    hostData.token
+  );
+  assert.equal(delEveryone.status, 403);
+
+  // 14. Google OAuth (stubbed Google endpoints) + auth rate limiting
+  delete process.env.GOOGLE_CLIENT_ID;
+  delete process.env.GOOGLE_CLIENT_SECRET;
+  const policyOff = await call('GET', '/auth/policy');
+  assert.equal(policyOff.json.googleEnabled, false);
+  const googleOff = await fetch(`${baseUrl}/auth/google`, { redirect: 'manual' });
+  assert.equal(googleOff.status, 503);
+
+  // Public mode: host disables the invite-passcode gate for new sign-ups
+  const publicMode = await call('PATCH', '/host-security', hostData.token, {
+    requirePasscode: false
+  });
+  assert.equal(publicMode.status, 200);
+
+  const stubGoogle = http.createServer((req, res) => {
+    if (req.url === '/token' && req.method === 'POST') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ access_token: 'stub-access-token' }));
+      return;
+    }
+    if (req.url === '/userinfo') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          sub: 'google-sub-123',
+          email: 'google.user@gmail.com',
+          email_verified: true,
+          name: 'Google User',
+          picture: 'https://example.com/avatar.png'
+        })
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((resolve) => stubGoogle.listen(0, '127.0.0.1', () => resolve()));
+  const stubPort = (stubGoogle.address() as import('node:net').AddressInfo).port;
+  const origin = baseUrl.replace(/\/api$/, '');
+  process.env.GOOGLE_CLIENT_ID = 'test-client-id';
+  process.env.GOOGLE_CLIENT_SECRET = 'test-client-secret';
+  process.env.GOOGLE_TOKEN_URL = `http://127.0.0.1:${stubPort}/token`;
+  process.env.GOOGLE_USERINFO_URL = `http://127.0.0.1:${stubPort}/userinfo`;
+  process.env.GOOGLE_REDIRECT_URI = `${origin}/api/auth/google/callback`;
+  try {
+    const policyOn = await call('GET', '/auth/policy');
+    assert.equal(policyOn.json.googleEnabled, true);
+
+    async function googleLogin(): Promise<string> {
+      const start = await fetch(`${baseUrl}/auth/google`, { redirect: 'manual' });
+      assert.equal(start.status, 302);
+      const state = new URL(start.headers.get('location')!).searchParams.get('state');
+      assert.ok(state);
+      const cb = await fetch(
+        `${origin}/api/auth/google/callback?code=stub-code&state=${state}`,
+        { redirect: 'manual' }
+      );
+      assert.equal(cb.status, 302);
+      const token = new URL(cb.headers.get('location')!).searchParams.get('auth_token');
+      assert.ok(token);
+      return token!;
+    }
+
+    const gToken1 = await googleLogin();
+    const gMe = await call('GET', '/auth/me', gToken1);
+    assert.equal(gMe.status, 200);
+    assert.equal(gMe.json.user.username, 'google.user');
+    assert.equal(gMe.json.user.avatarUrl, 'https://example.com/avatar.png');
+
+    // Second Google login resolves to the same account (no duplicate)
+    const gToken2 = await googleLogin();
+    const gMe2 = await call('GET', '/auth/me', gToken2);
+    assert.equal(gMe2.json.user.id, gMe.json.user.id);
+
+    // Bad state is rejected back to the client with an error
+    const badCb = await fetch(`${origin}/api/auth/google/callback?code=x&state=bogus`, {
+      redirect: 'manual'
+    });
+    assert.equal(badCb.status, 302);
+    assert.match(badCb.headers.get('location') ?? '', /auth_error=/);
+  } finally {
+    stubGoogle.close();
+    delete process.env.GOOGLE_CLIENT_ID;
+    delete process.env.GOOGLE_CLIENT_SECRET;
+    delete process.env.GOOGLE_TOKEN_URL;
+    delete process.env.GOOGLE_USERINFO_URL;
+    delete process.env.GOOGLE_REDIRECT_URI;
+  }
+
+  // Auth rate limiting: a burst of bad logins eventually gets HTTP 429
+  let sawRateLimit = false;
+  for (let i = 0; i < 40; i++) {
+    const r = await call('POST', '/auth/login', undefined, {
+      username: 'hostuser',
+      password: 'wrong-password'
+    });
+    if (r.status === 429) {
+      sawRateLimit = true;
+      break;
+    }
+  }
+  assert.equal(sawRateLimit, true);
+
+  // 15. Friend request by display name (friend1 was removed in section 7;
+  // host's display name is 'Host', username is 'hostuser')
+  const byDisplayReq = await call('POST', '/friends/request', friendData.token, {
+    username: 'Host'
+  });
+  assert.equal(byDisplayReq.status, 200);
+  const hostFriends3 = await call('GET', '/friends', hostData.token);
+  assert.ok(
+    (
+      hostFriends3.json.friends as { status: string; user: { id: string } }[]
+    ).some((f) => f.status === 'pending_incoming' && f.user.id === friendData.user.id)
+  );
+
+  // 16. Invite-to-server: friends only + manager-gated; no auto-join for new accounts
+  // Host cannot add the stranger before they are friends (and stranger has no servers yet)
+  const strangerServers0 = await call('GET', '/servers', strangerAccount.token);
+  assert.equal(strangerServers0.json.servers.length, 0);
+  const addStrangerEarly = await call('POST', `/servers/${starterServerId}/members`, hostData.token, {
+    userId: strangerAccount.user.id
+  });
+  assert.equal(addStrangerEarly.status, 403);
+
+  // Stranger sends a friend request; host accepts
+  const strangerReq = await call('POST', '/friends/request', strangerAccount.token, {
+    username: 'hostuser'
+  });
+  assert.equal(strangerReq.status, 200);
+  const hostInbox = await call('GET', '/friends', hostData.token);
+  const strangerIncoming = (
+    hostInbox.json.friends as { id: string; status: string; user: { id: string } }[]
+  ).find((f) => f.status === 'pending_incoming' && f.user.id === strangerAccount.user.id);
+  assert.ok(strangerIncoming);
+  const acceptStranger = await call(
+    'POST',
+    `/friends/${strangerIncoming!.id}/respond`,
+    hostData.token,
+    { accept: true }
+  );
+  assert.equal(acceptStranger.status, 200);
+
+  // Now the host can add their friend directly; stranger gains the lounge
+  const addStranger = await call('POST', `/servers/${starterServerId}/members`, hostData.token, {
+    userId: strangerAccount.user.id
+  });
+  assert.equal(addStranger.status, 200);
+  const strangerServers = await call('GET', '/servers', strangerAccount.token);
+  assert.ok(
+    (strangerServers.json.servers as { server: { id: string } }[]).some(
+      (s) => s.server.id === starterServerId
+    )
+  );
+
+  // A non-manager cannot add members, even to a friend
+  const badAdd = await call('POST', `/servers/${starterServerId}/members`, friendData.token, {
+    userId: strangerAccount.user.id
+  });
+  assert.equal(badAdd.status, 403);
+
+  // 17. Locked channels + drag-move permission gates (real sockets)
+  const lockedVoiceRes = await call('POST', `/servers/${starterServerId}/channels`, hostData.token, {
+    name: 'Staff Only',
+    type: 'voice',
+    isLocked: true
+  });
+  assert.equal(lockedVoiceRes.status, 201);
+  assert.equal(lockedVoiceRes.json.channel.isLocked, true);
+  const lockedVoiceId = lockedVoiceRes.json.channel.id as string;
+
+  const lockedTextRes = await call('POST', `/servers/${starterServerId}/channels`, hostData.token, {
+    name: 'announcements',
+    type: 'text',
+    isLocked: true
+  });
+  assert.equal(lockedTextRes.status, 201);
+  const lockedTextId = lockedTextRes.json.channel.id as string;
+
+  const loungeBRes = await call('POST', `/servers/${starterServerId}/channels`, hostData.token, {
+    name: 'Lounge B',
+    type: 'voice'
+  });
+  assert.equal(loungeBRes.status, 201);
+  const loungeBId = loungeBRes.json.channel.id as string;
+
+  async function connectSocket(token: string) {
+    const s = ioClient(`http://127.0.0.1:${port}`, {
+      auth: { token },
+      transports: ['websocket']
+    });
+    await new Promise<void>((resolve, reject) => {
+      s.on('connect', () => resolve());
+      s.on('connect_error', (err: Error) => reject(err));
+    });
+    return s;
+  }
+
+  const outsiderSocket = await connectSocket(outsider.token);
+  const hostSocket2 = await connectSocket(hostData.token);
+  const friendSocket = await connectSocket(friendData.token);
+  try {
+    // Member cannot join a locked voice channel; the owner can
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const joinLocked: any = await outsiderSocket.timeout(5000).emitWithAck('voice:join', lockedVoiceId);
+    assert.equal(joinLocked.ok, false);
+    assert.match(String(joinLocked.error), /locked/i);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const joinLockedOwner: any = await hostSocket2.timeout(5000).emitWithAck('voice:join', lockedVoiceId);
+    assert.equal(joinLockedOwner.ok, true);
+
+    // Member cannot send in a locked text channel
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const sendLocked: any = await outsiderSocket.timeout(5000).emitWithAck('message:send', {
+      channelId: lockedTextId,
+      content: 'hello?'
+    });
+    assert.equal(sendLocked.ok, false);
+    assert.match(String(sendLocked.error), /locked/i);
+
+    // Move flow: outsider joins an open voice channel first
+    // (the starter voice channel has a View deny from section 13, so use Lounge B)
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const joinOpen: any = await outsiderSocket.timeout(5000).emitWithAck('voice:join', loungeBId);
+    assert.equal(joinOpen.ok, true);
+
+    // Moving them into the locked channel is refused (target lacks Manage Channels)
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const moveToLocked: any = await hostSocket2.timeout(5000).emitWithAck('voice:move', {
+      targetUserId: outsider.user.id,
+      toChannelId: lockedVoiceId
+    });
+    assert.equal(moveToLocked.ok, false);
+    assert.match(String(moveToLocked.error), /locked/i);
+
+    // Moving them to an open channel succeeds and notifies their client
+    const movedPromise = new Promise<{ channelId: string }>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('voice:moved not received')), 3000);
+      outsiderSocket.once('voice:moved', (p: { channelId: string }) => {
+        clearTimeout(timer);
+        resolve(p);
+      });
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const moveOk: any = await hostSocket2.timeout(5000).emitWithAck('voice:move', {
+      targetUserId: outsider.user.id,
+      toChannelId: voiceChannel.id
+    });
+    assert.equal(moveOk.ok, true);
+    const movedEvent = await movedPromise;
+    assert.equal(movedEvent.channelId, voiceChannel.id);
+
+    // A member without Move Members cannot move anyone
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const moveDenied: any = await friendSocket.timeout(5000).emitWithAck('voice:move', {
+      targetUserId: outsider.user.id,
+      toChannelId: voiceChannel.id
+    });
+    assert.equal(moveDenied.ok, false);
+    assert.match(String(moveDenied.error), /Move Members/);
+  } finally {
+    outsiderSocket.disconnect();
+    hostSocket2.disconnect();
+    friendSocket.disconnect();
+  }
 });

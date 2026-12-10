@@ -33,7 +33,8 @@ export type SoundCue =
   | 'undeafen'
   | 'stream_start'
   | 'stream_stop'
-  | 'ring';
+  | 'ring'
+  | 'notification';
 
 interface RemoteAudioSlot {
   stream: MediaStream;
@@ -41,6 +42,7 @@ interface RemoteAudioSlot {
   boostSource: MediaStreamAudioSourceNode | null;
   boostGain: GainNode | null;
   volume: number; // 0..2
+  cleanup?: () => void;
 }
 
 class UnicornAudioEngine {
@@ -296,29 +298,54 @@ class UnicornAudioEngine {
     const vol = this.deafened ? 0 : this.getUserVolume(userId);
     const audioEl = new Audio();
     audioEl.autoplay = true;
+    audioEl.muted = false;
     // Play remote WebRTC stream directly on <audio> so Chromium NetEq decodes cleanly
     audioEl.srcObject = stream;
     audioEl.volume = Math.min(1, vol);
 
     if (this.prefs.outputDeviceId && this.prefs.outputDeviceId !== 'default') {
       const sinkEl = audioEl as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
-      void sinkEl.setSinkId?.(this.prefs.outputDeviceId).catch(() => undefined);
+      void sinkEl.setSinkId?.(this.prefs.outputDeviceId).catch(() => {
+        // Stale/unavailable output device (e.g. unplugged headset): reset to default output
+        void sinkEl.setSinkId?.('').catch(() => undefined);
+      });
     }
 
+    // Autoplay policy can reject play() when a remote track arrives before
+    // any user gesture in this window. Retry on every gesture until the
+    // element is actually playing — a one-shot retry is easily consumed too
+    // early (while nothing is audible yet), leaving the user hearing nobody.
+    function removeResumeListeners() {
+      window.removeEventListener('pointerdown', resumePlayback);
+      window.removeEventListener('keydown', resumePlayback);
+    }
+    function resumePlayback() {
+      if (!audioEl.paused) {
+        removeResumeListeners();
+        return;
+      }
+      void audioEl
+        .play()
+        .then(() => removeResumeListeners())
+        .catch(() => undefined);
+    }
     void audioEl.play().catch(() => {
-      // Retry on next click if autoplay was initially restricted
-      const resume = () => {
-        void audioEl.play().catch(() => undefined);
-      };
-      window.addEventListener('pointerdown', resume, { once: true });
+      window.addEventListener('pointerdown', resumePlayback);
+      window.addEventListener('keydown', resumePlayback);
     });
+    audioEl.addEventListener('playing', removeResumeListeners);
+    const cleanup = () => {
+      removeResumeListeners();
+      audioEl.removeEventListener('playing', removeResumeListeners);
+    };
 
     const slot: RemoteAudioSlot = {
       stream,
       audioEl,
       boostSource: null,
       boostGain: null,
-      volume: this.getUserVolume(userId)
+      volume: this.getUserVolume(userId),
+      cleanup
     };
     this.applySlotVolume(slot, vol);
     this.remoteSlots.set(userId, slot);
@@ -329,9 +356,18 @@ class UnicornAudioEngine {
     slot.audioEl.volume = Math.max(0, Math.min(1, effective));
   }
 
+  /** Retry playback for a remote voice element (e.g. after track unmute). */
+  resumeRemoteVoice(userId: string): void {
+    const slot = this.remoteSlots.get(userId);
+    if (slot && slot.audioEl.paused) {
+      void slot.audioEl.play().catch(() => undefined);
+    }
+  }
+
   detachRemoteVoice(userId: string): void {
     const slot = this.remoteSlots.get(userId);
     if (slot) {
+      slot.cleanup?.();
       slot.boostSource?.disconnect();
       slot.boostGain?.disconnect();
       slot.audioEl.pause();
@@ -430,6 +466,10 @@ class UnicornAudioEngine {
         case 'ring':
           tone(659.25, 0, 0.18, 0.07, 'triangle');
           tone(880.0, 0.2, 0.24, 0.07, 'triangle');
+          break;
+        case 'notification':
+          tone(880.0, 0, 0.09, 0.07);
+          tone(1174.66, 0.08, 0.16, 0.07);
           break;
       }
     } catch {

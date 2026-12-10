@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   BITRATE_PRESETS_KBPS,
   CODEC_OPTIONS,
@@ -36,8 +36,12 @@ export function SettingsModal() {
   const [displayName, setDisplayName] = useState(user?.displayName ?? '');
   const [statusText, setStatusText] = useState(user?.statusText ?? '');
   const [presence, setPresence] = useState<Exclude<PresenceStatus, 'offline'>>(
-    user?.presence === 'idle' || user?.presence === 'dnd' ? user.presence : 'online'
+    user?.presence === 'idle' || user?.presence === 'dnd' || user?.presence === 'invisible'
+      ? user.presence
+      : 'online'
   );
+  const [bannerUrl, setBannerUrl] = useState<string | null>(user?.bannerUrl ?? null);
+  const bannerInputRef = useRef<HTMLInputElement | null>(null);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
   const [customIceInput, setCustomIceInput] = useState(iceSettings.customIceServers.join(', '));
@@ -71,9 +75,33 @@ export function SettingsModal() {
     e.preventDefault();
     try {
       await useAppStore.getState().updatePresence(presence, statusText);
-      const { user: updated } = await api.updateProfile({ displayName, statusText, presence });
+      const { user: updated } = await api.updateProfile({ displayName, statusText, presence, bannerUrl });
       useAppStore.setState({ user: updated });
       showToast('Profile saved');
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    }
+  }
+
+  async function handleBannerFile(file: File | null) {
+    if (!file) return;
+    try {
+      const { attachment } = await api.uploadFile(file);
+      const { user: updated } = await api.updateProfile({ bannerUrl: attachment.url });
+      setBannerUrl(updated.bannerUrl);
+      useAppStore.setState({ user: updated });
+      showToast('Banner updated');
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    }
+  }
+
+  async function handleRemoveBanner() {
+    try {
+      const { user: updated } = await api.updateProfile({ bannerUrl: null });
+      setBannerUrl(null);
+      useAppStore.setState({ user: updated });
+      showToast('Banner removed');
     } catch (err) {
       showToast((err as Error).message, 'error');
     }
@@ -157,6 +185,48 @@ export function SettingsModal() {
               <form onSubmit={(e) => void handleSaveProfile(e)} className="max-w-md space-y-4">
                 <div>
                   <label className="mb-1 block text-xs font-bold uppercase text-[#b5bac1]">
+                    Profile Banner
+                  </label>
+                  <div className="overflow-hidden rounded-xl border border-white/10">
+                    {bannerUrl ? (
+                      <img src={bannerUrl} alt="Profile banner" className="h-28 w-full object-cover" />
+                    ) : (
+                      <div className="flex h-28 w-full items-center justify-center bg-gradient-to-r from-[#5865f2]/40 via-[#1e1f22] to-[#23a55a]/30 text-xs text-[#949ba4]">
+                        No banner set
+                      </div>
+                    )}
+                  </div>
+                  <input
+                    ref={bannerInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleBannerFile(e.target.files?.[0] ?? null);
+                      e.target.value = '';
+                    }}
+                  />
+                  <div className="mt-2 flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => bannerInputRef.current?.click()}
+                      className="rounded-lg bg-[#5865f2] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#4752c4] cursor-pointer"
+                    >
+                      Upload Banner
+                    </button>
+                    {bannerUrl && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRemoveBanner()}
+                        className="rounded-lg bg-white/5 px-3 py-1.5 text-xs font-semibold text-[#f23f43] hover:bg-[#f23f43]/15 cursor-pointer"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold uppercase text-[#b5bac1]">
                     Display Name
                   </label>
                   <input
@@ -182,12 +252,13 @@ export function SettingsModal() {
                   <label className="mb-1 block text-xs font-bold uppercase text-[#b5bac1]">
                     Presence
                   </label>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                     {(
                       [
                         ['online', 'Online', 'bg-[#23a55a]'],
                         ['idle', 'Idle', 'bg-[#f0b232]'],
-                        ['dnd', 'Do Not Disturb', 'bg-[#f23f43]']
+                        ['dnd', 'Do Not Disturb', 'bg-[#f23f43]'],
+                        ['invisible', 'Invisible', 'bg-[#80848e]']
                       ] as const
                     ).map(([val, lbl, dot]) => (
                       <button
@@ -429,58 +500,6 @@ export function SettingsModal() {
 
             {tab === 'network' && (
               <div className="max-w-xl space-y-5">
-                {hostSecurity?.isHost && (
-                  <div className="rounded-xl border border-white/10 bg-[#2b2d31] p-4 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2 text-sm font-bold text-white">
-                        <ShieldCheck className="h-4 w-4 text-[#23a55a]" />
-                        Registration Passcode Gate
-                      </div>
-                      <input
-                        type="checkbox"
-                        checked={hostSecurity.requirePasscode}
-                        onChange={(e) =>
-                          void api
-                            .updateHostSecurity({ requirePasscode: e.target.checked })
-                            .then(() => refreshHostSecurity())
-                        }
-                        className="h-4 w-4 accent-[#5865f2]"
-                      />
-                    </div>
-                    <p className="text-xs text-[#949ba4]">
-                      Prevents strangers on public tunnel links from creating accounts without your
-                      invite passcode.
-                    </p>
-                    <div className="flex items-center justify-between rounded-lg bg-[#1e1f22] px-3 py-2">
-                      <code className="text-sm font-bold tracking-widest text-white">
-                        {hostSecurity.joinPasscode}
-                      </code>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => copyAddress(hostSecurity.joinPasscode)}
-                          className="inline-flex items-center gap-1 rounded bg-[#383a40] px-2.5 py-1 text-xs font-medium text-white hover:bg-[#464850] cursor-pointer"
-                        >
-                          <Copy className="h-3.5 w-3.5" />
-                          {copiedUrl === hostSecurity.joinPasscode ? 'Copied' : 'Copy'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void api
-                              .updateHostSecurity({ regeneratePasscode: true })
-                              .then(() => refreshHostSecurity())
-                          }
-                          className="inline-flex items-center gap-1 rounded bg-[#5865f2] px-2.5 py-1 text-xs font-medium text-white hover:bg-[#4752c4] cursor-pointer"
-                        >
-                          <RefreshCw className="h-3.5 w-3.5" />
-                          New
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
                 <div className="rounded-xl border border-white/10 bg-[#2b2d31] p-4">
                   <h4 className="text-sm font-bold text-white">Share Your Local Host With Friends</h4>
                   <p className="mt-1 text-xs text-[#949ba4]">

@@ -12,6 +12,9 @@ import { GoLiveModal } from './components/GoLiveModal';
 import { SettingsModal } from './components/SettingsModal';
 import { ServerModals } from './components/ServerModals';
 import { IncomingCallOverlay } from './components/IncomingCallOverlay';
+import { UserProfileModal } from './components/UserProfileModal';
+import { UserContextMenu } from './components/UserContextMenu';
+import { NotificationToasts } from './components/NotificationToasts';
 
 export function App() {
   const {
@@ -133,6 +136,9 @@ export function App() {
       {activeModal === 'goLive' && <GoLiveModal />}
       {activeModal === 'settings' && <SettingsModal />}
       <ServerModals />
+      <UserProfileModal />
+      <UserContextMenu />
+      <NotificationToasts />
       <IncomingCallOverlay />
 
       {toast && (

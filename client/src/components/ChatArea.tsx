@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { QUICK_REACTIONS, type Attachment, type Message } from '@unicorn/shared';
+import {
+  PERMISSIONS,
+  QUICK_REACTIONS,
+  hasPermission,
+  type Attachment,
+  type Message
+} from '@unicorn/shared';
 import {
   FileText,
   Hash,
@@ -122,6 +128,8 @@ export function ChatArea() {
     toggleMemberList,
     setShowVoiceStage,
     startDirectCall,
+    openUserContextMenu,
+    openUserProfile,
     showToast
   } = useAppStore();
 
@@ -141,6 +149,22 @@ export function ChatArea() {
     currentServer?.channels.find((c) => c.id === activeTextChannelId) ?? null;
   const activeDmThread =
     dmThreads.find((t) => t.channelId === activeTextChannelId) ?? null;
+  const channelLockedForMe = Boolean(
+    activeChannel?.isLocked &&
+      currentServer &&
+      user &&
+      !hasPermission(
+        {
+          roles: currentServer.roles ?? [],
+          memberRoles: currentServer.memberRoles ?? {},
+          channelOverrides: currentServer.channelOverrides ?? [],
+          isOwner: currentServer.server.ownerId === user.id
+        },
+        user.id,
+        PERMISSIONS.MANAGE_CHANNELS,
+        activeChannel.id
+      )
+  );
 
   const messages = activeTextChannelId ? messagesByChannel[activeTextChannelId] ?? [] : [];
   const typingUsers = useMemo(() => {
@@ -148,6 +172,27 @@ export function ChatArea() {
     const now = Date.now();
     return (typingByChannel[activeTextChannelId] ?? []).filter((t) => t.expiresAt > now);
   }, [activeTextChannelId, typingByChannel]);
+
+  // Slowmode countdown derived from own last message in this channel
+  const slowmodeSeconds = activeChannel?.slowmodeSeconds ?? 0;
+  const isServerOwner = currentServer?.server.ownerId === user?.id;
+  const [nowTick, setNowTick] = useState(Date.now());
+  useEffect(() => {
+    if (!slowmodeSeconds || isServerOwner) return;
+    const t = window.setInterval(() => setNowTick(Date.now()), 250);
+    return () => window.clearInterval(t);
+  }, [slowmodeSeconds, isServerOwner]);
+  const lastOwnMessageAt = useMemo(() => {
+    let last: number | null = null;
+    for (const m of messages) {
+      if (m.authorId === user?.id) last = m.createdAt;
+    }
+    return last;
+  }, [messages, user?.id]);
+  const slowmodeRemaining =
+    slowmodeSeconds > 0 && !isServerOwner && lastOwnMessageAt
+      ? Math.max(0, Math.ceil((slowmodeSeconds * 1000 - (nowTick - lastOwnMessageAt)) / 1000))
+      : 0;
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -373,15 +418,35 @@ export function ChatArea() {
                     {timeStr}
                   </span>
                 ) : (
-                  <div className="pt-0.5">
+                  <div
+                    className="cursor-pointer pt-0.5"
+                    title="View Profile"
+                    onClick={() => openUserProfile(msg.authorId)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      openUserContextMenu(msg.authorId, e.clientX, e.clientY);
+                    }}
+                  >
                     <Avatar user={msg.author} size="md" showPresence={false} />
                   </div>
                 )}
 
                 <div className="min-w-0 flex-1">
                   {!isGrouped && (
-                    <div className="flex items-baseline gap-2">
-                      <span className="font-semibold text-white">{msg.author.displayName}</span>
+                    <div
+                      className="flex items-baseline gap-2"
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        openUserContextMenu(msg.authorId, e.clientX, e.clientY);
+                      }}
+                    >
+                      <span
+                        className="cursor-pointer font-semibold text-white hover:underline"
+                        title="View Profile"
+                        onClick={() => openUserProfile(msg.authorId)}
+                      >
+                        {msg.author.displayName}
+                      </span>
                       <span className="text-[11px] text-[#949ba4]">{timeStr}</span>
                     </div>
                   )}
@@ -587,15 +652,29 @@ export function ChatArea() {
                 void handleSend();
               }
             }}
-            placeholder={`Message ${activeDmThread ? `@${activeDmThread.peer.username}` : `#${headerTitle}`}`}
-            className="max-h-36 flex-1 resize-none bg-transparent text-[15px] text-white placeholder-[#80848e] outline-none"
+            disabled={slowmodeRemaining > 0 || channelLockedForMe}
+            placeholder={
+              channelLockedForMe
+                ? 'This channel is locked — only managers can send messages'
+                : slowmodeRemaining > 0
+                  ? `Slowmode — wait ${slowmodeRemaining}s`
+                  : `Message ${activeDmThread ? `@${activeDmThread.peer.username}` : `#${headerTitle}`}`
+            }
+            className="max-h-36 flex-1 resize-none bg-transparent text-[15px] text-white placeholder-[#80848e] outline-none disabled:opacity-60"
           />
 
           <button
             type="button"
+            disabled={slowmodeRemaining > 0 || channelLockedForMe}
             onClick={() => void handleSend()}
-            className="rounded-lg bg-[#5865f2] p-2 text-white transition hover:bg-[#4752c4] cursor-pointer"
-            title="Send Message"
+            className="rounded-lg bg-[#5865f2] p-2 text-white transition hover:bg-[#4752c4] disabled:opacity-50 cursor-pointer"
+            title={
+              channelLockedForMe
+                ? 'This channel is locked'
+                : slowmodeRemaining > 0
+                  ? `Slowmode — wait ${slowmodeRemaining}s`
+                  : 'Send Message'
+            }
           >
             <Send className="h-4 w-4" />
           </button>

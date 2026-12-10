@@ -1152,8 +1152,12 @@ export class RelayScreenReceiver {
           this.framesInWindow++;
 
           if (this.writer) {
-            if (this.writer.desiredSize !== null && this.writer.desiredSize > 0) {
-              // Ownership of videoFrame transfers into MediaStreamTrackGenerator cleanly
+            // NOTE: desiredSize sits at 0 in some Chromium/Electron builds even
+            // while frames are flowing — gating strictly on > 0 drops every
+            // frame (black video with healthy decode stats). Allow a small
+            // backlog instead; ownership transfers on write.
+            const desired = this.writer.desiredSize;
+            if (desired === null || desired > -4) {
               void this.writer.write(videoFrame).catch(() => undefined);
             } else {
               this.droppedFrames++;

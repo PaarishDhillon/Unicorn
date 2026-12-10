@@ -19,6 +19,7 @@ const PRESENCE_COLOR: Record<PresenceStatus, string> = {
   online: 'bg-[#23a55a]',
   idle: 'bg-[#f0b232]',
   dnd: 'bg-[#f23f43]',
+  invisible: 'bg-[#80848e]',
   offline: 'bg-[#80848e]'
 };
 

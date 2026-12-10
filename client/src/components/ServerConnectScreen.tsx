@@ -17,22 +17,15 @@ export function ServerConnectScreen() {
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
-  const [passcode, setPasscode] = useState('');
-  const [requiresPasscode, setRequiresPasscode] = useState(false);
+  const [googleEnabled, setGoogleEnabled] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const inv = params.get('invite');
-    const pass = params.get('pass');
     if (inv) {
       sessionStorage.setItem('unicorn_pending_invite', inv);
-    }
-    if (pass) {
-      setPasscode(pass);
-      setMode('register');
-    } else if (inv) {
       setMode('register');
     }
   }, []);
@@ -63,9 +56,9 @@ export function ServerConnectScreen() {
       setServerStatus('ok');
       try {
         const policy = await api.getRegistrationPolicy(targetUrl);
-        setRequiresPasscode(policy.requiresPasscode);
+        setGoogleEnabled(policy.googleEnabled ?? false);
       } catch {
-        setRequiresPasscode(false);
+        setGoogleEnabled(false);
       }
       return true;
     } catch {
@@ -113,8 +106,7 @@ export function ServerConnectScreen() {
           ? await api.register({
               username,
               displayName: displayName || username,
-              password,
-              passcode: passcode.trim() || undefined
+              password
             })
           : await api.login({ username, password });
 
@@ -134,6 +126,11 @@ export function ServerConnectScreen() {
     } finally {
       setSubmitting(false);
     }
+  }
+
+  function handleGoogle() {
+    const base = (api.getServerUrl() || window.location.origin).replace(/\/+$/, '');
+    window.location.href = `${base}/api/auth/google`;
   }
 
   return (
@@ -296,22 +293,6 @@ export function ServerConnectScreen() {
                 />
               </div>
 
-              {mode === 'register' && requiresPasscode && (
-                <div>
-                  <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-[#b5bac1]">
-                    Host Invite Passcode
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={passcode}
-                    onChange={(e) => setPasscode(e.target.value)}
-                    placeholder="Ask your friend hosting Unicorn"
-                    className="w-full rounded-lg bg-[#1e1f22] px-3.5 py-2.5 text-sm uppercase tracking-wider text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
-                  />
-                </div>
-              )}
-
               {error && (
                 <div className="rounded-lg bg-[#f23f43]/15 px-3 py-2 text-xs text-[#ff7b7e] ring-1 ring-[#f23f43]/30">
                   {error}
@@ -330,6 +311,27 @@ export function ServerConnectScreen() {
                     : 'Sign In'}
               </button>
             </form>
+
+            {googleEnabled && (
+              <div className="mt-4">
+                <div className="flex items-center gap-3 text-xs text-[#949ba4]">
+                  <span className="h-px flex-1 bg-white/10" />
+                  <span>or</span>
+                  <span className="h-px flex-1 bg-white/10" />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleGoogle}
+                  className="mt-3 flex w-full items-center justify-center gap-2.5 rounded-lg bg-white py-2.5 text-sm font-semibold text-[#1e1f22] transition hover:bg-[#e8eaed] cursor-pointer"
+                >
+                  <span className="text-base font-bold leading-none text-[#4285F4]">G</span>
+                  Continue with Google
+                </button>
+                <p className="mt-2 text-center text-[11px] text-[#80848e]">
+                  Sign in with your Google account — no Unicorn password needed
+                </p>
+              </div>
+            )}
           </div>
         </div>
       </div>

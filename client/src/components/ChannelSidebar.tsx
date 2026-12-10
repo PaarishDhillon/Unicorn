@@ -1,7 +1,10 @@
+import { useState } from 'react';
 import {
+  ChevronDown,
   Hash,
   HeadphoneOff,
   Headphones,
+  Lock,
   Mic,
   MicOff,
   MonitorUp,
@@ -9,12 +12,15 @@ import {
   Plus,
   Radio,
   Settings,
+  Trash2,
   UserPlus,
   Users,
   Volume2
 } from 'lucide-react';
+import { api } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
 import { Avatar } from './Avatar';
+import { PERMISSIONS, hasPermission, type Channel } from '@unicorn/shared';
 
 export function ChannelSidebar() {
   const {
@@ -42,13 +48,219 @@ export function ChannelSidebar() {
     stopScreenShare,
     setShowVoiceStage,
     setActiveModal,
-    setViewHome
+    setViewHome,
+    openChannelSettings,
+    openCreateChannel,
+    openUserContextMenu,
+    moveVoiceUser,
+    watchStream,
+    setFocusedStreamerId,
+    refreshWorkspace,
+    showToast
   } = useAppStore();
 
   const currentServer = servers.find((s) => s.server.id === activeServerId) ?? null;
-  const textChannels = currentServer?.channels.filter((c) => c.type === 'text') ?? [];
-  const voiceChannels = currentServer?.channels.filter((c) => c.type === 'voice') ?? [];
+  const permInput = currentServer
+    ? {
+        roles: currentServer.roles ?? [],
+        memberRoles: currentServer.memberRoles ?? {},
+        channelOverrides: currentServer.channelOverrides ?? [],
+        isOwner: currentServer.server.ownerId === user?.id
+      }
+    : null;
+  const canViewChannel = (ch: Channel) =>
+    !permInput || !user || hasPermission(permInput, user.id, PERMISSIONS.VIEW_CHANNELS, ch.id);
+  const canManageServer = Boolean(
+    permInput && user && hasPermission(permInput, user.id, PERMISSIONS.MANAGE_SERVER)
+  );
+  const textChannels = (currentServer?.channels.filter((c) => c.type === 'text') ?? []).filter(
+    canViewChannel
+  );
+  const voiceChannels = (currentServer?.channels.filter((c) => c.type === 'voice') ?? []).filter(
+    canViewChannel
+  );
+  const categories = currentServer?.categories ?? [];
+  const isServerOwner = Boolean(currentServer && user && currentServer.server.ownerId === user.id);
   const pendingCount = friends.filter((f) => f.status === 'pending_incoming').length;
+
+  const [collapsedCategories, setCollapsedCategories] = useState<Record<string, boolean>>({});
+  const [dragOverChannelId, setDragOverChannelId] = useState<string | null>(null);
+  const [confirmDeleteCategoryId, setConfirmDeleteCategoryId] = useState<string | null>(null);
+
+  function renderTextChannel(ch: Channel) {
+    const isActive = activeTextChannelId === ch.id && !showVoiceStage;
+    const unread = unreadChannels[ch.id] ?? 0;
+    return (
+      <div key={ch.id} className="group flex items-center gap-0.5">
+        <button
+          type="button"
+          onClick={() => void selectChannel(ch.id)}
+          className={`flex flex-1 min-w-0 items-center justify-between rounded-md px-2 py-1.5 text-sm transition cursor-pointer ${
+            isActive
+              ? 'bg-[#404249] font-medium text-white'
+              : unread > 0
+                ? 'font-semibold text-white hover:bg-[#35373c]'
+                : 'text-[#949ba4] hover:bg-[#35373c] hover:text-[#dbdee1]'
+          }`}
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <Hash className="h-4 w-4 shrink-0 text-[#80848e]" />
+            <span className="truncate">{ch.name}</span>
+            {ch.isLocked && (
+              <Lock className="h-3 w-3 shrink-0 text-[#f0b232]" aria-label="Locked" />
+            )}
+          </span>
+          {unread > 0 && (
+            <span className="rounded-full bg-[#f23f43] px-1.5 text-[10px] font-bold text-white">
+              {unread}
+            </span>
+          )}
+        </button>
+        {isServerOwner && (
+          <button
+            type="button"
+            onClick={() => openChannelSettings(ch.id)}
+            title="Channel Settings"
+            className="shrink-0 rounded p-1 text-[#949ba4] opacity-0 group-hover:opacity-100 hover:text-white cursor-pointer"
+          >
+            <Settings className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  function renderVoiceChannel(ch: Channel) {
+    const isJoined = voiceChannelId === ch.id;
+    const participants = voiceParticipantsByChannel[ch.id] ?? [];
+    return (
+      <div
+        key={ch.id}
+        className={
+          dragOverChannelId === ch.id
+            ? 'rounded-md bg-[#5865f2]/10 ring-2 ring-[#5865f2]'
+            : undefined
+        }
+        onDragOver={(e) => {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+          setDragOverChannelId(ch.id);
+        }}
+        onDragLeave={() => {
+          setDragOverChannelId((cur) => (cur === ch.id ? null : cur));
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragOverChannelId(null);
+          const targetUserId = e.dataTransfer.getData('text/plain');
+          if (targetUserId) {
+            moveVoiceUser(targetUserId, ch.id);
+          }
+        }}
+      >
+        <div className="group flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => void joinVoiceChannel(ch)}
+            className={`flex flex-1 min-w-0 items-center justify-between rounded-md px-2 py-1.5 text-sm transition cursor-pointer ${
+              isJoined
+                ? 'bg-[#404249]/80 font-medium text-[#23a55a]'
+                : 'text-[#949ba4] hover:bg-[#35373c] hover:text-[#dbdee1]'
+            }`}
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              {ch.isStage ? (
+                <Radio className="h-4 w-4 shrink-0 text-[#f0b232]" />
+              ) : (
+                <Volume2 className="h-4 w-4 shrink-0" />
+              )}
+              <span className="truncate">{ch.name}</span>
+              {ch.isStage && (
+                <span className="rounded bg-[#f0b232]/20 px-1 py-px text-[9px] font-bold text-[#f0b232]">
+                  STAGE
+                </span>
+              )}
+              {ch.isLocked && (
+                <Lock className="h-3 w-3 shrink-0 text-[#f0b232]" aria-label="Locked" />
+              )}
+            </span>
+            {participants.length > 0 && (
+              <span className="text-[11px] text-[#949ba4]">{participants.length}</span>
+            )}
+          </button>
+          {isServerOwner && (
+            <button
+              type="button"
+              onClick={() => openChannelSettings(ch.id)}
+              title="Channel Settings"
+              className="shrink-0 rounded p-1 text-[#949ba4] opacity-0 group-hover:opacity-100 hover:text-white cursor-pointer"
+            >
+              <Settings className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+
+        {participants.length > 0 && (
+          <div className="mt-0.5 space-y-0.5 pl-6 pr-1">
+            {participants.map((p) => (
+              <div
+                key={p.userId}
+                draggable
+                onDragStart={(e) => {
+                  e.dataTransfer.setData('text/plain', p.userId);
+                  e.dataTransfer.effectAllowed = 'move';
+                }}
+                onClick={async () => {
+                  await joinVoiceChannel(ch);
+                  if (p.streaming) {
+                    if (p.userId === user?.id) {
+                      setFocusedStreamerId(p.userId);
+                    } else {
+                      watchStream(p.userId);
+                    }
+                  }
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  openUserContextMenu(p.userId, e.clientX, e.clientY);
+                }}
+                title="Drag to move to another voice channel"
+                className="flex cursor-grab items-center justify-between rounded px-1.5 py-1 text-xs text-[#b5bac1] hover:bg-[#35373c] active:cursor-grabbing"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <Avatar user={p.user} size="xs" showPresence={false} speaking={p.speaking} />
+                  <span className="truncate">{p.user.displayName}</span>
+                </div>
+                <div className="flex items-center gap-1">
+                  {p.streaming && (
+                    <span className="inline-flex items-center gap-0.5 rounded bg-[#f23f43] px-1.5 py-0.5 text-[9px] font-bold text-white">
+                      LIVE {p.streamMeta?.fps ?? 60}
+                    </span>
+                  )}
+                  {p.deafened ? (
+                    <HeadphoneOff className="h-3 w-3 text-[#f23f43]" />
+                  ) : p.muted ? (
+                    <MicOff className="h-3 w-3 text-[#f23f43]" />
+                  ) : null}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  async function handleDeleteCategory(categoryId: string) {
+    if (!currentServer) return;
+    try {
+      await api.deleteCategory(currentServer.server.id, categoryId);
+      await refreshWorkspace();
+      showToast('Category deleted — its channels are now uncategorized');
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    }
+  }
 
   return (
     <aside className="flex h-full w-60 shrink-0 flex-col bg-[#2b2d31] select-none">
@@ -67,9 +279,19 @@ export function ChannelSidebar() {
             >
               <UserPlus className="h-4 w-4" />
             </button>
+            {canManageServer && (
+              <button
+                type="button"
+                onClick={() => setActiveModal('serverSettings')}
+                title="Server Settings — Roles & Permissions"
+                className="rounded p-1 text-[#b5bac1] hover:bg-white/10 hover:text-white cursor-pointer"
+              >
+                <Settings className="h-4 w-4" />
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setActiveModal('createChannel')}
+              onClick={() => openCreateChannel()}
               title="Create Channel"
               className="rounded p-1 text-[#b5bac1] hover:bg-white/10 hover:text-white cursor-pointer"
             >
@@ -128,6 +350,10 @@ export function ChannelSidebar() {
                       key={thread.channelId}
                       type="button"
                       onClick={() => void selectChannel(thread.channelId)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        openUserContextMenu(thread.peer.id, e.clientX, e.clientY);
+                      }}
                       className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left transition cursor-pointer ${
                         isActive
                           ? 'bg-[#404249] text-white'
@@ -158,6 +384,90 @@ export function ChannelSidebar() {
               </div>
             </div>
           </>
+        ) : categories.length > 0 ? (
+          <>
+            {/* Uncategorized channels first (no header), then grouped categories */}
+            <div className="space-y-0.5">
+              {textChannels.filter((c) => !c.categoryId).map(renderTextChannel)}
+            </div>
+            <div className="space-y-1">
+              {voiceChannels.filter((c) => !c.categoryId).map(renderVoiceChannel)}
+            </div>
+
+            {categories.map((cat) => {
+              const collapsed = Boolean(collapsedCategories[cat.id]);
+              const catText = textChannels.filter((c) => c.categoryId === cat.id);
+              const catVoice = voiceChannels.filter((c) => c.categoryId === cat.id);
+              return (
+                <div key={cat.id} className="pt-1">
+                  <div className="mb-1 flex items-center justify-between px-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCollapsedCategories((prev) => ({ ...prev, [cat.id]: !prev[cat.id] }))
+                      }
+                      className="flex min-w-0 items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-[#949ba4] hover:text-white cursor-pointer"
+                    >
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 shrink-0 transition-transform ${collapsed ? '-rotate-90' : ''}`}
+                      />
+                      <span className="truncate">{cat.name}</span>
+                    </button>
+                    {isServerOwner && (
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        {confirmDeleteCategoryId === cat.id ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmDeleteCategoryId(null);
+                              void handleDeleteCategory(cat.id);
+                            }}
+                            title="Confirm Delete Category (channels become uncategorized)"
+                            className="rounded bg-[#f23f43] px-1.5 py-0.5 text-[10px] font-bold text-white cursor-pointer"
+                          >
+                            Sure?
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteCategoryId(cat.id)}
+                            title="Delete Category"
+                            className="rounded p-0.5 text-[#949ba4] hover:text-[#f23f43] cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openCreateChannel(cat.id)}
+                          title="Create Channel in Category"
+                          className="rounded p-0.5 text-[#949ba4] hover:text-white cursor-pointer"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  {!collapsed && (
+                    <>
+                      <div className="space-y-0.5">{catText.map(renderTextChannel)}</div>
+                      <div className="space-y-1">{catVoice.map(renderVoiceChannel)}</div>
+                    </>
+                  )}
+                </div>
+              );
+            })}
+
+            {isServerOwner && (
+              <button
+                type="button"
+                onClick={() => setActiveModal('createCategory')}
+                className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-[#949ba4] hover:bg-[#35373c] hover:text-white cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" /> Create Category
+              </button>
+            )}
+          </>
         ) : (
           <>
             {/* Text Channels */}
@@ -172,36 +482,7 @@ export function ChannelSidebar() {
                   <Plus className="h-3.5 w-3.5" />
                 </button>
               </div>
-              <div className="space-y-0.5">
-                {textChannels.map((ch) => {
-                  const isActive = activeTextChannelId === ch.id && !showVoiceStage;
-                  const unread = unreadChannels[ch.id] ?? 0;
-                  return (
-                    <button
-                      key={ch.id}
-                      type="button"
-                      onClick={() => void selectChannel(ch.id)}
-                      className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm transition cursor-pointer ${
-                        isActive
-                          ? 'bg-[#404249] font-medium text-white'
-                          : unread > 0
-                            ? 'font-semibold text-white hover:bg-[#35373c]'
-                            : 'text-[#949ba4] hover:bg-[#35373c] hover:text-[#dbdee1]'
-                      }`}
-                    >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <Hash className="h-4 w-4 shrink-0 text-[#80848e]" />
-                        <span className="truncate">{ch.name}</span>
-                      </span>
-                      {unread > 0 && (
-                        <span className="rounded-full bg-[#f23f43] px-1.5 text-[10px] font-bold text-white">
-                          {unread}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
+              <div className="space-y-0.5">{textChannels.map(renderTextChannel)}</div>
             </div>
 
             {/* Voice & Stream Channels */}
@@ -217,68 +498,17 @@ export function ChannelSidebar() {
                 </button>
               </div>
 
-              <div className="space-y-1">
-                {voiceChannels.map((ch) => {
-                  const isJoined = voiceChannelId === ch.id;
-                  const participants = voiceParticipantsByChannel[ch.id] ?? [];
-                  return (
-                    <div key={ch.id}>
-                      <button
-                        type="button"
-                        onClick={() => void joinVoiceChannel(ch)}
-                        className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm transition cursor-pointer ${
-                          isJoined
-                            ? 'bg-[#404249]/80 font-medium text-[#23a55a]'
-                            : 'text-[#949ba4] hover:bg-[#35373c] hover:text-[#dbdee1]'
-                        }`}
-                      >
-                        <span className="flex min-w-0 items-center gap-2">
-                          <Volume2 className="h-4 w-4 shrink-0" />
-                          <span className="truncate">{ch.name}</span>
-                        </span>
-                        {participants.length > 0 && (
-                          <span className="text-[11px] text-[#949ba4]">{participants.length}</span>
-                        )}
-                      </button>
-
-                      {participants.length > 0 && (
-                        <div className="mt-0.5 space-y-0.5 pl-6 pr-1">
-                          {participants.map((p) => (
-                            <div
-                              key={p.userId}
-                              onClick={() => void joinVoiceChannel(ch)}
-                              className="flex items-center justify-between rounded px-1.5 py-1 text-xs text-[#b5bac1] hover:bg-[#35373c] cursor-pointer"
-                            >
-                              <div className="flex min-w-0 items-center gap-2">
-                                <Avatar
-                                  user={p.user}
-                                  size="xs"
-                                  showPresence={false}
-                                  speaking={p.speaking}
-                                />
-                                <span className="truncate">{p.user.displayName}</span>
-                              </div>
-                              <div className="flex items-center gap-1">
-                                {p.streaming && (
-                                  <span className="inline-flex items-center gap-0.5 rounded bg-[#f23f43] px-1.5 py-0.5 text-[9px] font-bold text-white">
-                                    LIVE {p.streamMeta?.fps ?? 60}
-                                  </span>
-                                )}
-                                {p.deafened ? (
-                                  <HeadphoneOff className="h-3 w-3 text-[#f23f43]" />
-                                ) : p.muted ? (
-                                  <MicOff className="h-3 w-3 text-[#f23f43]" />
-                                ) : null}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+              <div className="space-y-1">{voiceChannels.map(renderVoiceChannel)}</div>
             </div>
+            {isServerOwner && (
+              <button
+                type="button"
+                onClick={() => setActiveModal('createCategory')}
+                className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-[#949ba4] hover:bg-[#35373c] hover:text-white cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" /> Create Category
+              </button>
+            )}
           </>
         )}
       </div>

@@ -110,3 +110,33 @@ export const QUICK_REACTIONS = ['👍', '🔥', '😂', '❤️', '👀', '🎮'
 
 export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB local LAN-friendly attachment cap
 export const MAX_MESSAGE_LENGTH = 4000;
+
+// ---- Server roles & permissions (bitflags) ----
+export const PERMISSIONS = {
+  VIEW_CHANNELS: 1,
+  SEND_MESSAGES: 2,
+  CONNECT_VOICE: 4,
+  STREAM: 8,
+  MANAGE_CHANNELS: 16,
+  MANAGE_SERVER: 32,
+  MOVE_MEMBERS: 64
+} as const;
+
+export const ALL_PERMISSIONS =
+  PERMISSIONS.VIEW_CHANNELS |
+  PERMISSIONS.SEND_MESSAGES |
+  PERMISSIONS.CONNECT_VOICE |
+  PERMISSIONS.STREAM |
+  PERMISSIONS.MANAGE_CHANNELS |
+  PERMISSIONS.MANAGE_SERVER |
+  PERMISSIONS.MOVE_MEMBERS;
+
+export const PERMISSION_OPTIONS: readonly { bit: number; label: string; hint: string }[] = [
+  { bit: PERMISSIONS.VIEW_CHANNELS, label: 'View Channels', hint: 'See and open channels in this server' },
+  { bit: PERMISSIONS.SEND_MESSAGES, label: 'Send Messages', hint: 'Send messages in text channels' },
+  { bit: PERMISSIONS.CONNECT_VOICE, label: 'Connect to Voice', hint: 'Join voice & stage channels' },
+  { bit: PERMISSIONS.STREAM, label: 'Stream Screen', hint: 'Go live with 60 FPS screen share' },
+  { bit: PERMISSIONS.MANAGE_CHANNELS, label: 'Manage Channels', hint: 'Create, edit and delete channels & categories' },
+  { bit: PERMISSIONS.MANAGE_SERVER, label: 'Manage Server', hint: 'Manage roles and member roles' },
+  { bit: PERMISSIONS.MOVE_MEMBERS, label: 'Move Members', hint: 'Drag people between voice channels' }
+];

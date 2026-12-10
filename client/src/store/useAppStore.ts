@@ -40,6 +40,21 @@ function loadJsonPref<T>(key: string, fallback: T, legacyKey?: string): T {
   }
 }
 
+function loadVolumeMap(key: string): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 export type ActiveModal =
   | null
   | 'goLive'
@@ -47,12 +62,24 @@ export type ActiveModal =
   | 'createServer'
   | 'joinServer'
   | 'createChannel'
+  | 'createCategory'
+  | 'channelSettings'
+  | 'serverSettings'
   | 'invite';
 
 interface TypingEntry {
   userId: string;
   displayName: string;
   expiresAt: number;
+}
+
+export interface AppNotification {
+  id: string;
+  kind: 'message' | 'mention' | 'friend_request';
+  title: string;
+  body: string;
+  channelId?: string;
+  ts: number;
 }
 
 interface AppState {
@@ -100,6 +127,15 @@ interface AppState {
   streamDefaults: StreamQualityConfig;
   iceSettings: IceSettings;
   activeModal: ActiveModal;
+  channelSettingsId: string | null;
+  createChannelCategoryId: string | null;
+  profileUserId: string | null;
+  contextMenu: { userId: string; x: number; y: number } | null;
+  notifications: AppNotification[];
+  /** Per-user voice volume ratios (0..2), remembered across sessions */
+  userVolumes: Record<string, number>;
+  /** Per-streamer stream volume ratios (0..1), remembered across sessions */
+  streamVolumes: Record<string, number>;
   toast: { id: number; message: string; kind: 'info' | 'error' } | null;
 
   // Actions
@@ -117,8 +153,18 @@ interface AppState {
   setShowVoiceStage: (show: boolean) => void;
   toggleMemberList: () => void;
   setActiveModal: (modal: ActiveModal) => void;
+  openChannelSettings: (channelId: string) => void;
+  openCreateChannel: (categoryId?: string | null) => void;
+  openUserProfile: (userId: string) => void;
+  closeUserProfile: () => void;
+  openUserContextMenu: (userId: string, x: number, y: number) => void;
+  closeUserContextMenu: () => void;
   setReplyingTo: (msg: Message | null) => void;
   showToast: (message: string, kind?: 'info' | 'error') => void;
+  pushNotification: (n: Omit<AppNotification, 'id' | 'ts'>) => void;
+  dismissNotification: (id: string) => void;
+  setUserVolume: (userId: string, ratio: number) => void;
+  setStreamVolume: (streamerId: string, ratio: number) => void;
 
   sendMessage: (content: string, attachments?: Attachment[]) => Promise<void>;
   editMessage: (messageId: string, content: string) => void;
@@ -130,6 +176,8 @@ interface AppState {
   joinVoiceChannel: (channel: Channel) => Promise<void>;
   leaveVoiceChannel: () => void;
   toggleMute: () => void;
+  setStageSpeaker: (targetUserId: string, speaker: boolean) => void;
+  moveVoiceUser: (targetUserId: string, toChannelId: string) => void;
   toggleDeafen: () => void;
   startScreenShare: (config: StreamQualityConfig, electronSourceId?: string) => Promise<void>;
   updateScreenShare: (patch: Partial<StreamQualityConfig>) => Promise<void>;
@@ -270,6 +318,26 @@ export const useAppStore = create<AppState>((set, get) => {
 
     socket.on('friend:updated', () => {
       void Promise.all([api.listFriends(), api.listDmThreads()]).then(([f, d]) => {
+        // Toast only for genuinely new incoming requests (not first load)
+        const prevFriends = get().friends;
+        if (prevFriends.length > 0) {
+          const prevIncomingIds = new Set(
+            prevFriends.filter((x) => x.status === 'pending_incoming').map((x) => x.id)
+          );
+          const fresh = f.friends.find(
+            (x) => x.status === 'pending_incoming' && !prevIncomingIds.has(x.id)
+          );
+          if (fresh) {
+            get().pushNotification({
+              kind: 'friend_request',
+              title: 'New friend request',
+              body: fresh.user.displayName
+            });
+            if (get().user?.presence !== 'dnd') {
+              audioEngine.playCue('notification');
+            }
+          }
+        }
         set({ friends: f.friends, dmThreads: d.threads });
       });
     });
@@ -292,6 +360,24 @@ export const useAppStore = create<AppState>((set, get) => {
           unreadChannels
         };
       });
+      // Notification popup + sound when this message isn't on screen
+      const afterMsg = get();
+      const viewingAfter =
+        afterMsg.activeTextChannelId === msg.channelId && !afterMsg.showVoiceStage;
+      if (!viewingAfter && afterMsg.user && msg.authorId !== afterMsg.user.id) {
+        const isMention = msg.content
+          .toLowerCase()
+          .includes(`@${afterMsg.user.username.toLowerCase()}`);
+        afterMsg.pushNotification({
+          kind: isMention ? 'mention' : 'message',
+          title: isMention ? `${msg.author.displayName} mentioned you` : msg.author.displayName,
+          body: msg.content.trim().slice(0, 90) || (msg.attachments?.length ? '[Attachment]' : ''),
+          channelId: msg.channelId
+        });
+        if (afterMsg.user.presence !== 'dnd') {
+          audioEngine.playCue('notification');
+        }
+      }
       void api.listDmThreads().then((d) => set({ dmThreads: d.threads })).catch(() => undefined);
     });
 
@@ -464,6 +550,25 @@ export const useAppStore = create<AppState>((set, get) => {
 
     // ---- 1-on-1 DM Calls ----
 
+    socket.on('voice:moved', async ({ channelId, movedBy }) => {
+      const channel =
+        get().servers.flatMap((s) => s.channels).find((c) => c.id === channelId) ?? null;
+      if (channel) {
+        await get().joinVoiceChannel(channel);
+        get().showToast(`You were moved to ${channel.name} by ${movedBy}`);
+      }
+    });
+
+    socket.on('stage:role-changed', ({ role }) => {
+      // Demoted speakers must stop sharing immediately (server also ends it)
+      if (role === 'audience' && get().isStreaming) {
+        get().stopScreenShare();
+      }
+      get().showToast(
+        role === 'speaker' ? 'You are now a speaker on stage' : 'You were moved to the audience'
+      );
+    });
+
     socket.on('call:incoming', (call) => {
       set({ incomingCall: call });
       audioEngine.startRingLoop();
@@ -478,7 +583,11 @@ export const useAppStore = create<AppState>((set, get) => {
         name: `Call with ${call.caller.id === get().user?.id ? 'Friend' : call.caller.displayName}`,
         topic: 'Private 1-on-1 Call',
         type: 'dm',
-        position: 0
+        position: 0,
+        categoryId: null,
+        slowmodeSeconds: 0,
+        isStage: false,
+        isLocked: false
       };
       void get().joinVoiceChannel(ch);
     });
@@ -544,6 +653,19 @@ export const useAppStore = create<AppState>((set, get) => {
     streamDefaults: initialStreamDefaults,
     iceSettings: initialIceSettings,
     activeModal: null,
+    channelSettingsId: null,
+    createChannelCategoryId: null,
+    profileUserId: null,
+    contextMenu: null,
+    notifications: [],
+    userVolumes: (() => {
+      const map = loadVolumeMap('unicorn-user-volumes');
+      for (const [id, ratio] of Object.entries(map)) {
+        audioEngine.setUserVolume(id, ratio);
+      }
+      return map;
+    })(),
+    streamVolumes: loadVolumeMap('unicorn-stream-volumes'),
     toast: null,
 
     setServerUrl: (url) => {
@@ -553,6 +675,21 @@ export const useAppStore = create<AppState>((set, get) => {
 
     bootstrapSession: async () => {
       set({ initializing: true });
+      // Google OAuth return: token (or error) arrives via redirect query params
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const urlToken = params.get('auth_token');
+        const urlError = params.get('auth_error');
+        if (urlToken) {
+          api.setToken(urlToken);
+          window.history.replaceState({}, '', window.location.pathname);
+        } else if (urlError) {
+          window.history.replaceState({}, '', window.location.pathname);
+          get().showToast(decodeURIComponent(urlError), 'error');
+        }
+      } catch {
+        // Not a browser environment — ignore
+      }
       const token = api.getToken();
       if (!token) {
         set({ initializing: false });
@@ -704,6 +841,14 @@ export const useAppStore = create<AppState>((set, get) => {
     setShowVoiceStage: (show) => set({ showVoiceStage: show }),
     toggleMemberList: () => set((s) => ({ showMemberList: !s.showMemberList })),
     setActiveModal: (modal) => set({ activeModal: modal }),
+    openChannelSettings: (channelId) =>
+      set({ channelSettingsId: channelId, activeModal: 'channelSettings' }),
+    openCreateChannel: (categoryId) =>
+      set({ createChannelCategoryId: categoryId ?? null, activeModal: 'createChannel' }),
+    openUserProfile: (userId) => set({ profileUserId: userId }),
+    closeUserProfile: () => set({ profileUserId: null }),
+    openUserContextMenu: (userId, x, y) => set({ contextMenu: { userId, x, y } }),
+    closeUserContextMenu: () => set({ contextMenu: null }),
     setReplyingTo: (msg) => set({ replyingTo: msg }),
 
     showToast: (message, kind = 'info') => {
@@ -714,6 +859,42 @@ export const useAppStore = create<AppState>((set, get) => {
           set({ toast: null });
         }
       }, 3600);
+    },
+
+    pushNotification: (n) => {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      set((state) => ({
+        notifications: [...state.notifications.slice(-3), { ...n, id, ts: Date.now() }]
+      }));
+      window.setTimeout(() => {
+        set((state) => ({ notifications: state.notifications.filter((x) => x.id !== id) }));
+      }, 6000);
+    },
+
+    dismissNotification: (id) =>
+      set((state) => ({ notifications: state.notifications.filter((x) => x.id !== id) })),
+
+    setUserVolume: (userId, ratio) => {
+      const clamped = Math.max(0, Math.min(2, ratio));
+      audioEngine.setUserVolume(userId, clamped);
+      const next = { ...get().userVolumes, [userId]: clamped };
+      set({ userVolumes: next });
+      try {
+        localStorage.setItem('unicorn-user-volumes', JSON.stringify(next));
+      } catch {
+        // Storage unavailable — volume applies for this session only
+      }
+    },
+
+    setStreamVolume: (streamerId, ratio) => {
+      const clamped = Math.max(0, Math.min(1, ratio));
+      const next = { ...get().streamVolumes, [streamerId]: clamped };
+      set({ streamVolumes: next });
+      try {
+        localStorage.setItem('unicorn-stream-volumes', JSON.stringify(next));
+      } catch {
+        // Storage unavailable — volume applies for this session only
+      }
     },
 
     sendMessage: async (content, attachments) => {
@@ -835,6 +1016,21 @@ export const useAppStore = create<AppState>((set, get) => {
         peerStatuses: {},
         speaking: false,
         activeCall: null
+      });
+    },
+
+    setStageSpeaker: (targetUserId, speaker) => {
+      socketRef?.emit('stage:promote', { targetUserId, speaker });
+    },
+
+    moveVoiceUser: (targetUserId, toChannelId) => {
+      if (!socketRef) return;
+      socketRef.emit('voice:move', { targetUserId, toChannelId }, (res) => {
+        if (res?.ok) {
+          get().showToast('Member moved');
+        } else {
+          get().showToast(res?.error ?? 'Could not move member', 'error');
+        }
       });
     },
 

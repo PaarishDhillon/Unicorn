@@ -16,6 +16,7 @@ interface InternalVoiceEntry {
   speaking: boolean;
   streamMeta: StreamMetadata | null;
   watchers: Set<string>;
+  stageRole: 'speaker' | 'audience' | null;
 }
 
 export class LiveRoomManager {
@@ -23,6 +24,10 @@ export class LiveRoomManager {
   private readonly voiceChannels = new Map<string, Map<string, InternalVoiceEntry>>();
   private readonly userCurrentVoiceChannel = new Map<string, string>();
   private readonly directCalls = new Map<string, DirectCallState>();
+  private readonly lastMessageAtByUserChannel = new Map<string, number>();
+  private readonly lastActivityAtByUser = new Map<string, number>();
+  /** Stage channels: users promoted to speaker by the server owner (session-scoped) */
+  private readonly stageSpeakers = new Map<string, Set<string>>();
 
   addUserSocket(userId: string, socketId: string): boolean {
     let sockets = this.userSockets.get(userId);
@@ -32,7 +37,23 @@ export class LiveRoomManager {
       this.userSockets.set(userId, sockets);
     }
     sockets.add(socketId);
+    this.touchUserActivity(userId);
     return wasOffline;
+  }
+
+  /** Record user activity (drives auto-idle presence after a threshold). */
+  touchUserActivity(userId: string, at: number = Date.now()): void {
+    this.lastActivityAtByUser.set(userId, at);
+  }
+
+  isUserIdle(userId: string, thresholdMs = 5 * 60 * 1000): boolean {
+    const last = this.lastActivityAtByUser.get(userId);
+    if (!last) return true;
+    return Date.now() - last > thresholdMs;
+  }
+
+  listOnlineUserIds(): string[] {
+    return Array.from(this.userSockets.keys()).filter((id) => this.isUserOnline(id));
   }
 
   removeUserSocket(userId: string, socketId: string): boolean {
@@ -59,7 +80,11 @@ export class LiveRoomManager {
     return this.userCurrentVoiceChannel.get(userId) ?? null;
   }
 
-  joinVoiceChannel(channelId: string, user: PublicUser): {
+  joinVoiceChannel(
+    channelId: string,
+    user: PublicUser,
+    options?: { stageRole?: 'speaker' | 'audience' }
+  ): {
     previousChannelId: string | null;
     participant: VoiceParticipant;
     participants: VoiceParticipant[];
@@ -84,8 +109,12 @@ export class LiveRoomManager {
       deafened: false,
       speaking: false,
       streamMeta: null,
-      watchers: new Set()
+      watchers: new Set(),
+      stageRole: options?.stageRole ?? null
     };
+    if (existing && options?.stageRole) {
+      entry.stageRole = options.stageRole;
+    }
     entry.user = user;
     room.set(user.id, entry);
     this.userCurrentVoiceChannel.set(user.id, channelId);
@@ -134,6 +163,11 @@ export class LiveRoomManager {
     entry.muted = state.muted;
     entry.deafened = state.deafened;
     entry.speaking = state.muted || state.deafened ? false : state.speaking;
+    // Stage audience members are listen-only: mic stays muted server-side
+    if (entry.stageRole === 'audience') {
+      entry.muted = true;
+      entry.speaking = false;
+    }
     return this.toPublicParticipant(entry);
   }
 
@@ -185,6 +219,8 @@ export class LiveRoomManager {
   }
 
   addStreamWatcher(channelId: string, streamerUserId: string, watcherUserId: string): StreamMetadata | null {
+    // Watcher must actually be in the streamer's voice channel
+    if (this.userCurrentVoiceChannel.get(watcherUserId) !== channelId) return null;
     const entry = this.voiceChannels.get(channelId)?.get(streamerUserId);
     if (!entry || !entry.streamMeta) return null;
     entry.watchers.add(watcherUserId);
@@ -198,6 +234,56 @@ export class LiveRoomManager {
     entry.watchers.delete(watcherUserId);
     entry.streamMeta.watcherCount = entry.watchers.size;
     return { ...entry.streamMeta };
+  }
+
+  getStageRole(channelId: string, userId: string): 'speaker' | 'audience' | null {
+    return this.voiceChannels.get(channelId)?.get(userId)?.stageRole ?? null;
+  }
+
+  isStageSpeaker(channelId: string, userId: string): boolean {
+    return this.stageSpeakers.get(channelId)?.has(userId) ?? false;
+  }
+
+  /**
+   * Promote/demote a stage participant. Demoting a streaming user ends
+   * their stream. Returns the updated participant, or null if absent.
+   */
+  setStageSpeaker(channelId: string, userId: string, speaker: boolean): VoiceParticipant | null {
+    const entry = this.voiceChannels.get(channelId)?.get(userId);
+    if (!entry) return null;
+    let promoted = this.stageSpeakers.get(channelId);
+    if (!promoted) {
+      promoted = new Set();
+      this.stageSpeakers.set(channelId, promoted);
+    }
+    if (speaker) {
+      promoted.add(userId);
+      entry.stageRole = 'speaker';
+    } else {
+      promoted.delete(userId);
+      entry.stageRole = 'audience';
+      entry.muted = true;
+      entry.speaking = false;
+      entry.streamMeta = null;
+    }
+    return this.toPublicParticipant(entry);
+  }
+
+  /**
+   * Slowmode gate: returns remaining wait seconds if the user must wait,
+   * otherwise records this message against their slot and returns 0.
+   */
+  consumeSlowmodeSlot(userId: string, channelId: string, slowmodeSeconds: number): number {
+    if (!slowmodeSeconds || slowmodeSeconds <= 0) return 0;
+    const key = `${userId}:${channelId}`;
+    const now = Date.now();
+    const last = this.lastMessageAtByUserChannel.get(key) ?? 0;
+    const remainingMs = slowmodeSeconds * 1000 - (now - last);
+    if (remainingMs > 0) {
+      return Math.ceil(remainingMs / 1000);
+    }
+    this.lastMessageAtByUserChannel.set(key, now);
+    return 0;
   }
 
   listVoiceParticipants(channelId: string): VoiceParticipant[] {
@@ -253,7 +339,8 @@ export class LiveRoomManager {
       deafened: entry.deafened,
       speaking: entry.speaking,
       streaming: Boolean(entry.streamMeta),
-      streamMeta: entry.streamMeta ? { ...entry.streamMeta } : null
+      streamMeta: entry.streamMeta ? { ...entry.streamMeta } : null,
+      stageRole: entry.stageRole
     };
   }
 }

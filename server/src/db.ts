@@ -3,9 +3,13 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  ALL_PERMISSIONS,
   AVATAR_PALETTE,
+  PERMISSIONS,
+  getEffectivePermissions,
   type Attachment,
   type Channel,
+  type ChannelPermissionOverride,
   type ChannelType,
   type DmThread,
   type FriendEntry,
@@ -18,7 +22,9 @@ import {
   type ReactionSummary,
   type RegistrationPolicy,
   type Server,
-  type ServerDetail
+  type ServerCategory,
+  type ServerDetail,
+  type ServerRole
 } from '@unicorn/shared';
 
 interface UserRow {
@@ -28,6 +34,9 @@ interface UserRow {
   password_hash: string;
   avatar_color: string;
   avatar_url: string | null;
+  banner_url: string | null;
+  email: string | null;
+  google_sub: string | null;
   status_text: string;
   presence: string;
   created_at: number;
@@ -40,7 +49,37 @@ interface ChannelRow {
   topic: string;
   type: string;
   position: number;
+  category_id: string | null;
+  slowmode_seconds: number;
+  is_stage: number;
+  is_locked: number;
   created_at: number;
+}
+
+interface CategoryRow {
+  id: string;
+  server_id: string;
+  name: string;
+  position: number;
+  created_at: number;
+}
+
+interface RoleRow {
+  id: string;
+  server_id: string;
+  name: string;
+  color: string;
+  position: number;
+  permissions: number;
+  is_default: number;
+  created_at: number;
+}
+
+interface OverrideRow {
+  channel_id: string;
+  role_id: string;
+  permission: number;
+  allowed: number;
 }
 
 interface ServerRow {
@@ -121,6 +160,13 @@ export class UnicornDatabase {
         UNIQUE(requester_id, addressee_id)
       );
 
+      CREATE TABLE IF NOT EXISTS blocked_users (
+        blocker_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        blocked_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (blocker_id, blocked_id)
+      );
+
       CREATE TABLE IF NOT EXISTS servers (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -178,15 +224,98 @@ export class UnicornDatabase {
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS server_categories (
+        id TEXT PRIMARY KEY,
+        server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        position INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS server_roles (
+        id TEXT PRIMARY KEY,
+        server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        color TEXT NOT NULL DEFAULT '#99aab5',
+        position INTEGER NOT NULL DEFAULT 0,
+        permissions INTEGER NOT NULL DEFAULT 0,
+        is_default INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS member_roles (
+        server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        role_id TEXT NOT NULL REFERENCES server_roles(id) ON DELETE CASCADE,
+        PRIMARY KEY (server_id, user_id, role_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS channel_permission_overrides (
+        channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+        role_id TEXT NOT NULL REFERENCES server_roles(id) ON DELETE CASCADE,
+        permission INTEGER NOT NULL,
+        allowed INTEGER NOT NULL,
+        PRIMARY KEY (channel_id, role_id, permission)
+      );
     `);
+
+    // Additive column migrations for databases created before a feature landed
+    this.ensureColumn('channels', 'category_id', 'TEXT');
+    this.ensureColumn('channels', 'slowmode_seconds', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('channels', 'is_stage', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('channels', 'is_locked', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('users', 'banner_url', 'TEXT');
+    this.ensureColumn('users', 'email', 'TEXT');
+    this.ensureColumn('users', 'google_sub', 'TEXT');
+    this.db.exec(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL'
+    );
+
+    // Backfill: every pre-existing server gets a default "@everyone" role
+    // with standard member permissions, so behavior is unchanged until configured.
+    const serversMissingDefault = this.db
+      .prepare(
+        `SELECT s.id FROM servers s
+         WHERE NOT EXISTS (SELECT 1 FROM server_roles r WHERE r.server_id = s.id AND r.is_default = 1)`
+      )
+      .all() as { id: string }[];
+    for (const row of serversMissingDefault) {
+      this.insertDefaultRole(row.id);
+    }
 
     const ensureSetting = (key: string, value: string) => {
       this.db
         .prepare('INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)')
         .run(key, value);
     };
-    ensureSetting('require_passcode', '1');
+    ensureSetting('require_passcode', '0');
     ensureSetting('join_passcode', generateInviteCode());
+  }
+
+  private insertDefaultRole(serverId: string): void {
+    // Default "@everyone" role = standard member permissions only
+    // (view/send/connect/stream). Management stays owner-only, matching
+    // behavior before roles existed; the owner bypasses via ALL_PERMISSIONS.
+    const memberPerms =
+      PERMISSIONS.VIEW_CHANNELS |
+      PERMISSIONS.SEND_MESSAGES |
+      PERMISSIONS.CONNECT_VOICE |
+      PERMISSIONS.STREAM;
+    this.db
+      .prepare(
+        `INSERT INTO server_roles (id, server_id, name, color, position, permissions, is_default, created_at)
+         VALUES (?, ?, 'Everyone', '#99aab5', 0, ?, 1, ?)`
+      )
+      .run(randomUUID(), serverId, memberPerms, Date.now());
+  }
+
+  /** Add a column to an existing table if it is missing (idempotent migration). */
+  private ensureColumn(table: string, column: string, ddl: string): void {
+    const rows = this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+    if (!rows.some((r) => r.name === column)) {
+      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+    }
   }
 
   private getSetting(key: string): string | null {
@@ -213,8 +342,13 @@ export class UnicornDatabase {
 
   getRegistrationPolicy(): RegistrationPolicy {
     const isFirstUser = this.countUsers() === 0;
-    const requiresPasscode = !isFirstUser && this.getSetting('require_passcode') === '1';
-    return { requiresPasscode, isFirstUser };
+    // Signup passcode gate removed: the host shares the link only with
+    // people they know, and friendship/server membership gate access.
+    const requiresPasscode = false;
+    const googleEnabled = Boolean(
+      process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim()
+    );
+    return { requiresPasscode, isFirstUser, googleEnabled };
   }
 
   verifyJoinPasscode(candidate: string): boolean {
@@ -259,6 +393,7 @@ export class UnicornDatabase {
       displayName: row.display_name,
       avatarColor: row.avatar_color,
       avatarUrl: row.avatar_url,
+      bannerUrl: row.banner_url ?? null,
       statusText: row.status_text,
       presence: row.presence as PresenceStatus,
       createdAt: row.created_at
@@ -283,8 +418,99 @@ export class UnicornDatabase {
       name: row.name,
       topic: row.topic,
       type: row.type as ChannelType,
+      position: row.position,
+      categoryId: row.category_id ?? null,
+      slowmodeSeconds: row.slowmode_seconds ?? 0,
+      isStage: Boolean(row.is_stage),
+      isLocked: Boolean(row.is_locked)
+    };
+  }
+
+  private mapCategory(row: CategoryRow): ServerCategory {
+    return {
+      id: row.id,
+      serverId: row.server_id,
+      name: row.name,
       position: row.position
     };
+  }
+
+  private mapRole(row: RoleRow): ServerRole {
+    return {
+      id: row.id,
+      serverId: row.server_id,
+      name: row.name,
+      color: row.color,
+      position: row.position,
+      permissions: row.permissions,
+      isDefault: Boolean(row.is_default)
+    };
+  }
+
+  listRoles(serverId: string): ServerRole[] {
+    const rows = this.db
+      .prepare('SELECT * FROM server_roles WHERE server_id = ? ORDER BY position ASC, created_at ASC')
+      .all(serverId) as unknown as RoleRow[];
+    return rows.map((r) => this.mapRole(r));
+  }
+
+  getMemberRolesMap(serverId: string): Record<string, string[]> {
+    const rows = this.db
+      .prepare('SELECT user_id, role_id FROM member_roles WHERE server_id = ?')
+      .all(serverId) as { user_id: string; role_id: string }[];
+    const map: Record<string, string[]> = {};
+    for (const row of rows) {
+      (map[row.user_id] ??= []).push(row.role_id);
+    }
+    return map;
+  }
+
+  listChannelOverrides(serverId: string): ChannelPermissionOverride[] {
+    const rows = this.db
+      .prepare(
+        `SELECT o.channel_id, o.role_id, o.permission, o.allowed
+         FROM channel_permission_overrides o
+         JOIN channels c ON c.id = o.channel_id
+         WHERE c.server_id = ?`
+      )
+      .all(serverId) as unknown as OverrideRow[];
+    return rows.map((r) => ({
+      channelId: r.channel_id,
+      roleId: r.role_id,
+      permission: r.permission,
+      allowed: Boolean(r.allowed)
+    }));
+  }
+
+  /**
+   * Effective permission bitmask for a member, optionally inside a channel
+   * (channel overrides applied). Owners bypass; non-members get 0.
+   */
+  getEffectivePermissions(serverId: string, userId: string, channelId?: string | null): number {
+    const server = this.getServerById(serverId);
+    if (!server) return 0;
+    if (server.ownerId === userId) return ALL_PERMISSIONS;
+    if (!this.isServerMember(serverId, userId)) return 0;
+    const memberRoles = this.getMemberRolesMap(serverId);
+    return getEffectivePermissions(
+      {
+        roles: this.listRoles(serverId),
+        memberRoles: { [userId]: memberRoles[userId] ?? [] },
+        channelOverrides: this.listChannelOverrides(serverId),
+        isOwner: false
+      },
+      userId,
+      channelId ?? null
+    );
+  }
+
+  hasPermission(
+    serverId: string,
+    userId: string,
+    permission: number,
+    channelId?: string | null
+  ): boolean {
+    return (this.getEffectivePermissions(serverId, userId, channelId) & permission) === permission;
   }
 
   // ---- Users & Sessions ----
@@ -294,7 +520,14 @@ export class UnicornDatabase {
     return row.count;
   }
 
-  createUser(params: { username: string; displayName: string; passwordHash: string }): PublicUser {
+  createUser(params: {
+    username: string;
+    displayName: string;
+    passwordHash: string;
+    email?: string | null;
+    googleSub?: string | null;
+    avatarUrl?: string | null;
+  }): PublicUser {
     const now = Date.now();
     const id = randomUUID();
     const normalizedUsername = params.username.trim().toLowerCase();
@@ -303,26 +536,29 @@ export class UnicornDatabase {
 
     this.db
       .prepare(
-        `INSERT INTO users (id, username, display_name, password_hash, avatar_color, avatar_url, status_text, presence, created_at)
-         VALUES (?, ?, ?, ?, ?, NULL, '', 'online', ?)`
+        `INSERT INTO users (id, username, display_name, password_hash, avatar_color, avatar_url, status_text, presence, email, google_sub, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, '', 'online', ?, ?, ?)`
       )
-      .run(id, normalizedUsername, displayName, params.passwordHash, avatarColor, now);
+      .run(
+        id,
+        normalizedUsername,
+        displayName,
+        params.passwordHash,
+        avatarColor,
+        params.avatarUrl ?? null,
+        params.email?.trim().toLowerCase() || null,
+        params.googleSub ?? null,
+        now
+      );
 
-    // Seed starter server for the very first host user, or auto-join the starter server
+    // Seed starter server for the very first host user only. New accounts
+    // start with NO servers — a host invites them (friends-only direct add
+    // or invite link) once they are friends.
     const serverCount = (
       this.db.prepare('SELECT COUNT(*) AS count FROM servers').get() as { count: number }
     ).count;
     if (serverCount === 0) {
       this.createStarterServer(id);
-    } else if (serverCount === 1) {
-      const firstServer = this.db.prepare('SELECT id FROM servers LIMIT 1').get() as
-        | { id: string }
-        | undefined;
-      if (firstServer) {
-        this.db
-          .prepare('INSERT OR IGNORE INTO server_members (server_id, user_id, joined_at) VALUES (?, ?, ?)')
-          .run(firstServer.id, id, now);
-      }
     }
 
     return this.getUserById(id)!;
@@ -371,6 +607,32 @@ export class UnicornDatabase {
     return row ? this.mapUser(row) : null;
   }
 
+  getUserByGoogleSub(googleSub: string): PublicUser | null {
+    const row = this.db.prepare('SELECT * FROM users WHERE google_sub = ?').get(googleSub) as
+      | UserRow
+      | undefined;
+    return row ? this.mapUser(row) : null;
+  }
+
+  /** Internal only (email is never exposed via PublicUser). */
+  getUserByEmail(email: string): PublicUser | null {
+    const row = this.db
+      .prepare('SELECT * FROM users WHERE UPPER(email) = UPPER(?)')
+      .get(email.trim()) as UserRow | undefined;
+    return row ? this.mapUser(row) : null;
+  }
+
+  linkGoogleAccount(userId: string, googleSub: string, email?: string | null): void {
+    this.db
+      .prepare(
+        `UPDATE users
+         SET google_sub = ?,
+             email = COALESCE(email, ?)
+         WHERE id = ?`
+      )
+      .run(googleSub, email?.trim().toLowerCase() || null, userId);
+  }
+
   getUserByUsername(username: string): PublicUser | null {
     const row = this.db
       .prepare('SELECT * FROM users WHERE username = ?')
@@ -380,7 +642,13 @@ export class UnicornDatabase {
 
   updateUserProfile(
     userId: string,
-    updates: { displayName?: string; statusText?: string; presence?: PresenceStatus; avatarUrl?: string | null }
+    updates: {
+      displayName?: string;
+      statusText?: string;
+      presence?: PresenceStatus;
+      avatarUrl?: string | null;
+      bannerUrl?: string | null;
+    }
   ): PublicUser | null {
     const existing = this.getUserById(userId);
     if (!existing) return null;
@@ -388,10 +656,13 @@ export class UnicornDatabase {
     const statusText = updates.statusText !== undefined ? updates.statusText.slice(0, 120) : existing.statusText;
     const presence = updates.presence ?? existing.presence;
     const avatarUrl = updates.avatarUrl !== undefined ? updates.avatarUrl : existing.avatarUrl;
+    const bannerUrl = updates.bannerUrl !== undefined ? updates.bannerUrl : existing.bannerUrl;
 
     this.db
-      .prepare('UPDATE users SET display_name = ?, status_text = ?, presence = ?, avatar_url = ? WHERE id = ?')
-      .run(displayName, statusText, presence, avatarUrl, userId);
+      .prepare(
+        'UPDATE users SET display_name = ?, status_text = ?, presence = ?, avatar_url = ?, banner_url = ? WHERE id = ?'
+      )
+      .run(displayName, statusText, presence, avatarUrl, bannerUrl, userId);
     return this.getUserById(userId);
   }
 
@@ -458,9 +729,26 @@ export class UnicornDatabase {
   }
 
   sendFriendRequest(requesterId: string, targetUsername: string): { ok: boolean; error?: string } {
-    const target = this.getUserByUsername(targetUsername);
-    if (!target) return { ok: false, error: 'User not found' };
+    const cleaned = targetUsername.trim().replace(/^@+/, '');
+    let target = this.getUserByUsername(cleaned);
+    if (!target) {
+      // Fall back to display-name lookup (what friends actually see in chat;
+      // display names can collide, so the earliest account wins deterministically)
+      const byDisplay = this.db
+        .prepare(
+          'SELECT * FROM users WHERE UPPER(display_name) = UPPER(?) ORDER BY created_at ASC LIMIT 1'
+        )
+        .get(cleaned) as UserRow | undefined;
+      target = byDisplay ? this.mapUser(byDisplay) : null;
+    }
+    if (!target) {
+      return { ok: false, error: 'User not found — check the spelling, or try their username' };
+    }
     if (target.id === requesterId) return { ok: false, error: 'Cannot add yourself' };
+    if (this.isBlockedBetween(requesterId, target.id)) {
+      // Deliberately vague: a blocked user is not told they were blocked
+      return { ok: false, error: 'This user is unavailable' };
+    }
 
     const existing = this.db
       .prepare(
@@ -510,6 +798,77 @@ export class UnicornDatabase {
     this.db.prepare("UPDATE friendships SET status = 'accepted' WHERE id = ?").run(friendshipId);
     this.getOrCreateDmChannel(row.requester_id, row.addressee_id);
     return true;
+  }
+
+  /** True only when an accepted friendship exists between the two users. */
+  isAcceptedFriend(userA: string, userB: string): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT id FROM friendships
+         WHERE status = 'accepted'
+           AND ((requester_id = ? AND addressee_id = ?)
+             OR (requester_id = ? AND addressee_id = ?))
+         LIMIT 1`
+      )
+      .get(userA, userB, userB, userA) as { id: string } | undefined;
+    return Boolean(row);
+  }
+
+  /** True when either user has blocked the other. */
+  isBlockedBetween(userA: string, userB: string): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT blocker_id FROM blocked_users
+         WHERE (blocker_id = ? AND blocked_id = ?)
+            OR (blocker_id = ? AND blocked_id = ?)
+         LIMIT 1`
+      )
+      .get(userA, userB, userB, userA) as { blocker_id: string } | undefined;
+    return Boolean(row);
+  }
+
+  /** Delete any friendship row (pending or accepted) between two users. */
+  removeFriend(userA: string, userB: string): boolean {
+    const result = this.db
+      .prepare(
+        `DELETE FROM friendships
+         WHERE (requester_id = ? AND addressee_id = ?)
+            OR (requester_id = ? AND addressee_id = ?)`
+      )
+      .run(userA, userB, userB, userA);
+    return result.changes > 0;
+  }
+
+  /**
+   * Block a user: drops any friendship between the pair and records the
+   * block so they cannot re-request, DM, or call until unblocked.
+   */
+  blockUser(blockerId: string, targetId: string): boolean {
+    if (blockerId === targetId) return false;
+    this.removeFriend(blockerId, targetId);
+    this.db
+      .prepare('INSERT OR IGNORE INTO blocked_users (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)')
+      .run(blockerId, targetId, Date.now());
+    return true;
+  }
+
+  unblockUser(blockerId: string, targetId: string): boolean {
+    const result = this.db
+      .prepare('DELETE FROM blocked_users WHERE blocker_id = ? AND blocked_id = ?')
+      .run(blockerId, targetId);
+    return result.changes > 0;
+  }
+
+  listBlockedUsers(blockerId: string): PublicUser[] {
+    const rows = this.db
+      .prepare(
+        `SELECT u.* FROM blocked_users b
+         JOIN users u ON u.id = b.blocked_id
+         WHERE b.blocker_id = ?
+         ORDER BY b.created_at DESC`
+      )
+      .all(blockerId) as unknown as UserRow[];
+    return rows.map((r) => this.mapUser(r));
   }
 
   findDmChannel(userA: string, userB: string): Channel | null {
@@ -602,6 +961,8 @@ export class UnicornDatabase {
       .prepare('INSERT INTO server_members (server_id, user_id, joined_at) VALUES (?, ?, ?)')
       .run(id, params.ownerId, now);
 
+    this.insertDefaultRole(id);
+
     if (!params.skipDefaultChannels) {
       this.createChannel({ serverId: id, name: 'general', topic: 'General discussion', type: 'text' });
       this.createChannel({ serverId: id, name: 'Voice Room', topic: 'Hangout & stream', type: 'voice' });
@@ -631,6 +992,32 @@ export class UnicornDatabase {
       .prepare('INSERT OR IGNORE INTO server_members (server_id, user_id, joined_at) VALUES (?, ?, ?)')
       .run(server.id, userId, Date.now());
     return this.getServerDetail(server.id);
+  }
+
+  /**
+   * Add an accepted friend directly to a server. The actor needs the
+   * Manage Server permission (owner bypasses); targets must be friends.
+   */
+  addFriendToServer(
+    serverId: string,
+    actorUserId: string,
+    targetUserId: string
+  ): { ok: boolean; error?: string } {
+    const target = this.getUserById(targetUserId);
+    if (!target) return { ok: false, error: 'User not found' };
+    if (!this.hasPermission(serverId, actorUserId, PERMISSIONS.MANAGE_SERVER)) {
+      return { ok: false, error: 'You need the Manage Server permission to add members' };
+    }
+    if (!this.isAcceptedFriend(actorUserId, targetUserId)) {
+      return {
+        ok: false,
+        error: 'You can only invite your friends to a server — add them as a friend first'
+      };
+    }
+    this.db
+      .prepare('INSERT OR IGNORE INTO server_members (server_id, user_id, joined_at) VALUES (?, ?, ?)')
+      .run(serverId, targetUserId, Date.now());
+    return { ok: true };
   }
 
   regenerateInviteCode(serverId: string, actorUserId: string): Server | null {
@@ -674,7 +1061,11 @@ export class UnicornDatabase {
     return {
       server,
       channels: channelRows.map((c) => this.mapChannel(c)),
-      members: memberRows.map((u) => this.mapUser(u))
+      members: memberRows.map((u) => this.mapUser(u)),
+      categories: this.listCategories(serverId),
+      roles: this.listRoles(serverId),
+      memberRoles: this.getMemberRolesMap(serverId),
+      channelOverrides: this.listChannelOverrides(serverId)
     };
   }
 
@@ -697,6 +1088,10 @@ export class UnicornDatabase {
     name: string;
     topic?: string;
     type: 'text' | 'voice';
+    categoryId?: string | null;
+    slowmodeSeconds?: number;
+    isStage?: boolean;
+    isLocked?: boolean;
   }): Channel {
     const countRow = this.db
       .prepare('SELECT COUNT(*) AS count FROM channels WHERE server_id = ? AND type = ?')
@@ -713,10 +1108,22 @@ export class UnicornDatabase {
 
     this.db
       .prepare(
-        `INSERT INTO channels (id, server_id, name, topic, type, position, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO channels (id, server_id, name, topic, type, position, category_id, slowmode_seconds, is_stage, is_locked, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(id, params.serverId, sanitizedName, params.topic ?? '', params.type, countRow.count, Date.now());
+      .run(
+        id,
+        params.serverId,
+        sanitizedName,
+        params.topic ?? '',
+        params.type,
+        countRow.count,
+        params.categoryId ?? null,
+        Math.max(0, Math.floor(params.slowmodeSeconds ?? 0)),
+        params.type === 'voice' && params.isStage ? 1 : 0,
+        params.isLocked ? 1 : 0,
+        Date.now()
+      );
 
     return this.getChannelById(id)!;
   }
@@ -724,10 +1131,239 @@ export class UnicornDatabase {
   deleteChannel(channelId: string, actorUserId: string): { serverId: string } | null {
     const channel = this.getChannelById(channelId);
     if (!channel || !channel.serverId) return null;
-    const server = this.getServerById(channel.serverId);
-    if (!server || server.ownerId !== actorUserId) return null;
+    if (!this.hasPermission(channel.serverId, actorUserId, PERMISSIONS.MANAGE_CHANNELS)) return null;
     this.db.prepare('DELETE FROM channels WHERE id = ?').run(channelId);
     return { serverId: channel.serverId };
+  }
+
+  // ---- Server Categories ----
+
+  listCategories(serverId: string): ServerCategory[] {
+    const rows = this.db
+      .prepare('SELECT * FROM server_categories WHERE server_id = ? ORDER BY position ASC, created_at ASC')
+      .all(serverId) as unknown as CategoryRow[];
+    return rows.map((r) => this.mapCategory(r));
+  }
+
+  private isServerOwner(serverId: string, userId: string): boolean {
+    const server = this.getServerById(serverId);
+    return Boolean(server && server.ownerId === userId);
+  }
+
+  createCategory(serverId: string, name: string, actorUserId: string): ServerCategory | null {
+    if (!this.hasPermission(serverId, actorUserId, PERMISSIONS.MANAGE_CHANNELS)) return null;
+    const countRow = this.db
+      .prepare('SELECT COUNT(*) AS count FROM server_categories WHERE server_id = ?')
+      .get(serverId) as { count: number };
+    const id = randomUUID();
+    const trimmed = name.trim();
+    if (!trimmed) return null;
+    this.db
+      .prepare(
+        `INSERT INTO server_categories (id, server_id, name, position, created_at)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(id, serverId, trimmed, countRow.count, Date.now());
+    const row = this.db.prepare('SELECT * FROM server_categories WHERE id = ?').get(id) as
+      | CategoryRow
+      | undefined;
+    return row ? this.mapCategory(row) : null;
+  }
+
+  renameCategory(categoryId: string, name: string, actorUserId: string): ServerCategory | null {
+    const row = this.db.prepare('SELECT * FROM server_categories WHERE id = ?').get(categoryId) as
+      | CategoryRow
+      | undefined;
+    if (!row || !this.hasPermission(row.server_id, actorUserId, PERMISSIONS.MANAGE_CHANNELS)) return null;
+    const trimmed = name.trim();
+    if (!trimmed) return null;
+    this.db.prepare('UPDATE server_categories SET name = ? WHERE id = ?').run(trimmed, categoryId);
+    const updated = this.db.prepare('SELECT * FROM server_categories WHERE id = ?').get(categoryId) as
+      | CategoryRow
+      | undefined;
+    return updated ? this.mapCategory(updated) : null;
+  }
+
+  deleteCategory(categoryId: string, actorUserId: string): string | null {
+    const row = this.db.prepare('SELECT * FROM server_categories WHERE id = ?').get(categoryId) as
+      | CategoryRow
+      | undefined;
+    if (!row || !this.hasPermission(row.server_id, actorUserId, PERMISSIONS.MANAGE_CHANNELS)) return null;
+    // Channels fall back to the uncategorized group at the top of the sidebar
+    this.db.prepare('UPDATE channels SET category_id = NULL WHERE category_id = ?').run(categoryId);
+    this.db.prepare('DELETE FROM server_categories WHERE id = ?').run(categoryId);
+    return row.server_id;
+  }
+
+  /**
+   * Owner-only channel edit (name/topic/category). Passing categoryId=null
+   * moves the channel back to the uncategorized group.
+   */
+  updateChannel(
+    channelId: string,
+    actorUserId: string,
+    patch: {
+      name?: string;
+      topic?: string;
+      categoryId?: string | null;
+      slowmodeSeconds?: number;
+      isStage?: boolean;
+      isLocked?: boolean;
+    }
+  ): Channel | null {
+    const channel = this.getChannelById(channelId);
+    if (!channel || !channel.serverId) return null;
+    if (!this.hasPermission(channel.serverId, actorUserId, PERMISSIONS.MANAGE_CHANNELS)) return null;
+
+    if (patch.categoryId !== undefined && patch.categoryId !== null) {
+      const cat = this.db
+        .prepare('SELECT server_id FROM server_categories WHERE id = ?')
+        .get(patch.categoryId) as { server_id: string } | undefined;
+      if (!cat || cat.server_id !== channel.serverId) return null;
+    }
+
+    const name =
+      patch.name !== undefined
+        ? channel.type === 'text'
+          ? patch.name.trim().toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-_]/g, '') || channel.name
+          : patch.name.trim() || channel.name
+        : channel.name;
+    const topic = patch.topic !== undefined ? patch.topic : channel.topic;
+    const categoryId = patch.categoryId !== undefined ? patch.categoryId : channel.categoryId;
+    const slowmodeSeconds =
+      patch.slowmodeSeconds !== undefined
+        ? Math.max(0, Math.min(21600, Math.floor(patch.slowmodeSeconds)))
+        : channel.slowmodeSeconds;
+    const isStage =
+      patch.isStage !== undefined ? (channel.type === 'voice' && patch.isStage ? 1 : 0) : channel.isStage ? 1 : 0;
+    const isLocked =
+      patch.isLocked !== undefined ? (patch.isLocked ? 1 : 0) : channel.isLocked ? 1 : 0;
+
+    this.db
+      .prepare(
+        'UPDATE channels SET name = ?, topic = ?, category_id = ?, slowmode_seconds = ?, is_stage = ?, is_locked = ? WHERE id = ?'
+      )
+      .run(name, topic, categoryId, slowmodeSeconds, isStage, isLocked, channelId);
+    return this.getChannelById(channelId);
+  }
+
+  // ---- Roles & Permissions ----
+
+  private getRoleRow(roleId: string): RoleRow | null {
+    const row = this.db.prepare('SELECT * FROM server_roles WHERE id = ?').get(roleId) as
+      | RoleRow
+      | undefined;
+    return row ?? null;
+  }
+
+  createRole(
+    serverId: string,
+    params: { name: string; color?: string; permissions: number },
+    actorUserId: string
+  ): ServerRole | null {
+    if (!this.hasPermission(serverId, actorUserId, PERMISSIONS.MANAGE_SERVER)) return null;
+    const name = params.name.trim();
+    if (!name) return null;
+    const countRow = this.db
+      .prepare('SELECT COUNT(*) AS count FROM server_roles WHERE server_id = ?')
+      .get(serverId) as { count: number };
+    const id = randomUUID();
+    this.db
+      .prepare(
+        `INSERT INTO server_roles (id, server_id, name, color, position, permissions, is_default, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?)`
+      )
+      .run(
+        id,
+        serverId,
+        name.slice(0, 32),
+        params.color?.trim() || '#99aab5',
+        countRow.count,
+        params.permissions & ALL_PERMISSIONS,
+        Date.now()
+      );
+    const row = this.getRoleRow(id);
+    return row ? this.mapRole(row) : null;
+  }
+
+  updateRole(
+    roleId: string,
+    actorUserId: string,
+    patch: { name?: string; color?: string; permissions?: number }
+  ): ServerRole | null {
+    const row = this.getRoleRow(roleId);
+    if (!row) return null;
+    if (!this.hasPermission(row.server_id, actorUserId, PERMISSIONS.MANAGE_SERVER)) return null;
+    const name = patch.name !== undefined ? patch.name.trim().slice(0, 32) || row.name : row.name;
+    const color = patch.color !== undefined ? patch.color.trim() || row.color : row.color;
+    const permissions =
+      patch.permissions !== undefined ? patch.permissions & ALL_PERMISSIONS : row.permissions;
+    this.db
+      .prepare('UPDATE server_roles SET name = ?, color = ?, permissions = ? WHERE id = ?')
+      .run(name, color, permissions, roleId);
+    const updated = this.getRoleRow(roleId);
+    return updated ? this.mapRole(updated) : null;
+  }
+
+  deleteRole(roleId: string, actorUserId: string): string | null {
+    const row = this.getRoleRow(roleId);
+    if (!row) return null;
+    if (row.is_default) return null;
+    if (!this.hasPermission(row.server_id, actorUserId, PERMISSIONS.MANAGE_SERVER)) return null;
+    this.db.prepare('DELETE FROM member_roles WHERE role_id = ?').run(roleId);
+    this.db.prepare('DELETE FROM channel_permission_overrides WHERE role_id = ?').run(roleId);
+    this.db.prepare('DELETE FROM server_roles WHERE id = ?').run(roleId);
+    return row.server_id;
+  }
+
+  setMemberRoles(serverId: string, targetUserId: string, roleIds: string[], actorUserId: string): boolean {
+    if (!this.hasPermission(serverId, actorUserId, PERMISSIONS.MANAGE_SERVER)) return false;
+    if (!this.isServerMember(serverId, targetUserId)) return false;
+    const valid: string[] = [];
+    for (const roleId of roleIds) {
+      const role = this.getRoleRow(roleId);
+      if (role && role.server_id === serverId && !role.is_default && !valid.includes(roleId)) {
+        valid.push(roleId);
+      }
+    }
+    this.db.prepare('DELETE FROM member_roles WHERE server_id = ? AND user_id = ?').run(serverId, targetUserId);
+    for (const roleId of valid) {
+      this.db
+        .prepare('INSERT OR IGNORE INTO member_roles (server_id, user_id, role_id) VALUES (?, ?, ?)')
+        .run(serverId, targetUserId, roleId);
+    }
+    return true;
+  }
+
+  /** Set (or clear, when allowed=null) a per-channel permission override for a role. */
+  setChannelPermissionOverride(
+    channelId: string,
+    roleId: string,
+    permission: number,
+    allowed: boolean | null,
+    actorUserId: string
+  ): boolean {
+    const channel = this.getChannelById(channelId);
+    if (!channel?.serverId) return false;
+    if (!this.hasPermission(channel.serverId, actorUserId, PERMISSIONS.MANAGE_CHANNELS)) return false;
+    const validBits = [1, 2, 4, 8, 16, 32];
+    if (!validBits.includes(permission)) return false;
+    const role = this.getRoleRow(roleId);
+    if (!role || role.server_id !== channel.serverId) return false;
+    if (allowed === null) {
+      this.db
+        .prepare('DELETE FROM channel_permission_overrides WHERE channel_id = ? AND role_id = ? AND permission = ?')
+        .run(channelId, roleId, permission);
+      return true;
+    }
+    this.db
+      .prepare(
+        `INSERT INTO channel_permission_overrides (channel_id, role_id, permission, allowed)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(channel_id, role_id, permission) DO UPDATE SET allowed = excluded.allowed`
+      )
+      .run(channelId, roleId, permission, allowed ? 1 : 0);
+    return true;
   }
 
   getChannelById(channelId: string): Channel | null {
@@ -747,7 +1383,9 @@ export class UnicornDatabase {
       return Boolean(row);
     }
     if (!channel.serverId) return false;
-    return this.isServerMember(channel.serverId, userId);
+    if (!this.isServerMember(channel.serverId, userId)) return false;
+    // Per-channel View permission can hide a channel from specific roles
+    return this.hasPermission(channel.serverId, userId, PERMISSIONS.VIEW_CHANNELS, channelId);
   }
 
   // ---- Messages & Reactions ----

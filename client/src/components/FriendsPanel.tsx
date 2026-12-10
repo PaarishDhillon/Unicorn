@@ -1,14 +1,77 @@
-import { useState } from 'react';
-import { Check, MessageSquare, PhoneCall, UserPlus, Users, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Ban, Check, MessageSquare, PhoneCall, UserMinus, UserPlus, Users, X } from 'lucide-react';
+import type { PublicUser } from '@unicorn/shared';
 import { api } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
 import { Avatar } from './Avatar';
 
 export function FriendsPanel() {
-  const { friends, refreshWorkspace, selectChannel, startDirectCall, showToast } = useAppStore();
-  const [tab, setTab] = useState<'online' | 'all' | 'pending' | 'add'>('online');
+  const { friends, refreshWorkspace, selectChannel, startDirectCall, openUserProfile, openUserContextMenu, showToast } =
+    useAppStore();
+  const [tab, setTab] = useState<'online' | 'all' | 'pending' | 'add' | 'blocked'>('online');
   const [friendUsername, setFriendUsername] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [blockedUsers, setBlockedUsers] = useState<PublicUser[]>([]);
+  const [confirmKey, setConfirmKey] = useState<string | null>(null);
+
+  async function fetchBlocked() {
+    try {
+      const { users } = await api.listBlocked();
+      setBlockedUsers(users);
+    } catch {
+      // Blocked list is best-effort; ignore failures
+    }
+  }
+
+  useEffect(() => {
+    void fetchBlocked();
+  }, []);
+
+  // Two-click confirm for destructive actions (remove/block): first click
+  // arms the button for 3s, second click executes.
+  function armOrRun(key: string, action: () => void) {
+    if (confirmKey === key) {
+      setConfirmKey(null);
+      action();
+      return;
+    }
+    setConfirmKey(key);
+    window.setTimeout(() => {
+      setConfirmKey((cur) => (cur === key ? null : cur));
+    }, 3000);
+  }
+
+  async function handleRemoveFriend(peerId: string) {
+    try {
+      await api.removeFriend(peerId);
+      await refreshWorkspace();
+      showToast('Friend removed');
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    }
+  }
+
+  async function handleBlockUser(peerId: string) {
+    try {
+      await api.blockUser(peerId);
+      await refreshWorkspace();
+      await fetchBlocked();
+      showToast('User blocked');
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    }
+  }
+
+  async function handleUnblockUser(peerId: string) {
+    try {
+      await api.unblockUser(peerId);
+      await refreshWorkspace();
+      await fetchBlocked();
+      showToast('User unblocked');
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    }
+  }
 
   const accepted = friends.filter((f) => f.status === 'accepted');
   const online = accepted.filter((f) => f.user.presence !== 'offline');
@@ -19,7 +82,7 @@ export function FriendsPanel() {
     if (!friendUsername.trim()) return;
     setSubmitting(true);
     try {
-      await api.sendFriendRequest(friendUsername.trim());
+      await api.sendFriendRequest(friendUsername.trim().replace(/^@+/, ''));
       setFriendUsername('');
       await refreshWorkspace();
       showToast('Friend request sent!');
@@ -70,7 +133,8 @@ export function FriendsPanel() {
             [
               ['online', `Online (${online.length})`],
               ['all', `All (${accepted.length})`],
-              ['pending', `Pending (${pending.length})`]
+              ['pending', `Pending (${pending.length})`],
+              ['blocked', `Blocked (${blockedUsers.length})`]
             ] as const
           ).map(([key, label]) => (
             <button
@@ -102,11 +166,44 @@ export function FriendsPanel() {
       </header>
 
       <div className="flex-1 overflow-y-auto p-6">
-        {tab === 'add' ? (
+        {tab === 'blocked' ? (
+          <div className="max-w-3xl space-y-2">
+            {blockedUsers.length === 0 && (
+              <div className="rounded-xl border border-white/5 bg-[#2b2d31] p-8 text-center text-sm text-[#949ba4]">
+                No blocked users. Blocked people cannot send you friend requests, DMs, or calls.
+              </div>
+            )}
+            {blockedUsers.map((blocked) => (
+              <div
+                key={blocked.id}
+                className="flex items-center justify-between rounded-xl border border-white/5 bg-[#2b2d31]/60 px-4 py-3 hover:bg-[#383a40]"
+              >
+                <div className="flex items-center gap-3">
+                  <Avatar user={blocked} size="md" />
+                  <div>
+                    <div className="text-sm font-semibold text-white">
+                      {blocked.displayName}{' '}
+                      <span className="text-xs font-normal text-[#949ba4]">@{blocked.username}</span>
+                    </div>
+                    <div className="text-xs text-[#949ba4]">Blocked</div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleUnblockUser(blocked.id)}
+                  title="Unblock"
+                  className="rounded-full bg-[#232428] px-3 py-1.5 text-xs font-semibold text-[#b5bac1] hover:text-white cursor-pointer"
+                >
+                  Unblock
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : tab === 'add' ? (
           <div className="max-w-lg">
             <h3 className="text-base font-bold uppercase tracking-wide text-white">Add Friend</h3>
             <p className="mt-1 text-sm text-[#949ba4]">
-              Enter a friend&apos;s username registered on this Unicorn server.
+              Enter a friend&apos;s username or display name registered on this Unicorn server.
             </p>
             <form onSubmit={(e) => void handleAddFriend(e)} className="mt-4 flex gap-2">
               <input
@@ -141,8 +238,16 @@ export function FriendsPanel() {
               <div
                 key={entry.id}
                 className="flex items-center justify-between rounded-xl border border-white/5 bg-[#2b2d31]/60 px-4 py-3 hover:bg-[#383a40]"
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  openUserContextMenu(entry.user.id, e.clientX, e.clientY);
+                }}
               >
-                <div className="flex items-center gap-3">
+                <div
+                  className="flex cursor-pointer items-center gap-3"
+                  onClick={() => openUserProfile(entry.user.id)}
+                  title="View Profile"
+                >
                   <Avatar user={entry.user} size="md" />
                   <div>
                     <div className="text-sm font-semibold text-white">
@@ -179,6 +284,42 @@ export function FriendsPanel() {
                         className="rounded-full bg-[#232428] p-2 text-[#23a55a] hover:bg-[#23a55a] hover:text-white cursor-pointer"
                       >
                         <PhoneCall className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          armOrRun(`${entry.id}:remove`, () => void handleRemoveFriend(entry.user.id))
+                        }
+                        title="Remove Friend"
+                        className={`rounded-full p-2 cursor-pointer ${
+                          confirmKey === `${entry.id}:remove`
+                            ? 'bg-[#f23f43] text-white'
+                            : 'bg-[#232428] text-[#b5bac1] hover:text-[#f23f43]'
+                        }`}
+                      >
+                        {confirmKey === `${entry.id}:remove` ? (
+                          <span className="px-1 text-[11px] font-bold">Sure?</span>
+                        ) : (
+                          <UserMinus className="h-4 w-4" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          armOrRun(`${entry.id}:block`, () => void handleBlockUser(entry.user.id))
+                        }
+                        title="Block User"
+                        className={`rounded-full p-2 cursor-pointer ${
+                          confirmKey === `${entry.id}:block`
+                            ? 'bg-[#f23f43] text-white'
+                            : 'bg-[#232428] text-[#b5bac1] hover:text-[#f23f43]'
+                        }`}
+                      >
+                        {confirmKey === `${entry.id}:block` ? (
+                          <span className="px-1 text-[11px] font-bold">Sure?</span>
+                        ) : (
+                          <Ban className="h-4 w-4" />
+                        )}
                       </button>
                     </>
                   ) : entry.status === 'pending_incoming' ? (

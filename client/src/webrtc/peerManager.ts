@@ -958,6 +958,10 @@ export class UnicornPeerManager {
       const stream = ev.streams[0] ?? new MediaStream([ev.track]);
       if (kind === 'voice') {
         audioEngine.attachRemoteVoice(remoteUserId, stream);
+        // If the sender unmutes later, make sure local playback is running
+        ev.track.addEventListener('unmute', () => {
+          audioEngine.resumeRemoteVoice(remoteUserId);
+        });
       } else {
         this.remoteScreenStreams.set(remoteUserId, stream);
         this.onRemoteScreensChange?.(new Map(this.remoteScreenStreams));

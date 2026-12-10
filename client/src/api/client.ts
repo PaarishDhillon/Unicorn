@@ -9,7 +9,9 @@ import type {
   PublicUser,
   RegistrationPolicy,
   Server,
+  ServerCategory,
   ServerDetail,
+  ServerRole,
   ServerNetworkInfo,
   VoiceParticipant
 } from '@unicorn/shared';
@@ -145,7 +147,6 @@ export class UnicornApiClient {
     username: string;
     displayName?: string;
     password: string;
-    passcode?: string;
   }): Promise<{ token: string; user: PublicUser }> {
     return this.request('/api/auth/register', {
       method: 'POST',
@@ -172,6 +173,7 @@ export class UnicornApiClient {
     displayName?: string;
     statusText?: string;
     presence?: Exclude<PresenceStatus, 'offline'>;
+    bannerUrl?: string | null;
   }): Promise<{ user: PublicUser }> {
     return this.request('/api/users/me', {
       method: 'PATCH',
@@ -195,6 +197,31 @@ export class UnicornApiClient {
       method: 'POST',
       body: JSON.stringify({ accept })
     });
+  }
+
+  removeFriend(peerId: string): Promise<{ ok: boolean }> {
+    return this.request('/api/friends/remove', {
+      method: 'POST',
+      body: JSON.stringify({ peerId })
+    });
+  }
+
+  blockUser(peerId: string): Promise<{ ok: boolean }> {
+    return this.request('/api/friends/block', {
+      method: 'POST',
+      body: JSON.stringify({ peerId })
+    });
+  }
+
+  unblockUser(peerId: string): Promise<{ ok: boolean }> {
+    return this.request('/api/friends/unblock', {
+      method: 'POST',
+      body: JSON.stringify({ peerId })
+    });
+  }
+
+  listBlocked(): Promise<{ users: PublicUser[] }> {
+    return this.request('/api/friends/blocked');
   }
 
   listDmThreads(): Promise<{ threads: DmThread[] }> {
@@ -229,6 +256,13 @@ export class UnicornApiClient {
     });
   }
 
+  addMemberToServer(serverId: string, userId: string): Promise<{ ok: boolean }> {
+    return this.request(`/api/servers/${serverId}/members`, {
+      method: 'POST',
+      body: JSON.stringify({ userId })
+    });
+  }
+
   regenerateInvite(serverId: string): Promise<{ server: Server }> {
     return this.request(`/api/servers/${serverId}/invite/regenerate`, {
       method: 'POST'
@@ -237,10 +271,103 @@ export class UnicornApiClient {
 
   createChannel(
     serverId: string,
-    payload: { name: string; topic?: string; type: 'text' | 'voice' }
+    payload: {
+      name: string;
+      topic?: string;
+      type: 'text' | 'voice';
+      categoryId?: string | null;
+      slowmodeSeconds?: number;
+      isStage?: boolean;
+      isLocked?: boolean;
+    }
   ): Promise<{ channel: Channel }> {
     return this.request(`/api/servers/${serverId}/channels`, {
       method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  }
+
+  createCategory(serverId: string, name: string): Promise<{ category: ServerCategory }> {
+    return this.request(`/api/servers/${serverId}/categories`, {
+      method: 'POST',
+      body: JSON.stringify({ name })
+    });
+  }
+
+  renameCategory(
+    serverId: string,
+    categoryId: string,
+    name: string
+  ): Promise<{ category: ServerCategory }> {
+    return this.request(`/api/servers/${serverId}/categories/${categoryId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name })
+    });
+  }
+
+  deleteCategory(serverId: string, categoryId: string): Promise<{ ok: boolean }> {
+    return this.request(`/api/servers/${serverId}/categories/${categoryId}`, {
+      method: 'DELETE'
+    });
+  }
+
+  updateChannel(
+    channelId: string,
+    payload: {
+      name?: string;
+      topic?: string;
+      categoryId?: string | null;
+      slowmodeSeconds?: number;
+      isStage?: boolean;
+      isLocked?: boolean;
+    }
+  ): Promise<{ channel: Channel }> {
+    return this.request(`/api/channels/${channelId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload)
+    });
+  }
+
+  createRole(
+    serverId: string,
+    payload: { name: string; color?: string; permissions: number }
+  ): Promise<{ role: ServerRole }> {
+    return this.request(`/api/servers/${serverId}/roles`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  }
+
+  updateRole(
+    serverId: string,
+    roleId: string,
+    payload: { name?: string; color?: string; permissions?: number }
+  ): Promise<{ role: ServerRole }> {
+    return this.request(`/api/servers/${serverId}/roles/${roleId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload)
+    });
+  }
+
+  deleteRole(serverId: string, roleId: string): Promise<{ ok: boolean }> {
+    return this.request(`/api/servers/${serverId}/roles/${roleId}`, {
+      method: 'DELETE'
+    });
+  }
+
+  setMemberRoles(serverId: string, userId: string, roleIds: string[]): Promise<{ ok: boolean }> {
+    return this.request(`/api/servers/${serverId}/members/${userId}/roles`, {
+      method: 'POST',
+      body: JSON.stringify({ roleIds })
+    });
+  }
+
+  setChannelPermission(
+    channelId: string,
+    payload: { roleId: string; permission: number; allowed: boolean | null }
+  ): Promise<{ ok: boolean }> {
+    return this.request(`/api/channels/${channelId}/permissions`, {
+      method: 'PUT',
       body: JSON.stringify(payload)
     });
   }

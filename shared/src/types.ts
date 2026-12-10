@@ -1,4 +1,4 @@
-export type PresenceStatus = 'online' | 'idle' | 'dnd' | 'offline';
+export type PresenceStatus = 'online' | 'idle' | 'dnd' | 'invisible' | 'offline';
 
 export interface PublicUser {
   id: string;
@@ -6,6 +6,7 @@ export interface PublicUser {
   displayName: string;
   avatarColor: string;
   avatarUrl: string | null;
+  bannerUrl: string | null;
   statusText: string;
   presence: PresenceStatus;
   createdAt: number;
@@ -29,6 +30,17 @@ export interface Channel {
   topic: string;
   type: ChannelType;
   position: number;
+  categoryId: string | null;
+  slowmodeSeconds: number;
+  isStage: boolean;
+  isLocked: boolean;
+}
+
+export interface ServerCategory {
+  id: string;
+  serverId: string;
+  name: string;
+  position: number;
 }
 
 export interface DmThread {
@@ -51,6 +63,28 @@ export interface ServerDetail {
   server: Server;
   channels: Channel[];
   members: PublicUser[];
+  categories?: ServerCategory[];
+  roles?: ServerRole[];
+  /** userId -> assigned (non-default) role IDs */
+  memberRoles?: Record<string, string[]>;
+  channelOverrides?: ChannelPermissionOverride[];
+}
+
+export interface ServerRole {
+  id: string;
+  serverId: string;
+  name: string;
+  color: string;
+  position: number;
+  permissions: number;
+  isDefault: boolean;
+}
+
+export interface ChannelPermissionOverride {
+  channelId: string;
+  roleId: string;
+  permission: number;
+  allowed: boolean;
 }
 
 export interface Attachment {
@@ -120,6 +154,8 @@ export interface VoiceParticipant {
   speaking: boolean;
   streaming: boolean;
   streamMeta: StreamMetadata | null;
+  /** Stage channels only: speakers may talk/stream, audience is muted. Null in normal voice. */
+  stageRole: 'speaker' | 'audience' | null;
 }
 
 export interface DirectCallState {
@@ -173,6 +209,7 @@ export interface ServerNetworkInfo {
 export interface RegistrationPolicy {
   requiresPasscode: boolean;
   isFirstUser: boolean;
+  googleEnabled?: boolean;
 }
 
 export interface HostSecuritySettings {
@@ -285,6 +322,11 @@ export interface ClientToServerEvents {
   ) => void;
   'voice:leave': () => void;
   'voice:state': (payload: { muted: boolean; deafened: boolean; speaking: boolean }) => void;
+  'stage:promote': (payload: { targetUserId: string; speaker: boolean }) => void;
+  'voice:move': (
+    payload: { targetUserId: string; toChannelId: string },
+    ack?: (res: { ok: boolean; error?: string }) => void
+  ) => void;
 
   'stream:start': (
     config: StreamQualityConfig & { actualWidth?: number; actualHeight?: number }
@@ -333,6 +375,8 @@ export interface ServerToClientEvents {
   'voice:user-joined': (participant: VoiceParticipant) => void;
   'voice:user-left': (payload: { channelId: string; userId: string }) => void;
   'voice:user-updated': (participant: VoiceParticipant) => void;
+  'stage:role-changed': (payload: { channelId: string; role: 'speaker' | 'audience' }) => void;
+  'voice:moved': (payload: { channelId: string; movedBy: string }) => void;
 
   'stream:started': (meta: StreamMetadata) => void;
   'stream:updated': (meta: StreamMetadata) => void;

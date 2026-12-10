@@ -1,7 +1,17 @@
 import { useEffect, useState } from 'react';
 import { Check, Copy, Hash, RefreshCw, ShieldCheck, Volume2, X } from 'lucide-react';
+import { PERMISSION_OPTIONS, PERMISSIONS } from '@unicorn/shared';
 import { api } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
+
+const SLOWMODE_OPTIONS = [
+  { value: 0, label: 'Off' },
+  { value: 5, label: '5 seconds' },
+  { value: 15, label: '15 seconds' },
+  { value: 30, label: '30 seconds' },
+  { value: 60, label: '1 minute' },
+  { value: 300, label: '5 minutes' }
+] as const;
 
 export function ServerModals() {
   const {
@@ -11,6 +21,8 @@ export function ServerModals() {
     activeServerId,
     serverNetworkInfo,
     hostSecurity,
+    channelSettingsId,
+    createChannelCategoryId,
     setActiveModal,
     refreshWorkspace,
     refreshServerInfo,
@@ -28,18 +40,93 @@ export function ServerModals() {
   const [nameInput, setNameInput] = useState('');
   const [topicInput, setTopicInput] = useState('');
   const [channelType, setChannelType] = useState<'text' | 'voice'>('text');
+  const [channelCategoryId, setChannelCategoryId] = useState<string>('');
+  const [categoryInput, setCategoryInput] = useState('');
+  const [settingsName, setSettingsName] = useState('');
+  const [settingsTopic, setSettingsTopic] = useState('');
+  const [settingsCategoryId, setSettingsCategoryId] = useState<string>('');
+  const [createSlowmode, setCreateSlowmode] = useState(0);
+  const [settingsSlowmode, setSettingsSlowmode] = useState(0);
+  const [createIsStage, setCreateIsStage] = useState(false);
+  const [settingsIsStage, setSettingsIsStage] = useState(false);
+  const [createIsLocked, setCreateIsLocked] = useState(false);
+  const [settingsIsLocked, setSettingsIsLocked] = useState(false);
+  const [roleDrafts, setRoleDrafts] = useState<
+    Record<string, { name: string; color: string; permissions: number }>
+  >({});
+  const [newRoleName, setNewRoleName] = useState('');
+  const [newRoleColor, setNewRoleColor] = useState('#5865f2');
+  const [newRolePerms, setNewRolePerms] = useState(
+    PERMISSIONS.VIEW_CHANNELS | PERMISSIONS.SEND_MESSAGES | PERMISSIONS.CONNECT_VOICE | PERMISSIONS.STREAM
+  );
+  const [confirmDeleteRoleId, setConfirmDeleteRoleId] = useState<string | null>(null);
+  const [confirmDeleteChannel, setConfirmDeleteChannel] = useState(false);
   const [inviteInput, setInviteInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
+
+  // When the create-channel modal opens, prefill its category (sidebar "+" per category)
+  useEffect(() => {
+    if (activeModal === 'createChannel') {
+      setChannelCategoryId(createChannelCategoryId ?? '');
+    }
+  }, [activeModal, createChannelCategoryId]);
+
+  // When channel settings opens, load the target channel's current values
+  useEffect(() => {
+    if (activeModal !== 'channelSettings' || !channelSettingsId) return;
+    const ch = servers.flatMap((s) => s.channels).find((c) => c.id === channelSettingsId);
+    if (ch) {
+      setSettingsName(ch.name);
+      setSettingsTopic(ch.topic);
+      setSettingsCategoryId(ch.categoryId ?? '');
+      setSettingsSlowmode(ch.slowmodeSeconds ?? 0);
+      setSettingsIsStage(ch.isStage ?? false);
+      setSettingsIsLocked(ch.isLocked ?? false);
+      setConfirmDeleteChannel(false);
+    }
+  }, [activeModal, channelSettingsId, servers]);
+
+  // When server settings opens, snapshot role drafts from server detail
+  useEffect(() => {
+    if (activeModal !== 'serverSettings') return;
+    const detail = servers.find((s) => s.server.id === activeServerId);
+    if (detail?.roles) {
+      const drafts: Record<string, { name: string; color: string; permissions: number }> = {};
+      for (const r of detail.roles) {
+        drafts[r.id] = { name: r.name, color: r.color, permissions: r.permissions };
+      }
+      setRoleDrafts(drafts);
+      setConfirmDeleteRoleId(null);
+    }
+    // Runs on open only; refreshes while editing would clobber drafts
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeModal, activeServerId]);
 
   if (
     activeModal !== 'createServer' &&
     activeModal !== 'joinServer' &&
     activeModal !== 'createChannel' &&
+    activeModal !== 'createCategory' &&
+    activeModal !== 'channelSettings' &&
+    activeModal !== 'serverSettings' &&
     activeModal !== 'invite'
   ) {
     return null;
   }
+
+  const settingsChannel = channelSettingsId
+    ? (servers.flatMap((s) => s.channels).find((c) => c.id === channelSettingsId) ?? null)
+    : null;
+  const activeServerDetail = servers.find((s) => s.server.id === activeServerId) ?? null;
+  const activeCategories = activeServerDetail?.categories ?? [];
+  const settingsServerDetail = settingsChannel?.serverId
+    ? (servers.find((s) => s.server.id === settingsChannel.serverId) ?? null)
+    : null;
+  const channelRoles = settingsServerDetail?.roles ?? [];
+  const channelOverrides = (settingsServerDetail?.channelOverrides ?? []).filter(
+    (o) => o.channelId === settingsChannel?.id
+  );
 
   const currentServer = servers.find((s) => s.server.id === activeServerId)?.server ?? null;
 
@@ -85,7 +172,11 @@ export function ServerModals() {
       const { channel } = await api.createChannel(activeServerId, {
         name: nameInput.trim(),
         topic: topicInput.trim(),
-        type: channelType
+        type: channelType,
+        categoryId: channelCategoryId || null,
+        slowmodeSeconds: channelType === 'text' ? createSlowmode : 0,
+        isStage: channelType === 'voice' ? createIsStage : false,
+        isLocked: createIsLocked
       });
       await refreshWorkspace();
       if (channel.type === 'text') {
@@ -97,6 +188,143 @@ export function ServerModals() {
       showToast((err as Error).message, 'error');
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleCreateCategory(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeServerId || !categoryInput.trim()) return;
+    setSubmitting(true);
+    try {
+      const { category } = await api.createCategory(activeServerId, categoryInput.trim());
+      await refreshWorkspace();
+      setCategoryInput('');
+      setActiveModal(null);
+      showToast(`Created category ${category.name}`);
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleSaveChannelSettings(e: React.FormEvent) {
+    e.preventDefault();
+    if (!settingsChannel) return;
+    setSubmitting(true);
+    try {
+      await api.updateChannel(settingsChannel.id, {
+        name: settingsName.trim() || undefined,
+        topic: settingsTopic,
+        categoryId: settingsCategoryId || null,
+        slowmodeSeconds: settingsSlowmode,
+        isStage: settingsIsStage,
+        isLocked: settingsIsLocked
+      });
+      await refreshWorkspace();
+      setActiveModal(null);
+      showToast('Channel updated');
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleDeleteChannel() {
+    if (!settingsChannel) return;
+    setSubmitting(true);
+    try {
+      await api.deleteChannel(settingsChannel.id);
+      await refreshWorkspace();
+      setActiveModal(null);
+      showToast('Channel deleted');
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleCreateRole(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeServerId || !newRoleName.trim()) return;
+    setSubmitting(true);
+    try {
+      await api.createRole(activeServerId, {
+        name: newRoleName.trim(),
+        color: newRoleColor,
+        permissions: newRolePerms
+      });
+      await refreshWorkspace();
+      setNewRoleName('');
+      showToast('Role created');
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleSaveRole(roleId: string) {
+    if (!activeServerId) return;
+    const draft = roleDrafts[roleId];
+    if (!draft) return;
+    setSubmitting(true);
+    try {
+      await api.updateRole(activeServerId, roleId, draft);
+      await refreshWorkspace();
+      showToast('Role saved');
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleDeleteRole(roleId: string) {
+    if (!activeServerId) return;
+    setSubmitting(true);
+    try {
+      await api.deleteRole(activeServerId, roleId);
+      await refreshWorkspace();
+      showToast('Role deleted');
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleToggleMemberRole(userId: string, roleId: string) {
+    if (!activeServerId || !activeServerDetail) return;
+    const current = activeServerDetail.memberRoles?.[userId] ?? [];
+    const next = current.includes(roleId)
+      ? current.filter((r) => r !== roleId)
+      : [...current, roleId];
+    try {
+      await api.setMemberRoles(activeServerId, userId, next);
+      await refreshWorkspace();
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    }
+  }
+
+  async function handleSetChannelOverride(
+    roleId: string,
+    permission: number,
+    value: 'inherit' | 'allow' | 'deny'
+  ) {
+    if (!settingsChannel) return;
+    try {
+      await api.setChannelPermission(settingsChannel.id, {
+        roleId,
+        permission,
+        allowed: value === 'inherit' ? null : value === 'allow'
+      });
+      await refreshWorkspace();
+    } catch (err) {
+      showToast((err as Error).message, 'error');
     }
   }
 
@@ -119,12 +347,19 @@ export function ServerModals() {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
-      <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#2b2d31] p-6 shadow-2xl">
+      <div
+        className={`w-full rounded-2xl border border-white/10 bg-[#2b2d31] p-6 shadow-2xl ${
+          activeModal === 'serverSettings' ? 'max-w-3xl max-h-[88vh] overflow-y-auto' : 'max-w-md'
+        }`}
+      >
         <div className="mb-4 flex items-center justify-between">
           <h3 className="text-lg font-bold text-white">
             {activeModal === 'createServer' && 'Create a Server'}
             {activeModal === 'joinServer' && 'Join a Server'}
             {activeModal === 'createChannel' && 'Create Channel'}
+            {activeModal === 'createCategory' && 'Create Category'}
+            {activeModal === 'channelSettings' && 'Channel Settings'}
+            {activeModal === 'serverSettings' && 'Server Settings — Roles'}
             {activeModal === 'invite' && `Invite Friends to ${currentServer?.name ?? 'Server'}`}
           </h3>
           <button
@@ -212,6 +447,55 @@ export function ServerModals() {
                 <Volume2 className="h-4 w-4" /> Voice &amp; Stream
               </button>
             </div>
+            {channelType === 'voice' && (
+              <button
+                type="button"
+                onClick={() => setCreateIsStage((v) => !v)}
+                className={`flex w-full items-center justify-between rounded-lg border px-3 py-2.5 text-sm cursor-pointer ${
+                  createIsStage
+                    ? 'border-[#5865f2] bg-[#5865f2]/20 text-white'
+                    : 'border-white/10 bg-[#1e1f22] text-[#b5bac1]'
+                }`}
+              >
+                <span className="text-left">
+                  <span className="block font-medium">Stage Channel</span>
+                  <span className="block text-xs opacity-80">
+                    Host promotes speakers; everyone else listens muted
+                  </span>
+                </span>
+                <span
+                  className={`relative h-5 w-9 shrink-0 rounded-full transition ${createIsStage ? 'bg-[#5865f2]' : 'bg-white/15'}`}
+                >
+                  <span
+                    className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${createIsStage ? 'left-[18px]' : 'left-0.5'}`}
+                  />
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setCreateIsLocked((v) => !v)}
+              className={`flex w-full items-center justify-between rounded-lg border px-3 py-2.5 text-sm cursor-pointer ${
+                createIsLocked
+                  ? 'border-[#f0b232] bg-[#f0b232]/15 text-white'
+                  : 'border-white/10 bg-[#1e1f22] text-[#b5bac1]'
+              }`}
+            >
+              <span className="text-left">
+                <span className="block font-medium">Lock Channel</span>
+                <span className="block text-xs opacity-80">
+                  Only managers can {channelType === 'voice' ? 'join' : 'send messages'} — everyone
+                  can still see it
+                </span>
+              </span>
+              <span
+                className={`relative h-5 w-9 shrink-0 rounded-full transition ${createIsLocked ? 'bg-[#f0b232]' : 'bg-white/15'}`}
+              >
+                <span
+                  className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${createIsLocked ? 'left-[18px]' : 'left-0.5'}`}
+                />
+              </span>
+            </button>
             <div>
               <label className="mb-1 block text-xs font-bold uppercase text-[#b5bac1]">
                 Channel Name
@@ -237,6 +521,43 @@ export function ServerModals() {
                 className="w-full rounded-lg bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
               />
             </div>
+            {channelType === 'text' && (
+              <div>
+                <label className="mb-1 block text-xs font-bold uppercase text-[#b5bac1]">
+                  Slowmode
+                </label>
+                <select
+                  value={createSlowmode}
+                  onChange={(e) => setCreateSlowmode(Number(e.target.value))}
+                  className="w-full rounded-lg bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
+                >
+                  {SLOWMODE_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            {activeCategories.length > 0 && (
+              <div>
+                <label className="mb-1 block text-xs font-bold uppercase text-[#b5bac1]">
+                  Category
+                </label>
+                <select
+                  value={channelCategoryId}
+                  onChange={(e) => setChannelCategoryId(e.target.value)}
+                  className="w-full rounded-lg bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
+                >
+                  <option value="">No category</option>
+                  {activeCategories.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <button
               type="submit"
               disabled={submitting}
@@ -245,6 +566,421 @@ export function ServerModals() {
               Create Channel
             </button>
           </form>
+        )}
+
+        {activeModal === 'createCategory' && (
+          <form onSubmit={(e) => void handleCreateCategory(e)} className="space-y-4">
+            <div>
+              <label className="mb-1 block text-xs font-bold uppercase text-[#b5bac1]">
+                Category Name
+              </label>
+              <input
+                type="text"
+                required
+                value={categoryInput}
+                onChange={(e) => setCategoryInput(e.target.value)}
+                placeholder="e.g. Game Night"
+                className="w-full rounded-lg bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
+              />
+              <p className="mt-1.5 text-xs text-[#949ba4]">
+                Channels you move into this category will be grouped under it in the sidebar.
+                Deleting a category keeps its channels (they become uncategorized).
+              </p>
+            </div>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full rounded-lg bg-[#5865f2] py-2.5 text-sm font-semibold text-white hover:bg-[#4752c4] cursor-pointer"
+            >
+              Create Category
+            </button>
+          </form>
+        )}
+
+        {activeModal === 'channelSettings' && settingsChannel && (
+          <form onSubmit={(e) => void handleSaveChannelSettings(e)} className="space-y-4">
+            <div>
+              <label className="mb-1 block text-xs font-bold uppercase text-[#b5bac1]">
+                Channel Name
+              </label>
+              <input
+                type="text"
+                required
+                value={settingsName}
+                onChange={(e) => setSettingsName(e.target.value)}
+                className="w-full rounded-lg bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-bold uppercase text-[#b5bac1]">
+                Topic
+              </label>
+              <input
+                type="text"
+                value={settingsTopic}
+                onChange={(e) => setSettingsTopic(e.target.value)}
+                className="w-full rounded-lg bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-bold uppercase text-[#b5bac1]">
+                Category
+              </label>
+              <select
+                value={settingsCategoryId}
+                onChange={(e) => setSettingsCategoryId(e.target.value)}
+                className="w-full rounded-lg bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
+              >
+                <option value="">No category</option>
+                {activeCategories.map((cat) => (
+                  <option key={cat.id} value={cat.id}>
+                    {cat.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {settingsChannel.type === 'text' && (
+              <div>
+                <label className="mb-1 block text-xs font-bold uppercase text-[#b5bac1]">
+                  Slowmode
+                </label>
+                <select
+                  value={settingsSlowmode}
+                  onChange={(e) => setSettingsSlowmode(Number(e.target.value))}
+                  className="w-full rounded-lg bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
+                >
+                  {SLOWMODE_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1.5 text-xs text-[#949ba4]">
+                  Members must wait this long between messages. The server owner is exempt.
+                </p>
+              </div>
+            )}
+            {settingsChannel.type === 'voice' && (
+              <button
+                type="button"
+                onClick={() => setSettingsIsStage((v) => !v)}
+                className={`flex w-full items-center justify-between rounded-lg border px-3 py-2.5 text-sm cursor-pointer ${
+                  settingsIsStage
+                    ? 'border-[#5865f2] bg-[#5865f2]/20 text-white'
+                    : 'border-white/10 bg-[#1e1f22] text-[#b5bac1]'
+                }`}
+              >
+                <span className="text-left">
+                  <span className="block font-medium">Stage Channel</span>
+                  <span className="block text-xs opacity-80">
+                    Host promotes speakers; everyone else listens muted
+                  </span>
+                </span>
+                <span
+                  className={`relative h-5 w-9 shrink-0 rounded-full transition ${settingsIsStage ? 'bg-[#5865f2]' : 'bg-white/15'}`}
+                >
+                  <span
+                    className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${settingsIsStage ? 'left-[18px]' : 'left-0.5'}`}
+                  />
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSettingsIsLocked((v) => !v)}
+              className={`flex w-full items-center justify-between rounded-lg border px-3 py-2.5 text-sm cursor-pointer ${
+                settingsIsLocked
+                  ? 'border-[#f0b232] bg-[#f0b232]/15 text-white'
+                  : 'border-white/10 bg-[#1e1f22] text-[#b5bac1]'
+              }`}
+            >
+              <span className="text-left">
+                <span className="block font-medium">Lock Channel</span>
+                <span className="block text-xs opacity-80">
+                  Only managers can {settingsChannel.type === 'voice' ? 'join' : 'send messages'} —
+                  everyone can still see it
+                </span>
+              </span>
+              <span
+                className={`relative h-5 w-9 shrink-0 rounded-full transition ${settingsIsLocked ? 'bg-[#f0b232]' : 'bg-white/15'}`}
+              >
+                <span
+                  className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${settingsIsLocked ? 'left-[18px]' : 'left-0.5'}`}
+                />
+              </span>
+            </button>
+            <div className="space-y-2 border-t border-white/10 pt-4">
+              <div className="text-xs font-bold uppercase text-[#b5bac1]">Channel Permissions</div>
+              <p className="text-xs text-[#949ba4]">
+                Per-role overrides for this channel. An explicit allow beats a deny. Changes apply immediately.
+              </p>
+              {(settingsChannel.type === 'text'
+                ? PERMISSION_OPTIONS.filter(
+                    (o) => o.bit === PERMISSIONS.VIEW_CHANNELS || o.bit === PERMISSIONS.SEND_MESSAGES
+                  )
+                : PERMISSION_OPTIONS.filter(
+                    (o) =>
+                      o.bit === PERMISSIONS.VIEW_CHANNELS ||
+                      o.bit === PERMISSIONS.CONNECT_VOICE ||
+                      o.bit === PERMISSIONS.STREAM
+                  )
+              ).map((perm) => (
+                <div key={perm.bit}>
+                  <div className="mb-1 text-xs font-semibold text-white">{perm.label}</div>
+                  <div className="space-y-1">
+                    {channelRoles.map((role) => {
+                      const ov = channelOverrides.find(
+                        (o) => o.roleId === role.id && o.permission === perm.bit
+                      );
+                      const current = ov ? (ov.allowed ? 'allow' : 'deny') : 'inherit';
+                      return (
+                        <div key={role.id} className="flex items-center justify-between gap-2">
+                          <span className="flex min-w-0 items-center gap-1.5 text-xs text-[#dbdee1]">
+                            <span
+                              className="h-2.5 w-2.5 shrink-0 rounded-full"
+                              style={{ backgroundColor: role.color }}
+                            />
+                            <span className="truncate">
+                              {role.name}
+                              {role.isDefault ? ' (everyone)' : ''}
+                            </span>
+                          </span>
+                          <span className="flex shrink-0 rounded-lg bg-[#1e1f22] p-0.5 text-[11px] font-medium">
+                            {(['inherit', 'allow', 'deny'] as const).map((v) => (
+                              <button
+                                key={v}
+                                type="button"
+                                onClick={() => void handleSetChannelOverride(role.id, perm.bit, v)}
+                                className={`rounded-md px-2 py-1 capitalize cursor-pointer ${
+                                  current === v
+                                    ? v === 'allow'
+                                      ? 'bg-[#23a55a] text-white'
+                                      : v === 'deny'
+                                        ? 'bg-[#f23f43] text-white'
+                                        : 'bg-[#5865f2] text-white'
+                                    : 'text-[#949ba4] hover:text-white'
+                                }`}
+                              >
+                                {v}
+                              </button>
+                            ))}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full rounded-lg bg-[#5865f2] py-2.5 text-sm font-semibold text-white hover:bg-[#4752c4] cursor-pointer"
+            >
+              Save Changes
+            </button>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => {
+                if (confirmDeleteChannel) {
+                  void handleDeleteChannel();
+                } else {
+                  setConfirmDeleteChannel(true);
+                }
+              }}
+              className="w-full rounded-lg bg-[#f23f43]/15 py-2.5 text-sm font-semibold text-[#f23f43] hover:bg-[#f23f43] hover:text-white cursor-pointer"
+            >
+              {confirmDeleteChannel ? 'Click Again to Delete Channel' : 'Delete Channel'}
+            </button>
+          </form>
+        )}
+
+        {activeModal === 'serverSettings' && activeServerDetail && (
+          <div className="space-y-5">
+            <p className="text-xs text-[#949ba4]">
+              Roles decide what members can do. The server owner always has every permission. The
+              default Everyone role applies to all members — edit it to lock the whole server down,
+              or grant exceptions with custom roles.
+            </p>
+
+            <form onSubmit={(e) => void handleCreateRole(e)} className="space-y-3 rounded-xl bg-[#1e1f22] p-3.5">
+              <div className="text-xs font-bold uppercase text-[#b5bac1]">Create Role</div>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  required
+                  value={newRoleName}
+                  onChange={(e) => setNewRoleName(e.target.value)}
+                  placeholder="Role name (e.g. Moderator)"
+                  className="min-w-0 flex-1 rounded-lg bg-[#111214] px-3 py-2 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
+                />
+                <input
+                  type="color"
+                  value={newRoleColor}
+                  onChange={(e) => setNewRoleColor(e.target.value)}
+                  title="Role color"
+                  className="h-10 w-12 shrink-0 cursor-pointer rounded-lg bg-transparent"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {PERMISSION_OPTIONS.map((o) => (
+                  <label key={o.bit} className="flex cursor-pointer items-center gap-2 text-xs text-[#dbdee1]">
+                    <input
+                      type="checkbox"
+                      checked={(newRolePerms & o.bit) !== 0}
+                      onChange={(e) =>
+                        setNewRolePerms((p) => (e.target.checked ? p | o.bit : p & ~o.bit))
+                      }
+                      className="accent-[#5865f2]"
+                    />
+                    {o.label}
+                  </label>
+                ))}
+              </div>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="rounded-lg bg-[#5865f2] px-3.5 py-2 text-sm font-semibold text-white hover:bg-[#4752c4] disabled:opacity-50 cursor-pointer"
+              >
+                Create Role
+              </button>
+            </form>
+
+            {(activeServerDetail.roles ?? []).map((role) => {
+              const draft = roleDrafts[role.id] ?? {
+                name: role.name,
+                color: role.color,
+                permissions: role.permissions
+              };
+              const setDraft = (patch: Partial<typeof draft>) =>
+                setRoleDrafts((prev) => ({ ...prev, [role.id]: { ...draft, ...patch } }));
+              return (
+                <div key={role.id} className="space-y-2.5 rounded-xl bg-[#1e1f22] p-3.5">
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="color"
+                      value={draft.color}
+                      onChange={(e) => setDraft({ color: e.target.value })}
+                      title="Role color"
+                      className="h-8 w-10 shrink-0 cursor-pointer bg-transparent"
+                    />
+                    <input
+                      type="text"
+                      value={draft.name}
+                      onChange={(e) => setDraft({ name: e.target.value })}
+                      className="min-w-0 flex-1 rounded-lg bg-[#111214] px-3 py-2 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
+                    />
+                    {role.isDefault && (
+                      <span className="shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold uppercase text-[#b5bac1]">
+                        Everyone
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {PERMISSION_OPTIONS.map((o) => (
+                      <label
+                        key={o.bit}
+                        className="flex cursor-pointer items-center gap-2 text-xs text-[#dbdee1]"
+                        title={o.hint}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={(draft.permissions & o.bit) !== 0}
+                          onChange={(e) =>
+                            setDraft({
+                              permissions: e.target.checked
+                                ? draft.permissions | o.bit
+                                : draft.permissions & ~o.bit
+                            })
+                          }
+                          className="accent-[#5865f2]"
+                        />
+                        {o.label}
+                      </label>
+                    ))}
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => void handleSaveRole(role.id)}
+                      className="rounded-lg bg-[#5865f2] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#4752c4] disabled:opacity-50 cursor-pointer"
+                    >
+                      Save Role
+                    </button>
+                    {!role.isDefault &&
+                      (confirmDeleteRoleId === role.id ? (
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => void handleDeleteRole(role.id)}
+                          className="rounded-lg bg-[#f23f43] px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                        >
+                          Click Again to Delete
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => setConfirmDeleteRoleId(role.id)}
+                          className="rounded-lg bg-white/5 px-3.5 py-1.5 text-xs font-semibold text-[#f23f43] hover:bg-[#f23f43]/15 cursor-pointer"
+                        >
+                          Delete Role
+                        </button>
+                      ))}
+                  </div>
+                </div>
+              );
+            })}
+
+            <div className="space-y-2">
+              <div className="text-xs font-bold uppercase text-[#b5bac1]">Members</div>
+              {activeServerDetail.members.map((m) => {
+                const isOwner = m.id === activeServerDetail.server.ownerId;
+                const assigned = activeServerDetail.memberRoles?.[m.id] ?? [];
+                return (
+                  <div
+                    key={m.id}
+                    className="flex flex-wrap items-center gap-1.5 rounded-lg bg-[#1e1f22] px-3 py-2"
+                  >
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: m.avatarColor }}
+                    />
+                    <span className="text-sm font-medium text-white">{m.displayName}</span>
+                    {isOwner ? (
+                      <span className="text-xs text-[#f0b232]">Host — all permissions</span>
+                    ) : (
+                      <span className="flex flex-wrap gap-1">
+                        {(activeServerDetail.roles ?? [])
+                          .filter((r) => !r.isDefault)
+                          .map((r) => (
+                            <button
+                              key={r.id}
+                              type="button"
+                              onClick={() => void handleToggleMemberRole(m.id, r.id)}
+                              title={assigned.includes(r.id) ? `Remove ${r.name}` : `Add ${r.name}`}
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium cursor-pointer ${
+                                assigned.includes(r.id)
+                                  ? 'bg-[#5865f2] text-white'
+                                  : 'bg-white/5 text-[#b5bac1] hover:text-white'
+                              }`}
+                            >
+                              <span
+                                className="h-2 w-2 rounded-full"
+                                style={{ backgroundColor: r.color }}
+                              />
+                              {r.name}
+                            </button>
+                          ))}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         )}
 
         {activeModal === 'invite' && currentServer && (
@@ -284,48 +1020,6 @@ export function ServerModals() {
               </div>
             </div>
 
-            {hostSecurity?.isHost && (
-              <div className="rounded-xl border border-white/10 bg-[#1e1f22] p-3.5">
-                <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase text-[#23a55a]">
-                    <ShieldCheck className="h-3.5 w-3.5" />
-                    Signup Passcode {hostSecurity.requirePasscode ? '(Required)' : '(Disabled)'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void api
-                        .updateHostSecurity({ regeneratePasscode: true })
-                        .then(() => useAppStore.getState().refreshHostSecurity())
-                    }
-                    className="inline-flex items-center gap-1 text-xs text-[#00a8fc] hover:underline cursor-pointer"
-                  >
-                    <RefreshCw className="h-3 w-3" /> New Passcode
-                  </button>
-                </div>
-                <div className="mt-2 flex items-center justify-between gap-2">
-                  <code className="text-base font-bold tracking-widest text-white">
-                    {hostSecurity.joinPasscode}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={() => copyValue(hostSecurity.joinPasscode)}
-                    className="inline-flex items-center gap-1 rounded-lg bg-[#383a40] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#464850] cursor-pointer"
-                  >
-                    {copied === hostSecurity.joinPasscode ? (
-                      <>
-                        <Check className="h-3.5 w-3.5 text-[#23a55a]" /> Copied
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3.5 w-3.5" /> Copy
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
-            )}
-
             {serverNetworkInfo && (
               <div className="space-y-2">
                 <div className="text-xs font-bold uppercase text-[#949ba4]">
@@ -334,11 +1028,7 @@ export function ServerModals() {
                 {serverNetworkInfo.urls
                   .filter((u) => u.kind !== 'local')
                   .map((u) => {
-                    const passQuery =
-                      hostSecurity?.isHost && hostSecurity.requirePasscode && hostSecurity.joinPasscode
-                        ? `&pass=${encodeURIComponent(hostSecurity.joinPasscode)}`
-                        : '';
-                    const link = `${u.url}/?invite=${currentServer.inviteCode}${passQuery}`;
+                    const link = `${u.url}/?invite=${currentServer.inviteCode}`;
                     return (
                       <div
                         key={u.url}

@@ -7,6 +7,7 @@ import {
   HeadphoneOff,
   Maximize2,
   MessageSquare,
+  Minimize2,
   MicOff,
   MonitorOff,
   MonitorUp,
@@ -22,6 +23,7 @@ import { Avatar } from './Avatar';
 export function VoiceStage() {
   const {
     user,
+    servers,
     voiceChannelId,
     voiceChannelName,
     voiceParticipantsByChannel,
@@ -35,24 +37,44 @@ export function VoiceStage() {
     peerStatuses,
     audioPrefs,
     deafened,
+    toggleDeafen,
     setShowVoiceStage,
     setActiveModal,
     updateScreenShare,
     stopScreenShare,
     watchStream,
     unwatchStream,
-    setFocusedStreamerId
+    setFocusedStreamerId,
+    setStageSpeaker,
+    openUserContextMenu,
+    userVolumes,
+    streamVolumes,
+    setUserVolume,
+    setStreamVolume
   } = useAppStore();
 
   const participants = voiceChannelId ? voiceParticipantsByChannel[voiceChannelId] ?? [] : [];
   const activeStreamers = participants.filter((p) => p.streaming && p.streamMeta);
 
+  // Stage channel state (owner promotes speakers; audience listens muted)
+  const stageChannel = voiceChannelId
+    ? (servers.flatMap((s) => s.channels).find((c) => c.id === voiceChannelId) ?? null)
+    : null;
+  const isStageChannel = Boolean(stageChannel?.isStage);
+  const myStageRole = participants.find((p) => p.userId === user?.id)?.stageRole ?? null;
+  const isAudience = myStageRole === 'audience';
+  const stageServer = stageChannel?.serverId
+    ? (servers.find((s) => s.server.id === stageChannel.serverId) ?? null)
+    : null;
+  const isStageOwner = Boolean(stageServer && user && stageServer.server.ownerId === user.id);
+
   const [showStats, setShowStats] = useState(true);
-  const [streamVolume, setStreamVolume] = useState(1);
   const [streamMuted, setStreamMuted] = useState(false);
   const [autoplayMuted, setAutoplayMuted] = useState(false);
-  const [userVolumes, setUserVolumes] = useState<Record<string, number>>({});
   const [volumeOpenFor, setVolumeOpenFor] = useState<string | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isPseudoFullscreen, setIsPseudoFullscreen] = useState(false);
+  const [pendingFullscreenFor, setPendingFullscreenFor] = useState<string | null>(null);
 
   const theaterContainerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -67,6 +89,9 @@ export function VoiceStage() {
     if (isStreaming && user) return user.id;
     return null;
   }, [focusedStreamerId, user, localScreenStream, watchedStreamerIds, isStreaming]);
+
+  // Per-streamer remembered stream volume (defaults to 100%)
+  const streamVolume = effectiveFocusedId ? (streamVolumes[effectiveFocusedId] ?? 1) : 1;
 
   const isViewingOwnPreview = Boolean(effectiveFocusedId && effectiveFocusedId === user?.id);
   const focusedStream: MediaStream | null = isViewingOwnPreview
@@ -102,10 +127,30 @@ export function VoiceStage() {
     }
     if (focusedStream) {
       void el.play().catch(() => {
-        // Browser autoplay blocked unmuted video; start playback muted and prompt unmute
+        // Browser autoplay blocked unmuted video; start playback muted and prompt unmute.
+        // If even that fails (track not producing frames yet), keep retrying
+        // on every gesture until actually playing — a one-shot retry gets
+        // consumed while the video is still black.
         el.muted = true;
         setAutoplayMuted(true);
-        void el.play().catch(() => undefined);
+        const retryPlay = () => {
+          if (!el.paused) {
+            window.removeEventListener('pointerdown', retryPlay);
+            window.removeEventListener('keydown', retryPlay);
+            return;
+          }
+          void el
+            .play()
+            .then(() => {
+              window.removeEventListener('pointerdown', retryPlay);
+              window.removeEventListener('keydown', retryPlay);
+            })
+            .catch(() => undefined);
+        };
+        void el.play().catch(() => {
+          window.addEventListener('pointerdown', retryPlay);
+          window.addEventListener('keydown', retryPlay);
+        });
       });
     }
   }, [
@@ -150,14 +195,83 @@ export function VoiceStage() {
     return telemetry[`screen:in:${effectiveFocusedId}`] ?? null;
   }, [effectiveFocusedId, isViewingOwnPreview, telemetry, localScreenStream, localStreamMeta]);
 
+  // Track fullscreen state so the button can swap between enter/exit labels
+  useEffect(() => {
+    const onChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onChange);
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, []);
+
+  // Esc exits pseudo-fullscreen; leaving the stream also clears it
+  useEffect(() => {
+    if (!isPseudoFullscreen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsPseudoFullscreen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isPseudoFullscreen]);
+  useEffect(() => {
+    if (!effectiveFocusedId) setIsPseudoFullscreen(false);
+  }, [effectiveFocusedId]);
+
+  const isAnyFullscreen = isFullscreen || isPseudoFullscreen;
+
+  async function enterFullscreen(el: HTMLElement) {
+    // Electron's requestFullscreen() can resolve without actually entering
+    // fullscreen, so go straight to pseudo-fullscreen there (the window is
+    // already maximized, so fixed inset-0 looks/networks identically).
+    if (window.unicornDesktop?.isElectron) {
+      setIsPseudoFullscreen(true);
+      return;
+    }
+    try {
+      await el.requestFullscreen();
+      // Safety net: if the browser silently no-opped, fall back to pseudo
+      window.setTimeout(() => {
+        if (!document.fullscreenElement) {
+          setIsPseudoFullscreen(true);
+        }
+      }, 300);
+    } catch {
+      // Native fullscreen unavailable/rejected: CSS pseudo-fullscreen always works
+      setIsPseudoFullscreen(true);
+    }
+  }
+
   async function toggleFullscreen() {
     const el = theaterContainerRef.current;
     if (!el) return;
-    if (document.fullscreenElement) {
-      await document.exitFullscreen();
-    } else {
-      await el.requestFullscreen();
+    if (isPseudoFullscreen) {
+      setIsPseudoFullscreen(false);
+      return;
     }
+    if (document.fullscreenElement) {
+      await document.exitFullscreen().catch(() => undefined);
+      return;
+    }
+    await enterFullscreen(el);
+  }
+
+  // "Watch in fullscreen" from a stream card: focus that stream in the
+  // theater first, then go fullscreen once it becomes the focused stream.
+  useEffect(() => {
+    if (!pendingFullscreenFor || effectiveFocusedId !== pendingFullscreenFor) return;
+    const el = theaterContainerRef.current;
+    if (!el) return;
+    setPendingFullscreenFor(null);
+    if (!document.fullscreenElement && !isPseudoFullscreen) {
+      void enterFullscreen(el);
+    }
+  }, [pendingFullscreenFor, effectiveFocusedId]);
+
+  function watchInFullscreen(userId: string) {
+    if (userId === user?.id) {
+      setFocusedStreamerId(userId);
+    } else {
+      watchStream(userId);
+    }
+    setPendingFullscreenFor(userId);
   }
 
   async function togglePiP() {
@@ -171,9 +285,7 @@ export function VoiceStage() {
   }
 
   function handleUserVolumeChange(userId: string, pct: number) {
-    const ratio = pct / 100;
-    audioEngine.setUserVolume(userId, ratio);
-    setUserVolumes((prev) => ({ ...prev, [userId]: pct }));
+    setUserVolume(userId, pct / 100);
   }
 
   return (
@@ -186,6 +298,11 @@ export function VoiceStage() {
           <span className="rounded-full bg-white/10 px-2 py-0.5 text-xs text-[#b5bac1]">
             {participants.length} connected
           </span>
+          {isStageChannel && (
+            <span className="rounded-full bg-[#f0b232]/20 px-2 py-0.5 text-xs font-semibold text-[#f0b232]">
+              Stage • {isAudience ? 'Audience' : 'Speaker'}
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -203,8 +320,10 @@ export function VoiceStage() {
           {!isStreaming ? (
             <button
               type="button"
+              disabled={isAudience}
               onClick={() => setActiveModal('goLive')}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#5865f2] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#4752c4] cursor-pointer"
+              title={isAudience ? 'Audience members cannot stream — ask the host to promote you' : undefined}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#5865f2] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#4752c4] disabled:opacity-50 cursor-pointer"
             >
               <MonitorUp className="h-3.5 w-3.5" />
               Share Screen (60 FPS)
@@ -233,13 +352,36 @@ export function VoiceStage() {
 
       {/* Main Content */}
       <div className="flex flex-1 flex-col overflow-y-auto p-4 gap-4">
+        {deafened && (
+          <div className="flex items-center justify-between rounded-xl border border-[#f23f43]/30 bg-[#f23f43]/10 px-4 py-2.5 text-sm text-[#ff7b7e]">
+            <span>You're deafened — you can't hear voice or stream audio right now.</span>
+            <button
+              type="button"
+              onClick={toggleDeafen}
+              className="rounded-lg bg-[#f23f43] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#d83538] cursor-pointer"
+            >
+              Undeafen
+            </button>
+          </div>
+        )}
+
+        {isStageChannel && isAudience && (
+          <div className="rounded-xl border border-[#f0b232]/30 bg-[#f0b232]/10 px-4 py-2.5 text-sm text-[#f0b232]">
+            You're in the audience — you're muted. The server host can promote you to speaker.
+          </div>
+        )}
+
         {/* Stream Theater */}
         {effectiveFocusedId && (
           <div
             ref={theaterContainerRef}
-            className="relative flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-black shadow-2xl"
+            className={`stream-theater relative flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-black shadow-2xl ${isPseudoFullscreen ? 'stream-theater-pseudo' : ''}`}
           >
-            <div className="relative aspect-video max-h-[64vh] w-full bg-black flex items-center justify-center">
+            <div
+              className="stream-theater-video relative aspect-video max-h-[64vh] w-full cursor-pointer bg-black flex items-center justify-center"
+              onClick={() => void toggleFullscreen()}
+              title="Click to toggle fullscreen"
+            >
               {focusedStream ? (
                 <video
                   ref={videoRef}
@@ -275,7 +417,8 @@ export function VoiceStage() {
               {autoplayMuted && !isViewingOwnPreview && (
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={(e) => {
+                    e.stopPropagation();
                     setAutoplayMuted(false);
                     setStreamMuted(false);
                     if (videoRef.current) {
@@ -286,6 +429,22 @@ export function VoiceStage() {
                   className="absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full bg-[#5865f2] px-4 py-1.5 text-xs font-semibold text-white shadow-lg hover:bg-[#4752c4] cursor-pointer"
                 >
                   Click to Unmute Stream Audio
+                </button>
+              )}
+
+              {deafened && !isViewingOwnPreview && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleDeafen();
+                  }}
+                  title="Deafen mutes all voice and stream audio. Click to undeafen."
+                  className={`absolute left-1/2 -translate-x-1/2 rounded-full bg-[#f23f43] px-4 py-1.5 text-xs font-semibold text-white shadow-lg hover:bg-[#d83538] cursor-pointer ${
+                    autoplayMuted ? 'bottom-16' : 'bottom-4'
+                  }`}
+                >
+                  You're deafened — click to undeafen &amp; hear audio
                 </button>
               )}
 
@@ -376,7 +535,9 @@ export function VoiceStage() {
                       value={streamMuted ? 0 : Math.round(streamVolume * 100)}
                       onChange={(e) => {
                         setStreamMuted(false);
-                        setStreamVolume(Number(e.target.value) / 100);
+                        if (effectiveFocusedId) {
+                          setStreamVolume(effectiveFocusedId, Number(e.target.value) / 100);
+                        }
                       }}
                       className="w-24 accent-[#5865f2]"
                       title="Stream Audio Volume"
@@ -456,10 +617,15 @@ export function VoiceStage() {
                 <button
                   type="button"
                   onClick={() => void toggleFullscreen()}
-                  title="Fullscreen"
-                  className="rounded p-1.5 text-[#b5bac1] hover:bg-white/10 hover:text-white cursor-pointer"
+                  title={isAnyFullscreen ? 'Exit Fullscreen' : 'View Stream in Fullscreen'}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-[#5865f2] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#4752c4] cursor-pointer"
                 >
-                  <Maximize2 className="h-4 w-4" />
+                  {isAnyFullscreen ? (
+                    <Minimize2 className="h-3.5 w-3.5" />
+                  ) : (
+                    <Maximize2 className="h-3.5 w-3.5" />
+                  )}
+                  {isAnyFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
                 </button>
               </div>
             </div>
@@ -476,7 +642,15 @@ export function VoiceStage() {
               return (
                 <div
                   key={s.userId}
-                  className="flex items-center justify-between rounded-xl border border-white/10 bg-[#2b2d31] p-3"
+                  className="flex cursor-pointer items-center justify-between rounded-xl border border-white/10 bg-[#2b2d31] p-3 hover:border-white/25"
+                  title={isSelf ? 'Preview stream' : isWatching ? 'Focus stream' : 'Watch stream'}
+                  onClick={() => {
+                    if (isSelf) {
+                      setFocusedStreamerId(s.userId);
+                    } else {
+                      watchStream(s.userId);
+                    }
+                  }}
                 >
                   <div className="flex min-w-0 items-center gap-3">
                     <Avatar user={s.user} size="md" showPresence={false} speaking={s.speaking} />
@@ -499,37 +673,59 @@ export function VoiceStage() {
                       </div>
                     </div>
                   </div>
-                  {!isSelf ? (
+                  <div className="flex shrink-0 items-center gap-2">
+                    {!isSelf ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (isWatching) {
+                            unwatchStream(s.userId);
+                          } else {
+                            watchStream(s.userId);
+                          }
+                        }}
+                        className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                          isWatching
+                            ? 'bg-[#383a40] text-white hover:bg-[#464850]'
+                            : 'bg-[#23a55a] text-white hover:bg-[#1e8e4c]'
+                        }`}
+                      >
+                        {isWatching ? (
+                          <>
+                            <EyeOff className="h-3.5 w-3.5" /> Watching
+                          </>
+                        ) : (
+                          <>
+                            <Eye className="h-3.5 w-3.5" /> Watch Stream
+                          </>
+                        )}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setFocusedStreamerId(s.userId);
+                        }}
+                        className="rounded-lg bg-[#383a40] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#464850] cursor-pointer"
+                      >
+                        Preview
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() =>
-                        isWatching ? unwatchStream(s.userId) : watchStream(s.userId)
-                      }
-                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                        isWatching
-                          ? 'bg-[#383a40] text-white hover:bg-[#464850]'
-                          : 'bg-[#23a55a] text-white hover:bg-[#1e8e4c]'
-                      }`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        watchInFullscreen(s.userId);
+                      }}
+                      title="Watch in Fullscreen"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#5865f2] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#4752c4] cursor-pointer"
                     >
-                      {isWatching ? (
-                        <>
-                          <EyeOff className="h-3.5 w-3.5" /> Watching
-                        </>
-                      ) : (
-                        <>
-                          <Eye className="h-3.5 w-3.5" /> Watch Stream
-                        </>
-                      )}
+                      <Maximize2 className="h-3.5 w-3.5" />
+                      Fullscreen
                     </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setFocusedStreamerId(s.userId)}
-                      className="rounded-lg bg-[#383a40] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#464850] cursor-pointer"
-                    >
-                      Preview
-                    </button>
-                  )}
+                  </div>
                 </div>
               );
             })}
@@ -540,7 +736,7 @@ export function VoiceStage() {
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
           {participants.map((p) => {
             const isSelf = p.userId === user?.id;
-            const volPct = userVolumes[p.userId] ?? Math.round(audioEngine.getUserVolume(p.userId) * 100);
+            const volPct = Math.round((userVolumes[p.userId] ?? 1) * 100);
             const showVol = volumeOpenFor === p.userId;
 
             return (
@@ -550,7 +746,28 @@ export function VoiceStage() {
                   p.speaking
                     ? 'border-[#23a55a] shadow-[0_0_20px_rgba(35,165,90,0.2)]'
                     : 'border-white/10'
-                }`}
+                } ${p.streaming ? 'cursor-pointer hover:border-white/25' : ''}`}
+                title={p.streaming ? 'Watch stream' : undefined}
+                onClick={
+                  p.streaming
+                    ? () => {
+                        if (isSelf) {
+                          setFocusedStreamerId(p.userId);
+                        } else {
+                          watchStream(p.userId);
+                        }
+                      }
+                    : undefined
+                }
+                draggable
+                onDragStart={(e) => {
+                  e.dataTransfer.setData('text/plain', p.userId);
+                  e.dataTransfer.effectAllowed = 'move';
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  openUserContextMenu(p.userId, e.clientX, e.clientY);
+                }}
               >
                 <Avatar user={p.user} size="xl" showPresence={false} speaking={p.speaking} />
                 <div className="mt-3 flex items-center gap-1.5">
@@ -562,6 +779,11 @@ export function VoiceStage() {
                   ) : p.muted ? (
                     <MicOff className="h-3.5 w-3.5 text-[#f23f43]" />
                   ) : null}
+                  {isStageChannel && p.stageRole && (
+                    <span className="rounded bg-white/10 px-1 py-px text-[9px] font-bold uppercase text-[#b5bac1]">
+                      {p.stageRole}
+                    </span>
+                  )}
                 </div>
                 <span className="mt-0.5 text-[11px] text-[#949ba4]">
                   {p.streaming
@@ -577,17 +799,33 @@ export function VoiceStage() {
                             : 'Connected'}
                 </span>
 
+                {isStageChannel && isStageOwner && !isSelf && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setStageSpeaker(p.userId, p.stageRole !== 'speaker');
+                    }}
+                    className="mt-3 w-full rounded-lg bg-[#5865f2] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#4752c4] cursor-pointer"
+                  >
+                    {p.stageRole === 'speaker' ? 'Move to Audience' : 'Make Speaker'}
+                  </button>
+                )}
+
                 {!isSelf && (
                   <div className="mt-3 w-full">
                     <button
                       type="button"
-                      onClick={() => setVolumeOpenFor(showVol ? null : p.userId)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setVolumeOpenFor(showVol ? null : p.userId);
+                      }}
                       className="mx-auto flex items-center gap-1 rounded bg-white/5 px-2 py-1 text-[11px] text-[#b5bac1] hover:bg-white/10 hover:text-white cursor-pointer"
                     >
                       <Volume2 className="h-3 w-3" /> {volPct}%
                     </button>
                     {showVol && (
-                      <div className="mt-2 px-2">
+                      <div className="mt-2 px-2" onClick={(e) => e.stopPropagation()}>
                         <input
                           type="range"
                           min={0}

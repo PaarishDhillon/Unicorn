@@ -11,6 +11,8 @@ export function MemberList() {
     refreshWorkspace,
     selectChannel,
     startDirectCall,
+    openUserProfile,
+    openUserContextMenu,
     showToast
   } = useAppStore();
 
@@ -44,8 +46,16 @@ export function MemberList() {
           <div
             key={m.id}
             className="group flex items-center justify-between rounded-md px-2 py-1.5 hover:bg-[#35373c]"
+            onContextMenu={(e) => {
+              e.preventDefault();
+              openUserContextMenu(m.id, e.clientX, e.clientY);
+            }}
           >
-            <div className="flex min-w-0 items-center gap-2.5">
+            <div
+              className="flex min-w-0 cursor-pointer items-center gap-2.5"
+              onClick={() => openUserProfile(m.id)}
+              title="View Profile"
+            >
               <Avatar user={m} size="sm" />
               <div className="min-w-0">
                 <div className="truncate text-sm font-medium text-[#dbdee1]">
@@ -95,7 +105,13 @@ export function MemberList() {
             {offline.map((m) => (
               <div
                 key={m.id}
-                className="flex items-center gap-2.5 rounded-md px-2 py-1.5 hover:bg-[#35373c]"
+                onClick={() => openUserProfile(m.id)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  openUserContextMenu(m.id, e.clientX, e.clientY);
+                }}
+                title="View Profile"
+                className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 hover:bg-[#35373c]"
               >
                 <Avatar user={m} size="sm" />
                 <div className="min-w-0">
