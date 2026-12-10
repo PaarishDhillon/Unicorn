@@ -47,7 +47,8 @@ use webrtc::media_stream::track_remote::{TrackRemote, TrackRemoteEvent};
 use webrtc::peer_connection::{
     MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler,
     RTCConfigurationBuilder, RTCIceCandidateInit, RTCIceConnectionState, RTCIceServer,
-    RTCPeerConnectionIceErrorEvent, RTCPeerConnectionIceEvent, RTCSessionDescription,
+    RTCPeerConnectionIceErrorEvent, RTCPeerConnectionIceEvent, RTCPeerConnectionState,
+    RTCSessionDescription,
 };
 use rtc::media::Sample;
 use rtc::rtp_transceiver::rtp_sender::{
@@ -120,9 +121,12 @@ impl PeerConnectionEventHandler for PcHandler {
             }
         };
         voice_log(&format!(
-            "[{}] ice candidate out {}",
+            "[{}] ice candidate out {} {} {} {}",
             self.peer_id,
-            init.candidate.split(' ').take(3).collect::<Vec<_>>().join(" ")
+            init.candidate.split(' ').nth(0).unwrap_or(""),
+            init.candidate.split(' ').nth(2).unwrap_or(""),
+            init.candidate.split(' ').nth(3).unwrap_or(""),
+            init.candidate.split(' ').nth(4).unwrap_or(""),
         ));
         let _ = self.out.send(VoiceEvent::SignalOut {
             event: "rtc:ice-candidate".to_string(),
@@ -145,6 +149,10 @@ impl PeerConnectionEventHandler for PcHandler {
 
     async fn on_ice_connection_state_change(&self, state: RTCIceConnectionState) {
         voice_log(&format!("[{}] ice connection state={state:?}", self.peer_id));
+    }
+
+    async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
+        voice_log(&format!("[{}] pc connection state={state:?}", self.peer_id));
     }
 
     async fn on_track(&self, track: Arc<dyn TrackRemote>) {
@@ -556,6 +564,17 @@ impl VoiceService {
             }
             "rtc:ice-candidate" => {
                 let cand = payload.get("candidate").cloned().unwrap_or(Value::Null);
+                if let Some(cs) = cand.get("candidate").and_then(|v| v.as_str()) {
+                    let parts: Vec<&str> = cs.split(' ').collect();
+                    voice_log(&format!(
+                        "[{peer_id}] ice candidate in proto={} addr={} typ={}",
+                        parts.get(2).copied().unwrap_or("?"),
+                        parts.get(4).copied().unwrap_or("?"),
+                        parts.get(7).copied().unwrap_or("?"),
+                    ));
+                } else {
+                    voice_log(&format!("[{peer_id}] ice candidate in malformed: {cand}"));
+                }
                 let init = RTCIceCandidateInit {
                     candidate: cand.get("candidate").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                     sdp_mid: cand.get("sdpMid").and_then(|v| v.as_str()).map(|s| s.to_string()),
@@ -699,6 +718,14 @@ impl VoiceService {
                                     .collect()
                             })
                             .unwrap_or_default(),
+                        cpal::SampleFormat::U8 => data
+                            .as_slice::<u8>()
+                            .map(|s| s.iter().map(|&x| (x as f32 - 128.0) / 128.0).collect())
+                            .unwrap_or_default(),
+                        cpal::SampleFormat::I8 => data
+                            .as_slice::<i8>()
+                            .map(|s| s.iter().map(|&x| x as f32 / 128.0).collect())
+                            .unwrap_or_default(),
                         _ => Vec::new(),
                     };
                     if in_channels <= 1 {
@@ -831,6 +858,26 @@ impl VoiceService {
                                 }
                             }
                         }
+                        cpal::SampleFormat::U8 => {
+                            if let Some(out) = data.as_slice_mut::<u8>() {
+                                for i in 0..frames {
+                                    let s = (mix[i].clamp(-1.0, 1.0) * 127.0 + 128.0) as u8;
+                                    for ch in 0..out_channels {
+                                        out[i * out_channels + ch] = s;
+                                    }
+                                }
+                            }
+                        }
+                        cpal::SampleFormat::I8 => {
+                            if let Some(out) = data.as_slice_mut::<i8>() {
+                                for i in 0..frames {
+                                    let s = (mix[i].clamp(-1.0, 1.0) * 127.0) as i8;
+                                    for ch in 0..out_channels {
+                                        out[i * out_channels + ch] = s;
+                                    }
+                                }
+                            }
+                        }
                         _ => {}
                     }
                 },
@@ -853,7 +900,27 @@ fn pick_48k_config<I>(configs: I) -> Option<cpal::SupportedStreamConfig>
 where
     I: Iterator<Item = cpal::SupportedStreamConfigRange>,
 {
-    for range in configs {
+    let ranges: Vec<_> = configs.collect();
+    // Prefer F32 ranges: WASAPI enumerates U8/I8 ranges first on this
+    // machine, and 8-bit capture/playback is heavily quantized (and our
+    // raw-stream conversion must still handle it as a fallback).
+    for preferred in [
+        cpal::SampleFormat::F32,
+        cpal::SampleFormat::F64,
+        cpal::SampleFormat::I32,
+        cpal::SampleFormat::I16,
+        cpal::SampleFormat::U16,
+    ] {
+        for range in &ranges {
+            if range.sample_format() == preferred
+                && range.min_sample_rate() <= 48_000
+                && 48_000 <= range.max_sample_rate()
+            {
+                return Some(range.with_sample_rate(48_000));
+            }
+        }
+    }
+    for range in ranges {
         if range.min_sample_rate() <= 48_000 && 48_000 <= range.max_sample_rate() {
             return Some(range.with_sample_rate(48_000));
         }
