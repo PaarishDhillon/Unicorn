@@ -303,6 +303,20 @@ impl RootView {
                     }
                 }
             }
+            "rtc:offer" | "rtc:answer" | "rtc:ice-candidate" => {
+                if let Some(tx) = &self.voice_tx {
+                    let _ = tx.send(VoiceCommand::Signal {
+                        event: event.to_string(),
+                        payload: payload.clone(),
+                    });
+                }
+            }
+            "voice:moved" => {
+                if let Some(cid) = payload.get("channelId").and_then(|v| v.as_str()) {
+                    let cid = cid.to_string();
+                    self.join_voice(cid, cx);
+                }
+            }
             "server:updated" => {
                 self.load_servers(cx);
             }

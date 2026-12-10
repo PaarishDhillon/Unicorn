@@ -122,8 +122,9 @@ impl PeerConnectionEventHandler for PcHandler {
                 match event {
                     TrackRemoteEvent::OnRtpPacket(pkt) => {
                         if let Ok(n) = decoder.decode_float(&pkt.payload, &mut pcm, false) {
-                            // Stereo interleaved → mono downmix
-                            let frames = n / 2;
+                            // decode_float returns samples PER CHANNEL; buffer is
+                            // stereo-interleaved, so frames == n (capped at 960).
+                            let frames = n.min(960);
                             let mut mono = [0f32; 960];
                             let mut energy = 0f32;
                             for i in 0..frames.min(960) {
