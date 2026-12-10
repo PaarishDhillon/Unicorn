@@ -17,6 +17,7 @@ fn main() {
     application()
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
+            components::text_field::bind_text_field_keys(cx);
             let bounds = Bounds::centered(None, size(px(1280.0), px(780.0)), cx);
             cx.open_window(
                 WindowOptions {
