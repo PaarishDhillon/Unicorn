@@ -1,8 +1,16 @@
 use gpui::prelude::*;
 use gpui::{
-    App, Context, CursorStyle, FocusHandle, Focusable, KeyDownEvent, MouseButton, SharedString,
-    Window, div, px, rgb,
+    App, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton,
+    SharedString, Window, div, px, rgb,
 };
+
+/// Events a TextField emits for its owner (composer submit / typing signals).
+pub enum TextFieldEvent {
+    EnterPressed,
+    Changed,
+}
+
+impl EventEmitter<TextFieldEvent> for TextField {}
 
 use crate::theme;
 
@@ -39,17 +47,29 @@ impl TextField {
         &self.content
     }
 
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        if !self.content.is_empty() {
+            self.content.clear();
+            cx.emit(TextFieldEvent::Changed);
+            cx.notify();
+        }
+    }
+
     fn on_key_down(
         &mut self,
         event: &KeyDownEvent,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let before = self.content.clone();
         match event.keystroke.key.as_str() {
             "backspace" => {
                 self.content.pop();
             }
-            "enter" | "tab" | "escape" => {}
+            "enter" => {
+                cx.emit(TextFieldEvent::EnterPressed);
+            }
+            "tab" | "escape" => {}
             _ => {
                 if let Some(ch) = &event.keystroke.key_char {
                     if ch.chars().all(|c| !c.is_control()) {
@@ -57,6 +77,9 @@ impl TextField {
                     }
                 }
             }
+        }
+        if self.content != before {
+            cx.emit(TextFieldEvent::Changed);
         }
         cx.notify();
     }

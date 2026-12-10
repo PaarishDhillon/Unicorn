@@ -42,7 +42,7 @@ export function createUnicornApp(options: UnicornServerOptions) {
     pingInterval: 10000
   });
 
-  const broadcasters = attachSocketHandlers(io, db, rooms);
+  const broadcasters = attachSocketHandlers(io, db, rooms, httpServer);
 
   let activePort = options.port ?? 3001;
 

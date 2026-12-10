@@ -4,10 +4,21 @@ use gpui::{
     px, rgb,
 };
 
+use serde_json::{Value, json};
+
+use crate::components::text_field::{TextField, TextFieldEvent};
 use crate::services::api::{ApiClient, MessageDto, ServerDetailDto, UserDto, run_blocking};
+use crate::services::ws::{WsCommand, connect_ws};
 use crate::theme;
 
 use super::connect::{ConnectView, LoginSuccess};
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
@@ -28,6 +39,11 @@ pub struct RootView {
     messages: Vec<MessageDto>,
     status: SharedString,
     scroll: ScrollHandle,
+    ws_commands: Option<tokio::sync::mpsc::UnboundedSender<WsCommand>>,
+    composer: Entity<TextField>,
+    _composer_subscription: Subscription,
+    typing: Vec<(String, String, i64)>,
+    last_typing_sent_ms: i64,
 }
 
 fn parse_hex_color(s: &str) -> u32 {
@@ -49,7 +65,18 @@ impl RootView {
                 this.base_url = event.server_url.clone();
                 this.user = Some(event.user.clone());
                 this.screen = Screen::Workspace;
+                this.start_ws(cx);
                 this.load_servers(cx);
+            },
+        );
+        let composer = cx.new(|cx| {
+            TextField::new(cx, "composer", "", "Message…", false)
+        });
+        let composer_subscription = cx.subscribe(
+            &composer,
+            |this, _emitter, event: &TextFieldEvent, cx| match event {
+                TextFieldEvent::EnterPressed => this.send_message(cx),
+                TextFieldEvent::Changed => this.maybe_typing(cx),
             },
         );
         let mut view = Self {
@@ -65,9 +92,144 @@ impl RootView {
             messages: Vec::new(),
             status: SharedString::default(),
             scroll: ScrollHandle::new(),
+            ws_commands: None,
+            composer,
+            _composer_subscription: composer_subscription,
+            typing: Vec::new(),
+            last_typing_sent_ms: 0,
         };
         view.restore_session(cx);
         view
+    }
+
+    fn start_ws(&mut self, cx: &mut Context<Self>) {
+        let (Some(token), base_url) = (self.token.clone(), self.base_url.clone()) else {
+            return;
+        };
+        let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+        self.ws_commands = Some(connect_ws(&base_url, &token, events_tx));
+        cx.spawn(async move |this, cx| {
+            let mut rx = events_rx;
+            while let Some(frame) = rx.recv().await {
+                let _ = this.update(cx, |view, cx| view.handle_ws_frame(frame, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn send_ws(&mut self, event: &str, payload: Value, ack_id: Option<String>) {
+        if let Some(tx) = &self.ws_commands {
+            let _ = tx.send(WsCommand::Send {
+                event: event.to_string(),
+                payload,
+                ack_id,
+            });
+        }
+    }
+
+    fn send_message(&mut self, cx: &mut Context<Self>) {
+        let Some(channel_id) = self.active_channel.clone() else {
+            return;
+        };
+        let text = self.composer.read(cx).text().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.composer.update(cx, |field, cx| field.clear(cx));
+        let ack_id = format!("msg-{}", now_ms());
+        self.send_ws(
+            "message:send",
+            json!({ "channelId": channel_id, "content": text }),
+            Some(ack_id),
+        );
+    }
+
+    fn maybe_typing(&mut self, _cx: &mut Context<Self>) {
+        let Some(channel_id) = self.active_channel.clone() else {
+            return;
+        };
+        let now = now_ms();
+        if now - self.last_typing_sent_ms < 2000 {
+            return;
+        }
+        self.last_typing_sent_ms = now;
+        self.send_ws("typing:start", json!(channel_id), None);
+    }
+
+    fn handle_ws_frame(&mut self, frame: Value, cx: &mut Context<Self>) {
+        let event = frame.get("event").and_then(|v| v.as_str()).unwrap_or("");
+        let payload = frame.get("payload").cloned().unwrap_or(Value::Null);
+        match event {
+            "message:new" => {
+                if let Ok(message) = serde_json::from_value::<MessageDto>(payload) {
+                    if self.active_channel.as_deref() == Some(message.channel_id.as_str())
+                        && !self.messages.iter().any(|m| m.id == message.id)
+                    {
+                        self.messages.push(message);
+                        self.scroll.scroll_to_bottom();
+                    }
+                }
+            }
+            "message:updated" => {
+                if let Ok(updated) = serde_json::from_value::<MessageDto>(payload) {
+                    for m in &mut self.messages {
+                        if m.id == updated.id {
+                            *m = updated.clone();
+                        }
+                    }
+                }
+            }
+            "message:deleted" => {
+                if let Some(message_id) = payload.get("messageId").and_then(|v| v.as_str()) {
+                    self.messages.retain(|m| m.id != message_id);
+                }
+            }
+            "typing:user" => {
+                let channel_id = payload.get("channelId").and_then(|v| v.as_str()).unwrap_or("");
+                if self.active_channel.as_deref() == Some(channel_id) {
+                    if let (Some(user_id), Some(display_name)) = (
+                        payload.get("userId").and_then(|v| v.as_str()),
+                        payload.get("displayName").and_then(|v| v.as_str()),
+                    ) {
+                        self.typing.retain(|(id, _, _)| id != user_id);
+                        self.typing.push((
+                            user_id.to_string(),
+                            display_name.to_string(),
+                            now_ms() + 3000,
+                        ));
+                    }
+                }
+            }
+            "user:updated" => {
+                if let Ok(updated_user) = serde_json::from_value::<UserDto>(payload) {
+                    if self.user.as_ref().map(|u| u.id == updated_user.id).unwrap_or(false) {
+                        self.user = Some(updated_user.clone());
+                    }
+                    for server in &mut self.servers {
+                        for member in &mut server.members {
+                            if member.id == updated_user.id {
+                                *member = updated_user.clone();
+                            }
+                        }
+                    }
+                }
+            }
+            "server:updated" => {
+                self.load_servers(cx);
+            }
+            "__ack" => {
+                if payload.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+                    if let Some(error) = payload.get("error").and_then(|v| v.as_str()) {
+                        self.status = SharedString::from(error.to_string());
+                    }
+                }
+            }
+            "__closed" => {
+                self.status = "Live connection lost — restart the app to reconnect".into();
+            }
+            _ => {}
+        }
+        cx.notify();
     }
 
     /// Restore a keychain-stored session for the default local server.
@@ -90,6 +252,7 @@ impl RootView {
                     view.base_url = "http://127.0.0.1:3001".into();
                     view.user = Some(user);
                     view.screen = Screen::Workspace;
+                    view.start_ws(cx);
                     view.load_servers(cx);
                     cx.notify();
                 });
@@ -109,15 +272,24 @@ impl RootView {
             let _ = this.update(cx, |view, cx| {
                 match result {
                     Ok(servers) => {
+                        let prev_channel = view.active_channel.clone();
                         view.servers = servers;
                         view.active_server = if view.servers.is_empty() { None } else { Some(0) };
-                        if let Some(first_text) = view
-                            .servers
-                            .first()
-                            .and_then(|s| s.channels.iter().find(|c| c.kind == "text"))
-                            .map(|c| c.id.clone())
-                        {
-                            view.active_channel = Some(first_text);
+                        let next_channel = view.servers.first().and_then(|s| {
+                            prev_channel
+                                .as_ref()
+                                .filter(|id| s.channels.iter().any(|c| &c.id == *id))
+                                .cloned()
+                                .or_else(|| {
+                                    s.channels
+                                        .iter()
+                                        .find(|c| c.kind == "text")
+                                        .map(|c| c.id.clone())
+                                })
+                        });
+                        if let Some(cid) = next_channel {
+                            view.active_channel = Some(cid.clone());
+                            view.send_ws("channel:join", json!(cid), None);
                             view.load_messages(cx);
                         }
                     }
@@ -171,13 +343,25 @@ impl RootView {
     }
 
     fn select_channel(&mut self, channel_id: String, cx: &mut Context<Self>) {
-        self.active_channel = Some(channel_id);
+        let prev_channel = self.active_channel.clone();
+        if let Some(prev) = prev_channel {
+            if prev != channel_id {
+                self.send_ws("channel:leave", json!(prev), None);
+            }
+        }
+        self.active_channel = Some(channel_id.clone());
         self.messages.clear();
+        self.typing.clear();
+        self.send_ws("channel:join", json!(channel_id), None);
         self.load_messages(cx);
         cx.notify();
     }
 
     fn logout(&mut self, cx: &mut Context<Self>) {
+        if let Some(tx) = self.ws_commands.take() {
+            let _ = tx.send(WsCommand::Close);
+        }
+        self.typing.clear();
         cx.delete_credentials(&self.base_url).detach_and_log_err(cx);
         self.token = None;
         self.user = None;
@@ -198,6 +382,29 @@ impl RootView {
                 .as_ref()
                 .and_then(|id| s.channels.iter().find(|c| &c.id == id))
         });
+        let locked_for_me = active_channel.map(|c| c.is_locked).unwrap_or(false)
+            && !active_server
+                .map(|s| {
+                    self.user
+                        .as_ref()
+                        .map(|u| s.server.owner_id == u.id)
+                        .unwrap_or(false)
+                })
+                .unwrap_or(false);
+        let now = now_ms();
+        self.typing.retain(|(_, _, expires)| *expires > now);
+        let typing_label = if self.typing.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "{} is typing…",
+                self.typing
+                    .iter()
+                    .map(|(_, name, _)| name.clone())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
 
         div()
             .id("workspace")
@@ -530,19 +737,35 @@ impl RootView {
                     .child(
                         div()
                             .flex_none()
-                            .px_4()
-                            .py_3()
                             .border_t_1()
                             .border_color(rgb(0x1F2023))
+                            .when(!typing_label.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .px_4()
+                                        .pt_2()
+                                        .text_xs()
+                                        .text_color(rgb(theme::TEXT_FAINT))
+                                        .child(SharedString::from(typing_label.clone())),
+                                )
+                            })
                             .child(
                                 div()
-                                    .rounded_lg()
-                                    .bg(rgb(theme::BG_INPUT))
-                                    .px_3()
-                                    .py_2()
-                                    .text_sm()
-                                    .text_color(rgb(theme::TEXT_PLACEHOLDER))
-                                    .child("Message composer arrives in the next slice"),
+                                    .px_4()
+                                    .py_3()
+                                    .when(locked_for_me, |d| {
+                                        d.child(
+                                            div()
+                                                .rounded_lg()
+                                                .bg(rgb(theme::BG_INPUT))
+                                                .px_3()
+                                                .py_2()
+                                                .text_sm()
+                                                .text_color(rgb(theme::TEXT_PLACEHOLDER))
+                                                .child("This channel is locked — only managers can send messages"),
+                                        )
+                                    })
+                                    .when(!locked_for_me, |d| d.child(self.composer.clone())),
                             ),
                     ),
             )

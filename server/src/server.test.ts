@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import WebSocket from 'ws';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -733,4 +734,102 @@ test('Unicorn server REST + DB + rooms integration', async (t) => {
     hostSocket2.disconnect();
     friendSocket.disconnect();
   }
+
+  // 18. Plain WebSocket transport: chat send/receive + typing across clients
+  async function wsConnect(token: string): Promise<WebSocket> {
+    const ws = new WebSocket(`${origin}/ws?token=${token}`);
+    await new Promise<void>((resolve, reject) => {
+      ws.once('open', () => resolve());
+      ws.once('error', reject);
+    });
+    return ws;
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  function wsNextEvent(ws: WebSocket, event: string, timeoutMs = 4000): Promise<any> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        ws.off('message', onMsg);
+        reject(new Error(`timed out waiting for ${event}`));
+      }, timeoutMs);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const onMsg = (data: any) => {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const frame: any = JSON.parse(data.toString());
+        if (frame.event === event) {
+          clearTimeout(timer);
+          ws.off('message', onMsg);
+          resolve(frame.payload);
+        }
+      };
+      ws.on('message', onMsg);
+    });
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  function wsRequest(ws: WebSocket, event: string, payload: unknown, ackId: string): Promise<any> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        ws.off('message', onMsg);
+        reject(new Error('ack timeout'));
+      }, 4000);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const onMsg = (data: any) => {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const frame: any = JSON.parse(data.toString());
+        if (frame.event === '__ack' && frame.ackId === ackId) {
+          clearTimeout(timer);
+          ws.off('message', onMsg);
+          resolve(frame.payload);
+        }
+      };
+      ws.on('message', onMsg);
+      ws.send(JSON.stringify({ event, payload, ackId }));
+    });
+  }
+
+  const hostWs = await wsConnect(hostData.token);
+  const outsiderWs = await wsConnect(outsider.token);
+  try {
+    hostWs.send(JSON.stringify({ event: 'channel:join', payload: textChannel.id }));
+    outsiderWs.send(JSON.stringify({ event: 'channel:join', payload: textChannel.id }));
+    // Let both joins land server-side before sending (avoids a join/send race)
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    const receivedPromise = wsNextEvent(outsiderWs, 'message:new');
+    const ackRes = await wsRequest(
+      hostWs,
+      'message:send',
+      { channelId: textChannel.id, content: 'hello from websocket' },
+      'ack-1'
+    );
+    assert.equal(ackRes.ok, true);
+    assert.equal(ackRes.message.content, 'hello from websocket');
+    const received = await receivedPromise;
+    assert.equal(received.content, 'hello from websocket');
+    assert.equal(received.author.username, 'hostuser');
+
+    const typingPromise = wsNextEvent(outsiderWs, 'typing:user');
+    hostWs.send(JSON.stringify({ event: 'typing:start', payload: textChannel.id }));
+    const typing = await typingPromise;
+    assert.equal(typing.userId, hostData.user.id);
+
+    const emptyAck = await wsRequest(
+      hostWs,
+      'message:send',
+      { channelId: textChannel.id, content: '   ' },
+      'ack-2'
+    );
+    assert.equal(emptyAck.ok, false);
+  } finally {
+    hostWs.close();
+    outsiderWs.close();
+  }
+
+  await assert.rejects(async () => {
+    const bad = new WebSocket(`${origin}/ws?token=bogus`);
+    await new Promise<void>((resolve, reject) => {
+      bad.once('open', () => resolve());
+      bad.once('error', reject);
+    });
+    bad.close();
+  });
 });
