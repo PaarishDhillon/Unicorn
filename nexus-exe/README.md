@@ -5,18 +5,23 @@ Native Windows desktop app for Unicorn, built with [GPUI](https://gpui.rs)
 native `.exe`; the existing Node server (`../server`) is reused unchanged
 at first, and the web app (`../client`, `../electron`) is untouched.
 
-**Status:** Feature-complete pass landed 2026-12-11 (all awaiting user
-test): Friends & DMs (👥 rail view, threads, DM chat); server create/join
-and channel-create modals; user settings (display name/status/presence);
-in-app toast notifications; per-user volume −/+ controls; voice Move and
-stage Promote/Demote buttons; DM 📞 Call button; screen-share *sender*
-(Windows.Graphics.Capture → NV12 720p → MediaFoundation H.264 →
-per-watcher WebRTC `screen` peers; server mirrors stream/stage/move
-events over `/ws`, suite §20). Known gaps: GPUI screen *receiving*,
-voice interop audio (parked; `%APPDATA%\Unicorn\voice.log`), drag-move
-UI (Move button instead), avatar upload in settings. Screen diagnostics
-log at `%APPDATA%\Unicorn\screen.log`. Verified 2026-12-11: `cargo check`,
-release build + launched window; server suites §19–§20 pass.
+**Status:** UI redesign + feature pass landed 2026-12-11 (visually
+verified via screenshots): message grouping (consecutive same-author),
+local timestamps, unread badges (channels/DMs/server rail), edit/delete/
+👍-react on messages with reaction pills, channel topic in header,
+members panel with presence (click → profile card modal with
+Message/Add Friend), voice occupant counts, redesigned composer
+(emoji + send buttons, edit-mode banner), DM label on rail, active-server
+indicator. Plus the feature pass: Friends & DMs; server create/join and
+channel-create modals; settings; toast notifications; per-user volume
+−/+; voice Move and stage Promote/Demote; DM 📞 Call; screen-share
+*sender* (capture → NV12 720p → MediaFoundation H.264 → per-watcher
+WebRTC; server mirrors stream/stage/move over `/ws`, suite §20). Known
+gaps: GPUI screen *receiving*, voice interop audio (parked;
+`%APPDATA%\Unicorn\voice.log`), drag-move UI (Move button instead),
+avatar upload in settings. Layout heights are budgeted from the viewport
+(GPUI flex scroll areas overflow otherwise). Diagnostics:
+`%APPDATA%\Unicorn\screen.log`.
 
 ## Planned layout
 

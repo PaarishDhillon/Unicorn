@@ -39,6 +39,7 @@ enum Modal {
     JoinServer,
     CreateChannel,
     Settings,
+    Profile,
 }
 
 pub struct RootView {
@@ -88,6 +89,10 @@ pub struct RootView {
     /// (title, body, expires_at_ms) toast notifications.
     notifications: Vec<(String, String, i64)>,
     sharing_screen: bool,
+    unread_counts: HashMap<String, u32>,
+    voice_counts: HashMap<String, usize>,
+    editing_message: Option<String>,
+    profile_user: Option<UserDto>,
 }
 
 fn parse_hex_color(s: &str) -> u32 {
@@ -103,9 +108,44 @@ fn presence_color(presence: &str) -> u32 {
     }
 }
 
+/// Minutes to add to UTC to get local time (best-effort, incl. DST).
+fn local_offset_minutes() -> i64 {
+    use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    let mut tzi = TIME_ZONE_INFORMATION::default();
+    let result = unsafe { GetTimeZoneInformation(&mut tzi) };
+    if result == u32::MAX {
+        return 0;
+    }
+    let bias = tzi.Bias as i64;
+    // TIME_ZONE_ID_DAYLIGHT == 2
+    if result == 2 {
+        -(bias + tzi.DaylightBias as i64)
+    } else {
+        -bias
+    }
+}
+
 fn fmt_time(ms: i64) -> String {
-    let secs = ms / 1000;
-    format!("{:02}:{:02} UTC", (secs / 3600) % 24, (secs / 60) % 60)
+    let local_secs = ms / 1000 + local_offset_minutes() * 60;
+    let day_secs = local_secs.rem_euclid(86_400);
+    format!("{:02}:{:02}", (day_secs / 3600) % 24, (day_secs / 60) % 60)
+}
+
+/// YYYY-MM-DD for a millisecond epoch timestamp (UTC).
+fn fmt_date(ms: i64) -> String {
+    let days = (ms / 86_400_000).max(0);
+    // Civil-from-days algorithm (Howard Hinnant).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 impl RootView {
@@ -223,6 +263,10 @@ impl RootView {
             user_volumes: HashMap::new(),
             notifications: Vec::new(),
             sharing_screen: false,
+            unread_counts: HashMap::new(),
+            voice_counts: HashMap::new(),
+            editing_message: None,
+            profile_user: None,
         };
         view.restore_session(cx);
         view
@@ -262,12 +306,60 @@ impl RootView {
             return;
         }
         self.composer.update(cx, |field, cx| field.clear(cx));
+        if let Some(message_id) = self.editing_message.take() {
+            self.send_ws(
+                "message:edit",
+                json!({ "messageId": message_id, "content": text }),
+                None,
+            );
+            cx.notify();
+            return;
+        }
         let ack_id = format!("msg-{}", now_ms());
         self.send_ws(
             "message:send",
             json!({ "channelId": channel_id, "content": text }),
             Some(ack_id),
         );
+    }
+
+    fn start_edit_message(&mut self, message_id: String, content: String, cx: &mut Context<Self>) {
+        self.editing_message = Some(message_id);
+        self.composer
+            .update(cx, |field, cx| field.set_text(cx, &content));
+        cx.notify();
+    }
+
+    fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+        self.editing_message = None;
+        self.composer.update(cx, |field, cx| field.clear(cx));
+        cx.notify();
+    }
+
+    fn delete_message(&mut self, message_id: String, cx: &mut Context<Self>) {
+        self.send_ws("message:delete", json!({ "messageId": message_id }), None);
+        cx.notify();
+    }
+
+    fn react_message(
+        &mut self,
+        channel_id: String,
+        message_id: String,
+        emoji: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.send_ws(
+            "message:react",
+            json!({ "channelId": channel_id, "messageId": message_id, "emoji": emoji }),
+            None,
+        );
+        cx.notify();
+    }
+
+    fn open_profile(&mut self, user: UserDto, cx: &mut Context<Self>) {
+        self.profile_user = Some(user);
+        self.modal = Modal::Profile;
+        cx.notify();
     }
 
     fn maybe_typing(&mut self, _cx: &mut Context<Self>) {
@@ -296,6 +388,10 @@ impl RootView {
                         .unwrap_or(false);
                     if !is_self && !is_active {
                         self.push_notification(&message.author.display_name, &message.content);
+                        *self
+                            .unread_counts
+                            .entry(message.channel_id.clone())
+                            .or_insert(0) += 1;
                     }
                     if is_active && !self.messages.iter().any(|m| m.id == message.id) {
                         self.messages.push(message);
@@ -398,6 +494,11 @@ impl RootView {
             }
             "voice:channel-state" => {
                 let channel_id = payload.get("channelId").and_then(|v| v.as_str()).unwrap_or("");
+                if let Some(arr) = payload.get("participants").and_then(|v| v.as_array()) {
+                    if !channel_id.is_empty() {
+                        self.voice_counts.insert(channel_id.to_string(), arr.len());
+                    }
+                }
                 if self.voice_channel_id.as_deref() == Some(channel_id) {
                     if let Ok(participants) = serde_json::from_value::<Vec<VoiceParticipantDto>>(
                         payload.get("participants").cloned().unwrap_or(Value::Null),
@@ -814,6 +915,8 @@ impl RootView {
         self.show_friends = true;
         self.active_channel = Some(channel_id.clone());
         self.active_dm = Some((channel_id.clone(), peer_id, peer_name));
+        self.unread_counts.remove(&channel_id);
+        self.editing_message = None;
         self.messages.clear();
         self.typing.clear();
         self.send_ws("channel:join", json!(channel_id), None);
@@ -1087,26 +1190,52 @@ impl RootView {
             let result = rx.await.unwrap_or_else(|_| Err("Request cancelled".into()));
             let _ = this.update(cx, |view, cx| {
                 match result {
-                    Ok(servers) => {
+                    Ok((servers, counts)) => {
+                        view.voice_counts = counts;
+                        let prev_server_id = view
+                            .active_server
+                            .and_then(|i| view.servers.get(i))
+                            .map(|s| s.server.id.clone());
                         let prev_channel = view.active_channel.clone();
                         view.servers = servers;
-                        view.active_server = if view.servers.is_empty() { None } else { Some(0) };
-                        let next_channel = view.servers.first().and_then(|s| {
-                            prev_channel
-                                .as_ref()
-                                .filter(|id| s.channels.iter().any(|c| &c.id == *id))
-                                .cloned()
-                                .or_else(|| {
-                                    s.channels
-                                        .iter()
-                                        .find(|c| c.kind == "text")
-                                        .map(|c| c.id.clone())
-                                })
-                        });
-                        if let Some(cid) = next_channel {
-                            view.active_channel = Some(cid.clone());
-                            view.send_ws("channel:join", json!(cid), None);
-                            view.load_messages(cx);
+                        view.active_server = prev_server_id
+                            .and_then(|id| {
+                                view.servers.iter().position(|s| s.server.id == id)
+                            })
+                            .or(if view.servers.is_empty() {
+                                None
+                            } else {
+                                Some(0)
+                            });
+                        // Keep the open DM untouched; otherwise preserve the
+                        // active text channel when it still exists.
+                        if view.active_dm.is_none() {
+                            let next_channel = view
+                                .active_server
+                                .and_then(|i| view.servers.get(i))
+                                .and_then(|s| {
+                                    prev_channel
+                                        .as_ref()
+                                        .filter(|id| {
+                                            s.channels.iter().any(|c| &c.id == *id)
+                                        })
+                                        .cloned()
+                                        .or_else(|| {
+                                            s.channels
+                                                .iter()
+                                                .find(|c| c.kind == "text")
+                                                .map(|c| c.id.clone())
+                                        })
+                                });
+                            if next_channel != prev_channel {
+                                if let Some(cid) = next_channel {
+                                    view.active_channel = Some(cid.clone());
+                                    view.send_ws("channel:join", json!(cid), None);
+                                    view.load_messages(cx);
+                                }
+                            } else if let Some(cid) = &next_channel {
+                                view.unread_counts.remove(cid);
+                            }
                         }
                     }
                     Err(e) => {
@@ -1168,6 +1297,8 @@ impl RootView {
             }
         }
         self.active_channel = Some(channel_id.clone());
+        self.unread_counts.remove(&channel_id);
+        self.editing_message = None;
         self.messages.clear();
         self.typing.clear();
         self.send_ws("channel:join", json!(channel_id), None);
@@ -1411,6 +1542,148 @@ impl RootView {
                             )),
                     ),
             ),
+            Modal::Profile => (
+                "Profile",
+                {
+                    let mut body = div().flex().flex_col().gap_3();
+                    if let Some(user) = self.profile_user.clone() {
+                        let is_self = self
+                            .user
+                            .as_ref()
+                            .map(|u| u.id == user.id)
+                            .unwrap_or(false);
+                        let msg_pid = user.id.clone();
+                        let add_username = user.username.clone();
+                        body = body
+                            .child(
+                                div()
+                                    .h(px(56.0))
+                                    .rounded_md()
+                                    .bg(rgb(parse_hex_color(&user.avatar_color))),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_3()
+                                    .mt(px(-28.0))
+                                    .ml_4()
+                                    .child(
+                                        div()
+                                            .size(px(64.0))
+                                            .flex_none()
+                                            .rounded_full()
+                                            .border_4()
+                                            .border_color(rgb(theme::BG_ELEVATED))
+                                            .bg(rgb(parse_hex_color(&user.avatar_color)))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_lg()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(gpui::white())
+                                            .child(user.display_name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_string())),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .min_w_0()
+                                            .child(div().truncate().text_xl().font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT_PRIMARY)).child(user.display_name.clone()))
+                                            .child(div().truncate().text_sm().text_color(rgb(theme::TEXT_FAINT)).child(format!("@{}", user.username))),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .size(px(8.0))
+                                            .rounded_full()
+                                            .bg(rgb(presence_color(&user.presence))),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(rgb(theme::TEXT_MUTED))
+                                            .child(if user.presence.is_empty() {
+                                                "offline".to_string()
+                                            } else {
+                                                user.presence.clone()
+                                            }),
+                                    )
+                                    .when(!user.status_text.is_empty(), |r| {
+                                        r.child(
+                                            div()
+                                                .truncate()
+                                                .text_sm()
+                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                .child(format!("· {}", user.status_text)),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_FAINT))
+                                    .child(format!("Member since {}", fmt_date(user.created_at))),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .justify_end()
+                                    .items_center()
+                                    .gap_2()
+                                    .when(!is_self, |r| {
+                                        r.child(
+                                            div()
+                                                .id("profile-add-friend")
+                                                .rounded_md()
+                                                .px_3()
+                                                .py_2()
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .cursor_pointer()
+                                                .bg(rgb(theme::BG_MAIN))
+                                                .text_color(rgb(theme::GREEN))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let username = add_username.clone();
+                                                    this.run_social_action(cx, move |client| {
+                                                        client.send_friend_request(&username)
+                                                    });
+                                                }))
+                                                .child("Add Friend"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("profile-message")
+                                                .rounded_md()
+                                                .px_3()
+                                                .py_2()
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .cursor_pointer()
+                                                .bg(rgb(theme::ACCENT))
+                                                .text_color(gpui::white())
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let pid = msg_pid.clone();
+                                                    this.modal = Modal::None;
+                                                    this.open_dm_with_peer(pid, cx);
+                                                }))
+                                                .child("Message"),
+                                        )
+                                    })
+                                    .child(self.modal_cancel_button(cx)),
+                            );
+                    }
+                    body
+                },
+            ),
             Modal::None => ("", div()),
         };
 
@@ -1507,7 +1780,11 @@ impl RootView {
             }))
     }
 
-    fn render_workspace(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_workspace(
+        &mut self,
+        cx: &mut Context<Self>,
+        window: &Window,
+    ) -> impl IntoElement {
         let active_server = self
             .active_server
             .and_then(|i| self.servers.get(i));
@@ -1531,6 +1808,47 @@ impl RootView {
             (Some(vid), Some((cid, _, _))) => vid == cid,
             _ => false,
         };
+        let friends_online_count = self
+            .friends
+            .iter()
+            .filter(|f| f.status == "accepted" && f.user.presence == "online")
+            .count();
+        let sorted_members: Vec<UserDto> = {
+            let mut members: Vec<UserDto> = active_server
+                .map(|s| s.members.clone())
+                .unwrap_or_default();
+            let rank = |p: &str| match p {
+                "online" => 0,
+                "idle" => 1,
+                "dnd" => 2,
+                "invisible" => 3,
+                _ => 4,
+            };
+            members.sort_by(|a, b| {
+                rank(&a.presence)
+                    .cmp(&rank(&b.presence))
+                    .then(a.display_name.cmp(&b.display_name))
+            });
+            members
+        };
+        let channel_topic = active_channel.map(|c| c.topic.clone()).unwrap_or_default();
+        // GPUI flex_1 scroll areas size to content and overflow the window,
+        // so budget explicit heights from the viewport (minus titlebar).
+        let viewport_h = window.viewport_size().height / window.scale_factor() - px(32.0);
+        let members_h = if self.show_friends || sorted_members.is_empty() {
+            px(0.0)
+        } else {
+            px(216.0)
+        };
+        let voice_bar_h = if self.voice_channel_id.is_some() {
+            px(56.0)
+        } else {
+            px(0.0)
+        };
+        let channels_h =
+            (viewport_h - px(48.0) - px(54.0) - members_h - voice_bar_h).max(px(120.0));
+        let messages_h = (viewport_h - px(48.0) - px(96.0)).max(px(120.0));
+
         let has_incoming = self.friends.iter().any(|f| f.status == "pending_incoming");
         let has_outgoing = self.friends.iter().any(|f| f.status == "pending_outgoing");
         let has_accepted = self.friends.iter().any(|f| f.status == "accepted");
@@ -1589,6 +1907,7 @@ impl RootView {
             .child(
                 div()
                     .w(px(72.0))
+                    .h_full()
                     .flex_none()
                     .flex()
                     .flex_col()
@@ -1614,7 +1933,16 @@ impl RootView {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_friends_view(cx);
                             }))
-                            .child("👥"),
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::BOLD)
+                                    .when(self.show_friends, |d| d.text_color(gpui::white()))
+                                    .when(!self.show_friends, |d| {
+                                        d.text_color(rgb(theme::TEXT_MUTED))
+                                    })
+                                    .child("DM"),
+                            ),
                     )
                     .children(self.servers.iter().enumerate().map(|(ix, s)| {
                         let initials: String = s
@@ -1624,9 +1952,14 @@ impl RootView {
                             .take(2)
                             .collect::<String>()
                             .to_uppercase();
+                        let server_unread = s
+                            .channels
+                            .iter()
+                            .any(|c| self.unread_counts.contains_key(&c.id));
                         div()
                             .id(format!("server-{ix}"))
                             .size(px(48.0))
+                            .relative()
                             .rounded_xl()
                             .flex()
                             .items_center()
@@ -1644,6 +1977,31 @@ impl RootView {
                                 this.select_server(ix, cx);
                             }))
                             .child(initials)
+                            .when(self.active_server == Some(ix), |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(-11.0))
+                                        .top(px(14.0))
+                                        .w(px(4.0))
+                                        .h(px(20.0))
+                                        .rounded_full()
+                                        .bg(gpui::white()),
+                                )
+                            })
+                            .when(server_unread, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .bottom_0()
+                                        .right_0()
+                                        .size(px(12.0))
+                                        .rounded_full()
+                                        .bg(rgb(theme::RED))
+                                        .border_2()
+                                        .border_color(rgb(theme::BG_RAIL)),
+                                )
+                            })
                     }))
                     .child(
                         div()
@@ -1686,6 +2044,8 @@ impl RootView {
             .child(
                 div()
                     .w(px(240.0))
+                    .h_full()
+                    .min_h_0()
                     .flex_none()
                     .flex()
                     .flex_col()
@@ -1735,7 +2095,8 @@ impl RootView {
                     .child(
                         div()
                             .id("channels-scroll")
-                            .flex_1()
+                            .flex_none()
+                            .h(channels_h)
                             .overflow_y_scroll()
                             .px_2()
                             .py_3()
@@ -1767,7 +2128,10 @@ impl RootView {
                                                     this.active_dm = None;
                                                     cx.notify();
                                                 }))
-                                                .child("👥 Friends"),
+                                                .child(format!(
+                                                    "👥 Friends · {} online",
+                                                    friends_online_count
+                                                )),
                                         )
                                         .child(
                                             div()
@@ -1782,6 +2146,8 @@ impl RootView {
                                             let cid = t.channel_id.clone();
                                             let pid = t.peer.id.clone();
                                             let pname = t.peer.display_name.clone();
+                                            let thread_unread =
+                                                self.unread_counts.get(&cid).copied().unwrap_or(0);
                                             let is_active = self
                                                 .active_dm
                                                 .as_ref()
@@ -1854,6 +2220,20 @@ impl RootView {
                                                                 ),
                                                         ),
                                                 )
+                                                .when(thread_unread > 0, |d| {
+                                                    d.child(
+                                                        div()
+                                                            .flex_none()
+                                                            .rounded_full()
+                                                            .px_2()
+                                                            .py_0()
+                                                            .bg(rgb(theme::RED))
+                                                            .text_color(gpui::white())
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .child(format!("{thread_unread}")),
+                                                    )
+                                                })
                                                 .child(
                                                     div()
                                                         .size(px(8.0))
@@ -1898,8 +2278,13 @@ impl RootView {
                                             .map(|c| {
                                                 let cid = c.id.clone();
                                                 let is_active = self.active_channel.as_deref() == Some(cid.as_str());
+                                                let unread = self.unread_counts.get(&cid).copied().unwrap_or(0);
                                                 div()
                                                     .id(format!("channel-{cid}"))
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_1()
                                                     .rounded_md()
                                                     .px_2()
                                                     .py_1()
@@ -1909,13 +2294,37 @@ impl RootView {
                                                         d.bg(rgb(theme::BG_ACTIVE))
                                                             .text_color(rgb(theme::TEXT_PRIMARY))
                                                     })
-                                                    .when(!is_active, |d| {
+                                                    .when(!is_active && unread == 0, |d| {
                                                         d.text_color(rgb(theme::TEXT_MUTED))
+                                                    })
+                                                    .when(!is_active && unread > 0, |d| {
+                                                        d.text_color(rgb(theme::TEXT_PRIMARY))
+                                                            .font_weight(FontWeight::SEMIBOLD)
                                                     })
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.select_channel(cid.clone(), cx);
                                                     }))
-                                                    .child(format!("# {}", c.name))
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .child(format!("# {}", c.name)),
+                                                    )
+                                                    .when(unread > 0, |d| {
+                                                        d.child(
+                                                            div()
+                                                                .flex_none()
+                                                                .rounded_full()
+                                                                .px_2()
+                                                                .py_0()
+                                                                .bg(rgb(theme::RED))
+                                                                .text_color(gpui::white())
+                                                                .text_xs()
+                                                                .font_weight(FontWeight::BOLD)
+                                                                .child(format!("{unread}")),
+                                                        )
+                                                    })
                                             })
                                             .collect::<Vec<_>>()
                                     }).unwrap_or_default()),
@@ -1945,12 +2354,18 @@ impl RootView {
                                                 let cid = c.id.clone();
                                                 let is_joined =
                                                     self.voice_channel_id.as_deref() == Some(cid.as_str());
+                                                let occupants =
+                                                    self.voice_counts.get(&cid).copied().unwrap_or(0);
                                                 let mut col = div()
                                                     .flex()
                                                     .flex_col()
                                                     .child(
                                                         div()
                                                             .id(format!("voice-{cid}"))
+                                                            .flex()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .gap_1()
                                                             .rounded_md()
                                                             .px_2()
                                                             .py_1()
@@ -1966,12 +2381,27 @@ impl RootView {
                                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                                 this.join_voice(cid.clone(), cx);
                                                             }))
-                                                            .child(format!(
-                                                                "🔊 {}{}{}",
-                                                                c.name,
-                                                                if c.is_locked { " 🔒" } else { "" },
-                                                                if c.is_stage { " [STAGE]" } else { "" }
-                                                            )),
+                                                            .child(
+                                                                div()
+                                                                    .flex_1()
+                                                                    .min_w_0()
+                                                                    .truncate()
+                                                                    .child(format!(
+                                                                        "🔊 {}{}{}",
+                                                                        c.name,
+                                                                        if c.is_locked { " 🔒" } else { "" },
+                                                                        if c.is_stage { " [STAGE]" } else { "" }
+                                                                    )),
+                                                            )
+                                                            .when(occupants > 0 && !is_joined, |d| {
+                                                                d.child(
+                                                                    div()
+                                                                        .flex_none()
+                                                                        .text_xs()
+                                                                        .text_color(rgb(theme::TEXT_FAINT))
+                                                                        .child(format!("{occupants} inside")),
+                                                                )
+                                                            }),
                                                     );
                                                 if is_joined {
                                                     col = col.children(
@@ -2161,6 +2591,82 @@ impl RootView {
                                     }).unwrap_or_default()),
                             ),
                     )
+                    .when(!self.show_friends && !sorted_members.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .id("members-scroll")
+                                .flex_none()
+                                .h(px(216.0))
+                                .overflow_y_scroll()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .px_2()
+                                .py_2()
+                                .border_t_1()
+                                .border_color(rgb(0x1F2023))
+                                .child(
+                                    div()
+                                        .px_2()
+                                        .pb_1()
+                                        .text_xs()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(theme::TEXT_FAINT))
+                                        .child(format!("MEMBERS — {}", sorted_members.len())),
+                                )
+                                .children(sorted_members.iter().map(|member| {
+                                    let profile = member.clone();
+                                    div()
+                                        .id(format!("member-{}", member.id))
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .rounded_md()
+                                        .px_2()
+                                        .py_1()
+                                        .text_sm()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_profile(profile.clone(), cx);
+                                        }))
+                                        .child(
+                                            div()
+                                                .size(px(24.0))
+                                                .flex_none()
+                                                .rounded_full()
+                                                .bg(rgb(parse_hex_color(&member.avatar_color)))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_xs()
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(gpui::white())
+                                                .child(member.display_name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_string())),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_color(if member.presence == "offline" || member.presence.is_empty() {
+                                                    rgb(theme::TEXT_FAINT)
+                                                } else {
+                                                    rgb(theme::TEXT_BODY)
+                                                })
+                                                .child(member.display_name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .size(px(8.0))
+                                                .flex_none()
+                                                .rounded_full()
+                                                .bg(rgb(presence_color(&member.presence))),
+                                        )
+                                })),
+                        )
+                    })
                     .when(self.voice_channel_id.is_some(), |d| {
                         d.child(
                             div()
@@ -2300,7 +2806,7 @@ impl RootView {
                             .bg(rgb(theme::BG_ELEVATED))
                             .child(
                                 div()
-                                    .size(px(32.0))
+                                    .size(px(28.0))
                                     .flex_none()
                                     .rounded_full()
                                     .bg(rgb(self.user.as_ref().map(|u| parse_hex_color(&u.avatar_color)).unwrap_or(theme::ACCENT)))
@@ -2322,6 +2828,7 @@ impl RootView {
                                 div()
                                     .flex()
                                     .flex_col()
+                                    .flex_1()
                                     .min_w_0()
                                     .child(
                                         div()
@@ -2339,12 +2846,11 @@ impl RootView {
                                             .child(self.user.as_ref().map(|u| format!("@{}", u.username)).unwrap_or_default()),
                                     ),
                             )
-                            .child(div().flex_1())
                             .child(
                                 div()
                                     .id("nav-settings")
                                     .rounded_md()
-                                    .px_2()
+                                    .px_1()
                                     .py_1()
                                     .text_xs()
                                     .cursor_pointer()
@@ -2359,7 +2865,7 @@ impl RootView {
                                 div()
                                     .id("screen-spike")
                                     .rounded_md()
-                                    .px_2()
+                                    .px_1()
                                     .py_1()
                                     .text_xs()
                                     .cursor_pointer()
@@ -2376,7 +2882,7 @@ impl RootView {
                                 div()
                                     .id("logout")
                                     .rounded_md()
-                                    .px_2()
+                                    .px_1()
                                     .py_1()
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
@@ -2393,6 +2899,8 @@ impl RootView {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .h_full()
+                    .min_h_0()
                     .flex()
                     .flex_col()
                     .bg(rgb(theme::BG_MAIN))
@@ -2410,6 +2918,17 @@ impl RootView {
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(theme::TEXT_BODY))
                             .child(header_label.clone())
+                            .when(!channel_topic.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .ml_3()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_sm()
+                                        .text_color(rgb(theme::TEXT_FAINT))
+                                        .child(channel_topic.clone()),
+                                )
+                            })
                             .child(div().flex_1())
                             .when(self.active_dm.is_some(), |d| {
                                 d.child(
@@ -2455,12 +2974,13 @@ impl RootView {
                         div()
                             .id("messages-scroll")
                             .track_scroll(&self.scroll)
-                            .flex_1()
+                            .flex_none()
+                            .h(messages_h)
                             .overflow_y_scroll()
                             .p_4()
                             .flex()
                             .flex_col()
-                            .gap_4()
+                            .gap_1()
                             .when(friends_mgmt, |d| {
                                 d.child(
                                     div()
@@ -2854,30 +3374,63 @@ impl RootView {
                                 )
                             })
                             .when(!friends_mgmt, |d| {
-                                d.children(self.messages.iter().map(|m| {
+                                d.children(self.messages.iter().enumerate().map(|(ix, m)| {
+                                let grouped = ix > 0 && {
+                                    let prev = &self.messages[ix - 1];
+                                    prev.author_id == m.author_id
+                                        && m.created_at >= prev.created_at
+                                        && m.created_at - prev.created_at < 300_000
+                                };
+                                let is_own = self
+                                    .user
+                                    .as_ref()
+                                    .map(|u| u.id == m.author.id)
+                                    .unwrap_or(false);
+                                let cid = m.channel_id.clone();
+                                let cid_react = cid.clone();
+                                let mid = m.id.clone();
+                                let mid_react = mid.clone();
+                                let mid_edit = mid.clone();
+                                let mid_del = mid.clone();
+                                let mcontent = m.content.clone();
+                                let maid = m.author.clone();
+                                let maid_name = m.author.clone();
                                 div()
+                                    .id(format!("msg-{}", m.id))
                                     .flex()
                                     .flex_row()
                                     .gap_3()
+                                    .when(!grouped && ix > 0, |d| d.mt_4())
+                                    .hover(|s| s.bg(rgb(0x2E3035)))
                                     .child(
                                         div()
+                                            .id(format!("mavatar-{}", m.id))
                                             .size(px(36.0))
                                             .flex_none()
                                             .rounded_full()
                                             .bg(rgb(parse_hex_color(&m.author.avatar_color)))
+                                            .when(grouped, |d| d.bg(gpui::hsla(0.0, 0.0, 0.0, 0.0)))
                                             .flex()
                                             .items_center()
                                             .justify_center()
                                             .text_xs()
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(gpui::white())
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.open_profile(maid.clone(), cx);
+                                            }))
                                             .child(
-                                                m.author
-                                                    .display_name
-                                                    .chars()
-                                                    .next()
-                                                    .map(|c| c.to_string())
-                                                    .unwrap_or_else(|| "?".to_string()),
+                                                if grouped {
+                                                    String::new()
+                                                } else {
+                                                    m.author
+                                                        .display_name
+                                                        .chars()
+                                                        .next()
+                                                        .map(|c| c.to_string())
+                                                        .unwrap_or_else(|| "?".to_string())
+                                                },
                                             ),
                                     )
                                     .child(
@@ -2891,11 +3444,17 @@ impl RootView {
                                                     .flex_row()
                                                     .items_baseline()
                                                     .gap_2()
+                                                    .when(grouped, |h| h.h(px(0.0)).overflow_hidden())
                                                     .child(
                                                         div()
+                                                            .id(format!("mname-{}", m.id))
                                                             .text_sm()
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(rgb(theme::TEXT_PRIMARY))
+                                                            .cursor_pointer()
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                this.open_profile(maid_name.clone(), cx);
+                                                            }))
                                                             .child(m.author.display_name.clone()),
                                                     )
                                                     .child(
@@ -2903,14 +3462,107 @@ impl RootView {
                                                             .text_xs()
                                                             .text_color(rgb(theme::TEXT_FAINT))
                                                             .child(fmt_time(m.created_at)),
-                                                    ),
+                                                    )
+                                                    .when(m.edited_at.is_some(), |d| {
+                                                        d.child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                                .child("(edited)"),
+                                                        )
+                                                    }),
                                             )
                                             .child(
                                                 div()
                                                     .text_sm()
                                                     .text_color(rgb(theme::TEXT_BODY))
                                                     .child(m.content.clone()),
-                                            ),
+                                            )
+                                            .when(!m.reactions.is_empty(), |d| {
+                                                d.child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_row()
+                                                        .gap_1()
+                                                        .mt_1()
+                                                        .children(m.reactions.iter().map(|r| {
+                                                            let reacted = self
+                                                                .user
+                                                                .as_ref()
+                                                                .map(|u| r.user_ids.contains(&u.id))
+                                                                .unwrap_or(false);
+                                                            let emoji = r.emoji.clone();
+                                                            let cid_p = cid.clone();
+                                                            let mid_p = mid.clone();
+                                                            div()
+                                                                .id(format!("pill-{mid}-{}", r.emoji))
+                                                                .rounded_full()
+                                                                .px_2()
+                                                                .py_0()
+                                                                .text_xs()
+                                                                .cursor_pointer()
+                                                                .when(reacted, |b| {
+                                                                    b.bg(rgb(theme::ACCENT))
+                                                                        .text_color(gpui::white())
+                                                                })
+                                                                .when(!reacted, |b| {
+                                                                    b.bg(rgb(theme::BG_ELEVATED))
+                                                                        .text_color(rgb(theme::TEXT_MUTED))
+                                                                })
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    this.react_message(cid_p.clone(), mid_p.clone(), emoji.clone(), cx);
+                                                                }))
+                                                                .child(format!("{} {}", r.emoji, r.count))
+                                                        })),
+                                                )
+                                            })
+                                            .when(!grouped || is_own, |d| {
+                                                d.child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_row()
+                                                        .gap_3()
+                                                        .mt_1()
+                                                        .child(
+                                                            div()
+                                                                .id(format!("msg-react-{mid}"))
+                                                                .text_xs()
+                                                                .cursor_pointer()
+                                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                                .hover(|s| s.text_color(gpui::white()))
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    this.react_message(cid_react.clone(), mid_react.clone(), "👍".to_string(), cx);
+                                                                }))
+                                                                .child("👍"),
+                                                        )
+                                                    .when(is_own, |d| {
+                                                        d.child(
+                                                            div()
+                                                                .id(format!("msg-edit-{mid}"))
+                                                                .text_xs()
+                                                                .cursor_pointer()
+                                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                                .hover(|s| s.text_color(rgb(theme::TEXT_PRIMARY)))
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    this.start_edit_message(mid_edit.clone(), mcontent.clone(), cx);
+                                                                }))
+                                                                .child("Edit"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .id(format!("msg-del-{mid}"))
+                                                                .text_xs()
+                                                                .cursor_pointer()
+                                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                                .hover(|s| s.text_color(rgb(theme::RED)))
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    this.delete_message(mid_del.clone(), cx);
+                                                                }))
+                                                                .child("Delete"),
+                                                        )
+                                                    }),
+                                                )
+                                            }),
                                     )
                             }))
                             })
@@ -2938,6 +3590,31 @@ impl RootView {
                                         .child(SharedString::from(typing_label.clone())),
                                 )
                             })
+                            .when(self.editing_message.is_some(), |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .px_4()
+                                        .pt_2()
+                                        .text_xs()
+                                        .text_color(rgb(theme::AMBER))
+                                        .child("Editing message — Enter saves,")
+                                        .child(
+                                            div()
+                                                .id("edit-cancel")
+                                                .cursor_pointer()
+                                                .text_color(rgb(theme::TEXT_MUTED))
+                                                .hover(|s| s.text_color(gpui::white()))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.cancel_edit(cx);
+                                                }))
+                                                .child("Cancel"),
+                                        ),
+                                )
+                            })
                             .child(
                                 div()
                                     .px_4()
@@ -2954,7 +3631,52 @@ impl RootView {
                                                 .child("This channel is locked — only managers can send messages"),
                                         )
                                     })
-                                    .when(!locked_for_me && !friends_mgmt, |d| d.child(self.composer.clone())),
+                                    .when(!locked_for_me && !friends_mgmt, |d| {
+                                        d.child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap_2()
+                                                .rounded_xl()
+                                                .bg(rgb(theme::BG_INPUT))
+                                                .px_3()
+                                                .py_2()
+                                                .child(
+                                                    div()
+                                                        .id("composer-emoji")
+                                                        .flex_none()
+                                                        .cursor_pointer()
+                                                        .text_base()
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.composer.update(cx, |field, cx| {
+                                                                field.append_text(cx, "🙂");
+                                                            });
+                                                        }))
+                                                        .child("🙂"),
+                                                )
+                                                .child(div().flex_1().min_w_0().child(self.composer.clone()))
+                                                .child(
+                                                    div()
+                                                        .id("composer-send")
+                                                        .size(px(28.0))
+                                                        .flex_none()
+                                                        .rounded_full()
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .cursor_pointer()
+                                                        .bg(rgb(theme::ACCENT))
+                                                        .text_color(gpui::white())
+                                                        .text_sm()
+                                                        .hover(|s| s.bg(rgb(theme::ACCENT_HOVER)))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.send_message(cx);
+                                                        }))
+                                                        .child("➤"),
+                                                ),
+                                        )
+                                    }),
                             ),
                     ),
             )
@@ -2964,7 +3686,7 @@ impl RootView {
 impl gpui::Render for RootView {
     fn render(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let now = now_ms();
@@ -2975,7 +3697,7 @@ impl gpui::Render for RootView {
             .font_family(theme::FONT_FAMILY)
             .when(self.screen == Screen::Connect, |d| d.child(self.connect.clone()))
             .when(self.screen == Screen::Workspace, |d| {
-                d.child(self.render_workspace(cx))
+                d.child(self.render_workspace(cx, window))
             })
             .when(
                 self.screen == Screen::Workspace && !self.notifications.is_empty(),

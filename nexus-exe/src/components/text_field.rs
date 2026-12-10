@@ -104,6 +104,24 @@ impl TextField {
         &self.content
     }
 
+    pub fn set_text(&mut self, cx: &mut Context<Self>, text: &str) {
+        self.content = text.into();
+        self.selected_range = self.content.len()..self.content.len();
+        self.selection_reversed = false;
+        self.marked_range = None;
+        cx.emit(TextFieldEvent::Changed);
+        cx.notify();
+    }
+
+    pub fn append_text(&mut self, cx: &mut Context<Self>, text: &str) {
+        self.content = format!("{}{text}", self.content.as_str()).into();
+        self.selected_range = self.content.len()..self.content.len();
+        self.selection_reversed = false;
+        self.marked_range = None;
+        cx.emit(TextFieldEvent::Changed);
+        cx.notify();
+    }
+
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         if self.content.is_empty() {
             return;

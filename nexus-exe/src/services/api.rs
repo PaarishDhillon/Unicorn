@@ -88,6 +88,16 @@ pub struct AttachmentDto {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ReactionDto {
+    pub emoji: String,
+    #[serde(default)]
+    pub count: i64,
+    #[serde(default)]
+    pub user_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MessageDto {
     pub id: String,
     pub channel_id: String,
@@ -96,6 +106,10 @@ pub struct MessageDto {
     pub content: String,
     #[serde(default)]
     pub attachments: Vec<AttachmentDto>,
+    #[serde(default)]
+    pub reactions: Vec<ReactionDto>,
+    #[serde(default)]
+    pub edited_at: Option<i64>,
     #[serde(default)]
     pub created_at: i64,
 }
@@ -239,10 +253,23 @@ impl ApiClient {
         serde_json::from_value(user).map_err(|e| format!("Invalid me response: {e}"))
     }
 
-    pub fn servers(&self) -> Result<Vec<ServerDetailDto>, String> {
+    /// Returns (servers, voice occupant counts by channel id).
+    pub fn servers(
+        &self,
+    ) -> Result<(Vec<ServerDetailDto>, std::collections::HashMap<String, usize>), String> {
         let v = self.request(reqwest::Method::GET, "/api/servers", None)?;
         let list = v.get("servers").cloned().unwrap_or(Value::Null);
-        serde_json::from_value(list).map_err(|e| format!("Invalid servers response: {e}"))
+        let servers: Vec<ServerDetailDto> =
+            serde_json::from_value(list).map_err(|e| format!("Invalid servers response: {e}"))?;
+        let mut counts = std::collections::HashMap::new();
+        if let Some(states) = v.get("voiceStates").and_then(|s| s.as_object()) {
+            for (channel_id, participants) in states {
+                if let Some(arr) = participants.as_array() {
+                    counts.insert(channel_id.clone(), arr.len());
+                }
+            }
+        }
+        Ok((servers, counts))
     }
 
     pub fn friends(&self) -> Result<Vec<FriendEntryDto>, String> {
