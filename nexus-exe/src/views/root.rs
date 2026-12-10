@@ -1126,6 +1126,17 @@ impl RootView {
                                 active_channel.map(|c| format!("# {}", c.name)).unwrap_or_else(|| "Select a channel".to_string())
                             )),
                     )
+                    .when(!self.status.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .px_4()
+                                .py_1()
+                                .text_xs()
+                                .text_color(rgb(theme::RED))
+                                .child(self.status.clone()),
+                        )
+                    })
                     .child(
                         div()
                             .id("messages-scroll")

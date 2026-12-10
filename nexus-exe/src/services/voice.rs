@@ -8,9 +8,32 @@
 //! socket itself beyond the peer connections' own UDP sockets.
 
 use std::collections::HashMap;
+use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// Append a diagnostic line to %APPDATA%\Unicorn\voice.log (best-effort).
+fn voice_log(message: &str) {
+    let Some(appdata) = std::env::var_os("APPDATA") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(appdata).join("Unicorn");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("voice.log"))
+    {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(file, "[{secs}] {message}");
+    }
+}
 
 use futures::StreamExt;
 use ringbuf::HeapRb;
@@ -23,8 +46,8 @@ use webrtc::media_stream::track_local::static_sample::TrackLocalStaticSample;
 use webrtc::media_stream::track_remote::{TrackRemote, TrackRemoteEvent};
 use webrtc::peer_connection::{
     MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler,
-    RTCConfigurationBuilder, RTCIceCandidateInit, RTCIceServer, RTCPeerConnectionIceEvent,
-    RTCSessionDescription,
+    RTCConfigurationBuilder, RTCIceCandidateInit, RTCIceConnectionState, RTCIceServer,
+    RTCPeerConnectionIceErrorEvent, RTCPeerConnectionIceEvent, RTCSessionDescription,
 };
 use rtc::media::Sample;
 use rtc::rtp_transceiver::rtp_sender::{
@@ -84,6 +107,23 @@ struct PcHandler {
 #[async_trait::async_trait]
 impl PeerConnectionEventHandler for PcHandler {
     async fn on_ice_candidate(&self, event: RTCPeerConnectionIceEvent) {
+        // NOTE: RTCIceCandidate serializes as a struct object, NOT the SDP
+        // candidate string — sending it raw meant browsers rejected every
+        // GPUI ICE candidate (`new RTCIceCandidate` throws, caught silently
+        // by the web client), so ICE could never connect GPUI<->web.
+        // `to_json()` yields the proper candidate string.
+        let init = match event.candidate.to_json() {
+            Ok(init) => init,
+            Err(e) => {
+                voice_log(&format!("[{}] ice candidate to_json failed: {e}", self.peer_id));
+                return;
+            }
+        };
+        voice_log(&format!(
+            "[{}] ice candidate out {}",
+            self.peer_id,
+            init.candidate.split(' ').take(3).collect::<Vec<_>>().join(" ")
+        ));
         let _ = self.out.send(VoiceEvent::SignalOut {
             event: "rtc:ice-candidate".to_string(),
             payload: json!({
@@ -91,15 +131,28 @@ impl PeerConnectionEventHandler for PcHandler {
                 "channelId": self.channel_id,
                 "streamKind": "voice",
                 "candidate": {
-                    "candidate": event.candidate,
-                    "sdpMid": null,
-                    "sdpMLineIndex": null
+                    "candidate": init.candidate,
+                    "sdpMid": "0",
+                    "sdpMLineIndex": 0
                 }
             }),
         });
     }
 
+    async fn on_ice_candidate_error(&self, _event: RTCPeerConnectionIceErrorEvent) {
+        voice_log(&format!("[{}] ice candidate error", self.peer_id));
+    }
+
+    async fn on_ice_connection_state_change(&self, state: RTCIceConnectionState) {
+        voice_log(&format!("[{}] ice connection state={state:?}", self.peer_id));
+    }
+
     async fn on_track(&self, track: Arc<dyn TrackRemote>) {
+        voice_log(&format!(
+            "[{}] on_track kind={:?}",
+            self.peer_id,
+            track.kind().await
+        ));
         if track.kind().await != RtpCodecKind::Audio {
             return;
         }
@@ -113,14 +166,25 @@ impl PeerConnectionEventHandler for PcHandler {
         tokio::spawn(async move {
             let mut decoder = match opus::Decoder::new(48_000, opus::Channels::Stereo) {
                 Ok(d) => d,
-                Err(_) => return,
+                Err(e) => {
+                    voice_log(&format!("[{peer_id}] opus decoder create failed: {e:?}"));
+                    return;
+                }
             };
             let mut producer = producer;
             let mut pcm = vec![0f32; 1920];
             let mut speaking = false;
+            let mut first_packet_logged = false;
             while let Some(event) = track.poll().await {
                 match event {
                     TrackRemoteEvent::OnRtpPacket(pkt) => {
+                        if !first_packet_logged {
+                            first_packet_logged = true;
+                            voice_log(&format!(
+                                "[{peer_id}] first RTP packet payload={} bytes",
+                                pkt.payload.len()
+                            ));
+                        }
                         if let Ok(n) = decoder.decode_float(&pkt.payload, &mut pcm, false) {
                             // decode_float returns samples PER CHANNEL; buffer is
                             // stereo-interleaved, so frames == n (capped at 960).
@@ -144,7 +208,10 @@ impl PeerConnectionEventHandler for PcHandler {
                             producer.push_slice(&mono[..frames.min(960)]);
                         }
                     }
-                    TrackRemoteEvent::OnEnded => break,
+                    TrackRemoteEvent::OnEnded => {
+                        voice_log(&format!("[{peer_id}] remote track ended"));
+                        break;
+                    }
                     _ => {}
                 }
             }
@@ -221,6 +288,18 @@ struct VoiceService {
     output_stream: Option<Box<dyn cpal::traits::StreamTrait>>,
     local_track: Option<TrackLocalStaticSample>,
     writers: Arc<Mutex<HashMap<String, TrackWriter>>>,
+    /// ICE candidates that arrived before their peer connection existed.
+    pending_ice_unknown: HashMap<String, Vec<RTCIceCandidateInit>>,
+}
+
+/// Polite-peer rule mirrored from the web client (`ensureVoicePeer` in
+/// peerManager.ts): the participant with the lexicographically higher user
+/// ID sends the offer; the lower ID waits and answers. GPUI previously
+/// always offered on join but never offered to later joiners, so when the
+/// web peer also waited (its ID lower), nobody offered and voice stayed
+/// silent in both directions.
+fn should_offer(self_id: &str, peer_id: &str) -> bool {
+    self_id > peer_id
 }
 
 impl VoiceService {
@@ -240,6 +319,7 @@ impl VoiceService {
             output_stream: None,
             local_track: None,
             writers: Arc::new(Mutex::new(HashMap::new())),
+            pending_ice_unknown: HashMap::new(),
         }
     }
 
@@ -252,6 +332,10 @@ impl VoiceService {
         if self.peers.contains_key(peer_id) {
             return Ok(());
         }
+        voice_log(&format!(
+            "[{peer_id}] create_peer offer={offer} self={}",
+            self.self_id
+        ));
         let handler = Arc::new(PcHandler {
             peer_id: peer_id.to_string(),
             channel_id: self.channel_id.clone(),
@@ -297,12 +381,22 @@ impl VoiceService {
                 payload_type: payload_type.clone(),
             },
         );
+        let stashed_ice = self
+            .pending_ice_unknown
+            .remove(peer_id)
+            .unwrap_or_default();
+        if !stashed_ice.is_empty() {
+            voice_log(&format!(
+                "[{peer_id}] create_peer drained {} stashed ICE candidates",
+                stashed_ice.len()
+            ));
+        }
         self.peers.insert(
             peer_id.to_string(),
             PeerConn {
                 pc: pc.clone(),
                 payload_type,
-                pending_ice: Vec::new(),
+                pending_ice: stashed_ice,
                 remote_description_set: false,
             },
         );
@@ -330,6 +424,10 @@ impl VoiceService {
                 *peer.payload_type.lock().unwrap() = Some(pt);
             }
         }
+        voice_log(&format!(
+            "[{peer_id}] offer sent len={}",
+            sdp_str.len()
+        ));
         let _ = self.out.send(VoiceEvent::SignalOut {
             event: "rtc:offer".to_string(),
             payload: json!({
@@ -349,8 +447,13 @@ impl VoiceService {
             .unwrap_or("")
             .to_string();
         if peer_id.is_empty() || peer_id == self.self_id {
+            voice_log(&format!(
+                "[signal] {event} dropped from={peer_id:?} self={}",
+                self.self_id
+            ));
             return;
         }
+        voice_log(&format!("[{peer_id}] signal in {event}"));
         match event {
             "rtc:offer" => {
                 let sdp = payload
@@ -359,12 +462,16 @@ impl VoiceService {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                if self.create_peer(&peer_id, false).await.is_err() {
+                if let Err(e) = self.create_peer(&peer_id, false).await {
+                    voice_log(&format!("[{peer_id}] create_peer for offer failed: {e}"));
                     return;
                 }
                 let desc = match RTCSessionDescription::offer(sdp) {
                     Ok(d) => d,
-                    Err(_) => return,
+                    Err(e) => {
+                        voice_log(&format!("[{peer_id}] parse offer sdp failed: {e}"));
+                        return;
+                    }
                 };
                 if let Some(pt) = parse_opus_payload_type(&desc.sdp) {
                     if let Some(peer) = self.peers.get(&peer_id) {
@@ -378,7 +485,8 @@ impl VoiceService {
                         };
                         peer.pc.clone()
                     };
-                    if pc.set_remote_description(desc).await.is_err() {
+                    if let Err(e) = pc.set_remote_description(desc).await {
+                        voice_log(&format!("[{peer_id}] set_remote offer failed: {e}"));
                         return;
                     }
                     if let Some(peer) = self.peers.get_mut(&peer_id) {
@@ -386,10 +494,14 @@ impl VoiceService {
                     }
                     let answer = match pc.create_answer(None).await {
                         Ok(a) => a,
-                        Err(_) => return,
+                        Err(e) => {
+                            voice_log(&format!("[{peer_id}] create_answer failed: {e}"));
+                            return;
+                        }
                     };
                     let sdp = answer.sdp.clone();
-                    if pc.set_local_description(answer).await.is_err() {
+                    if let Err(e) = pc.set_local_description(answer).await {
+                        voice_log(&format!("[{peer_id}] set_local answer failed: {e}"));
                         return;
                     }
                     sdp
@@ -403,6 +515,7 @@ impl VoiceService {
                     }
                 }
                 self.flush_pending_ice(&peer_id).await;
+                voice_log(&format!("[{peer_id}] answer sent len={}", answer_sdp.len()));
                 let _ = self.out.send(VoiceEvent::SignalOut {
                     event: "rtc:answer".to_string(),
                     payload: json!({
@@ -422,13 +535,22 @@ impl VoiceService {
                     .to_string();
                 let desc = match RTCSessionDescription::answer(sdp) {
                     Ok(d) => d,
-                    Err(_) => return,
+                    Err(e) => {
+                        voice_log(&format!("[{peer_id}] parse answer sdp failed: {e}"));
+                        return;
+                    }
                 };
                 if let Some(peer) = self.peers.get_mut(&peer_id) {
                     peer.remote_description_set = true;
                 }
                 if let Some(peer) = self.peers.get(&peer_id) {
-                    let _ = peer.pc.set_remote_description(desc).await;
+                    if let Err(e) = peer.pc.set_remote_description(desc).await {
+                        voice_log(&format!("[{peer_id}] set_remote answer failed: {e}"));
+                    } else {
+                        voice_log(&format!("[{peer_id}] remote answer applied"));
+                    }
+                } else {
+                    voice_log(&format!("[{peer_id}] answer for unknown peer dropped"));
                 }
                 self.flush_pending_ice(&peer_id).await;
             }
@@ -446,12 +568,22 @@ impl VoiceService {
                 if let Some(peer) = self.peers.get_mut(&peer_id) {
                     if peer.remote_description_set {
                         let pc = peer.pc.clone();
+                        let pid = peer_id.clone();
                         tokio::spawn(async move {
-                            let _ = pc.add_ice_candidate(init).await;
+                            if let Err(e) = pc.add_ice_candidate(init).await {
+                                voice_log(&format!("[{pid}] add_ice_candidate failed: {e}"));
+                            }
                         });
                     } else {
+                        voice_log(&format!("[{peer_id}] ice queued pending remote desc"));
                         peer.pending_ice.push(init);
                     }
+                } else {
+                    voice_log(&format!("[{peer_id}] ice for unknown peer stashed"));
+                    self.pending_ice_unknown
+                        .entry(peer_id.clone())
+                        .or_default()
+                        .push(init);
                 }
             }
             _ => {}
@@ -463,9 +595,17 @@ impl VoiceService {
             return;
         };
         let pending = std::mem::take(&mut peer.pending_ice);
+        if !pending.is_empty() {
+            voice_log(&format!(
+                "[{peer_id}] flushing {} pending ICE candidates",
+                pending.len()
+            ));
+        }
         let pc = peer.pc.clone();
         for init in pending {
-            let _ = pc.add_ice_candidate(init).await;
+            if let Err(e) = pc.add_ice_candidate(init).await {
+                voice_log(&format!("[{peer_id}] flush add_ice_candidate failed: {e}"));
+            }
         }
     }
 
@@ -490,6 +630,7 @@ impl VoiceService {
         self.local_track = None;
         self.writers.lock().unwrap().clear();
         self.mixer.lock().unwrap().clear();
+        self.pending_ice_unknown.clear();
         self.channel_id.clear();
     }
 
@@ -512,27 +653,73 @@ impl VoiceService {
             .ok_or_else(|| "No supported input configuration".to_string())?;
         let in_rate = in_config.sample_rate();
         let in_channels = in_config.channels() as usize;
+        let in_format = in_config.sample_format();
+        voice_log(&format!(
+            "audio in device={in_device} rate={in_rate} channels={in_channels} format={in_format:?}"
+        ));
         let mut mic_producer = mic_producer;
+        // Raw stream with the device's declared sample format: the typed
+        // build_input_stream(f32) helper forces F32 regardless of config,
+        // which WASAPI may reject or deliver mismatched type data.
         let input_stream = in_device
-            .build_input_stream(
+            .build_input_stream_raw(
                 in_config.config(),
-                move |data: &[f32], _| {
+                in_format,
+                move |data: &cpal::Data, _| {
+                    let interleaved: Vec<f32> = match data.sample_format() {
+                        cpal::SampleFormat::F32 => data
+                            .as_slice::<f32>()
+                            .map(|s| s.to_vec())
+                            .unwrap_or_default(),
+                        cpal::SampleFormat::F64 => data
+                            .as_slice::<f64>()
+                            .map(|s| s.iter().map(|&x| x as f32).collect())
+                            .unwrap_or_default(),
+                        cpal::SampleFormat::I16 => data
+                            .as_slice::<i16>()
+                            .map(|s| s.iter().map(|&x| x as f32 / 32768.0).collect())
+                            .unwrap_or_default(),
+                        cpal::SampleFormat::U16 => data
+                            .as_slice::<u16>()
+                            .map(|s| {
+                                s.iter()
+                                    .map(|&x| (x as f32 - 32768.0) / 32768.0)
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                        cpal::SampleFormat::I32 => data
+                            .as_slice::<i32>()
+                            .map(|s| s.iter().map(|&x| x as f32 / 2147483648.0).collect())
+                            .unwrap_or_default(),
+                        cpal::SampleFormat::U32 => data
+                            .as_slice::<u32>()
+                            .map(|s| {
+                                s.iter()
+                                    .map(|&x| (x as f32 - 2147483648.0) / 2147483648.0)
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                        _ => Vec::new(),
+                    };
                     if in_channels <= 1 {
-                        mic_producer.push_slice(data);
+                        mic_producer.push_slice(&interleaved);
                     } else {
-                        let mut mono = [0f32; 4096];
-                        let frames = (data.len() / in_channels).min(mono.len());
+                        let frames = interleaved.len() / in_channels.max(1);
+                        let mut mono = vec![0f32; frames];
                         for i in 0..frames {
                             let mut sum = 0f32;
                             for ch in 0..in_channels {
-                                sum += data[i * in_channels + ch];
+                                sum += interleaved[i * in_channels + ch];
                             }
                             mono[i] = sum / in_channels as f32;
                         }
-                        mic_producer.push_slice(&mono[..frames]);
+                        mic_producer.push_slice(&mono);
                     }
                 },
-                |err| eprintln!("[voice] input stream error: {err}"),
+                |err| {
+                    voice_log(&format!("input stream error: {err}"));
+                    eprintln!("[voice] input stream error: {err}")
+                },
                 None,
             )
             .map_err(|e| format!("Could not open microphone: {e}"))?;
@@ -545,14 +732,19 @@ impl VoiceService {
             .ok_or_else(|| "Output device does not support 48 kHz audio".to_string())?;
         let out_rate = out_config.sample_rate();
         let out_channels = out_config.channels() as usize;
+        let out_format = out_config.sample_format();
+        voice_log(&format!(
+            "audio out device={out_device} rate={out_rate} channels={out_channels} format={out_format:?}"
+        ));
         let mixer = self.mixer.clone();
         let volumes = self.volumes.clone();
         let deafened = self.deafened.clone();
         let mut scratch = vec![0f32; 4096];
         let output_stream = out_device
-            .build_output_stream(
+            .build_output_stream_raw(
                 out_config.config(),
-                move |data: &mut [f32], _| {
+                out_format,
+                move |data: &mut cpal::Data, _| {
                     let frames = data.len() / out_channels.max(1);
                     let is_deafened = deafened.load(Ordering::Relaxed);
                     let mut mix = vec![0f32; frames];
@@ -575,14 +767,77 @@ impl VoiceService {
                             }
                         }
                     }
-                    for i in 0..frames {
-                        let s = mix[i].clamp(-1.0, 1.0);
-                        for ch in 0..out_channels {
-                            data[i * out_channels + ch] = s;
+                    match data.sample_format() {
+                        cpal::SampleFormat::F32 => {
+                            if let Some(out) = data.as_slice_mut::<f32>() {
+                                for i in 0..frames {
+                                    let s = mix[i].clamp(-1.0, 1.0);
+                                    for ch in 0..out_channels {
+                                        out[i * out_channels + ch] = s;
+                                    }
+                                }
+                            }
                         }
+                        cpal::SampleFormat::F64 => {
+                            if let Some(out) = data.as_slice_mut::<f64>() {
+                                for i in 0..frames {
+                                    let s = mix[i].clamp(-1.0, 1.0) as f64;
+                                    for ch in 0..out_channels {
+                                        out[i * out_channels + ch] = s;
+                                    }
+                                }
+                            }
+                        }
+                        cpal::SampleFormat::I16 => {
+                            if let Some(out) = data.as_slice_mut::<i16>() {
+                                for i in 0..frames {
+                                    let s = (mix[i].clamp(-1.0, 1.0) * 32767.0) as i16;
+                                    for ch in 0..out_channels {
+                                        out[i * out_channels + ch] = s;
+                                    }
+                                }
+                            }
+                        }
+                        cpal::SampleFormat::U16 => {
+                            if let Some(out) = data.as_slice_mut::<u16>() {
+                                for i in 0..frames {
+                                    let s =
+                                        (mix[i].clamp(-1.0, 1.0) * 32767.0 + 32768.0) as u16;
+                                    for ch in 0..out_channels {
+                                        out[i * out_channels + ch] = s;
+                                    }
+                                }
+                            }
+                        }
+                        cpal::SampleFormat::I32 => {
+                            if let Some(out) = data.as_slice_mut::<i32>() {
+                                for i in 0..frames {
+                                    let s =
+                                        (mix[i].clamp(-1.0, 1.0) * 2147483647.0) as i32;
+                                    for ch in 0..out_channels {
+                                        out[i * out_channels + ch] = s;
+                                    }
+                                }
+                            }
+                        }
+                        cpal::SampleFormat::U32 => {
+                            if let Some(out) = data.as_slice_mut::<u32>() {
+                                for i in 0..frames {
+                                    let s = (mix[i].clamp(-1.0, 1.0) * 2147483647.0
+                                        + 2147483648.0) as u32;
+                                    for ch in 0..out_channels {
+                                        out[i * out_channels + ch] = s;
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
                     }
                 },
-                |err| eprintln!("[voice] output stream error: {err}"),
+                |err| {
+                    voice_log(&format!("output stream error: {err}"));
+                    eprintln!("[voice] output stream error: {err}")
+                },
                 None,
             )
             .map_err(|e| format!("Could not open speaker output: {e}"))?;
@@ -622,6 +877,9 @@ async fn run_loop(
                 self_id,
                 peer_ids,
             } => {
+                voice_log(&format!(
+                    "join channel={channel_id} self={self_id} peers={peer_ids:?}"
+                ));
                 service.leave_all().await;
                 service.channel_id = channel_id;
                 service.self_id = self_id;
@@ -629,7 +887,10 @@ async fn run_loop(
 
                 let (mic_producer, mic_consumer) = HeapRb::<f32>::new(48_000 * 2).split();
                 match service.start_audio(mic_producer) {
-                    Ok((in_rate, _out_rate)) => {
+                    Ok((in_rate, out_rate)) => {
+                        voice_log(&format!(
+                            "audio started in_rate={in_rate} out_rate={out_rate}"
+                        ));
                         service.pump_handle = Some(spawn_mic_pump(
                             mic_consumer,
                             in_rate,
@@ -640,6 +901,7 @@ async fn run_loop(
                         ));
                     }
                     Err(e) => {
+                        voice_log(&format!("audio start failed: {e}"));
                         let _ = out.send(VoiceEvent::Error(e));
                         continue;
                     }
@@ -649,7 +911,8 @@ async fn run_loop(
                     if peer_id == service.self_id {
                         continue;
                     }
-                    if let Err(e) = service.create_peer(&peer_id, true).await {
+                    let offer = should_offer(&service.self_id, &peer_id);
+                    if let Err(e) = service.create_peer(&peer_id, offer).await {
                         let _ = out.send(VoiceEvent::Error(format!(
                             "Voice connection failed: {e}"
                         )));
@@ -658,7 +921,10 @@ async fn run_loop(
             }
             VoiceCommand::PeerJoined { user_id } => {
                 if !service.self_id.is_empty() {
-                    let _ = service.create_peer(&user_id, false).await;
+                    let offer = should_offer(&service.self_id, &user_id);
+                    if let Err(e) = service.create_peer(&user_id, offer).await {
+                        voice_log(&format!("[{user_id}] create_peer on join failed: {e}"));
+                    }
                 }
             }
             VoiceCommand::PeerLeft { user_id } => {
@@ -675,7 +941,10 @@ async fn run_loop(
                 }
                 for id in wanted {
                     if !service.peers.contains_key(&id) {
-                        let _ = service.create_peer(&id, false).await;
+                        let offer = should_offer(&service.self_id, &id);
+                        if let Err(e) = service.create_peer(&id, offer).await {
+                            voice_log(&format!("[{id}] create_peer on sync failed: {e}"));
+                        }
                     }
                 }
             }
@@ -716,8 +985,13 @@ fn spawn_mic_pump(
         use ringbuf::traits::Consumer as _;
         let mut encoder = match opus::Encoder::new(48_000, opus::Channels::Stereo, opus::Application::Voip) {
             Ok(e) => e,
-            Err(_) => return,
+            Err(err) => {
+                voice_log(&format!("opus encoder create failed: {err:?}"));
+                return;
+            }
         };
+        let mut first_frame_logged = false;
+        let mut write_errors_logged = 0u32;
         let mut acc: Vec<f32> = Vec::with_capacity(8192);
         let mut frac: f64 = 0.0;
         let ratio = in_rate as f64 / 48_000.0;
@@ -764,18 +1038,40 @@ fn spawn_mic_pump(
                     stereo[i * 2 + 1] = frame[i];
                 }
                 let mut encoded = vec![0u8; 4096];
-                if let Ok(n) = encoder.encode_float(&stereo, &mut encoded) {
-                    encoded.truncate(n);
-                    let mut sample = Sample::new(Instant::now());
-                    sample.data = bytes::Bytes::copy_from_slice(&encoded);
-                    sample.duration = Duration::from_millis(20);
-                    let targets: Vec<TrackWriter> = {
-                        let map = writers.lock().unwrap();
-                        map.values().cloned().collect()
-                    };
-                    for w in targets {
-                        let pt = w.payload_type.lock().unwrap().unwrap_or(111);
-                        let _ = w.track.write_sample(w.ssrc, pt, &sample, &[]).await;
+                match encoder.encode_float(&stereo, &mut encoded) {
+                    Ok(n) => {
+                        encoded.truncate(n);
+                        if !first_frame_logged {
+                            first_frame_logged = true;
+                            voice_log(&format!(
+                                "mic first frame encoded bytes={n} rms={rms:.4} writers={}",
+                                writers.lock().unwrap().len()
+                            ));
+                        }
+                        let mut sample = Sample::new(Instant::now());
+                        sample.data = bytes::Bytes::copy_from_slice(&encoded);
+                        sample.duration = Duration::from_millis(20);
+                        let targets: Vec<TrackWriter> = {
+                            let map = writers.lock().unwrap();
+                            map.values().cloned().collect()
+                        };
+                        for w in targets {
+                            let pt = w.payload_type.lock().unwrap().unwrap_or(111);
+                            if let Err(e) = w.track.write_sample(w.ssrc, pt, &sample, &[]).await {
+                                if write_errors_logged < 5 {
+                                    write_errors_logged += 1;
+                                    voice_log(&format!(
+                                        "mic write_sample failed (pt={pt}): {e}"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        if write_errors_logged < 5 {
+                            write_errors_logged += 1;
+                            voice_log(&format!("opus encode failed: {e:?}"));
+                        }
                     }
                 }
             }
