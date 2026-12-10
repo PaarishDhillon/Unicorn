@@ -1429,6 +1429,23 @@ impl RootView {
                             .child(div().flex_1())
                             .child(
                                 div()
+                                    .id("screen-spike")
+                                    .rounded_md()
+                                    .px_2()
+                                    .py_1()
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .hover(|s| s.bg(rgb(theme::BG_HOVER)).text_color(rgb(theme::TEXT_BODY)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.status = "Screen-capture spike: grabbing one frame (see %APPDATA%\\Unicorn\\screen.log)".into();
+                                        crate::services::screen::capture_one_frame_spike();
+                                        cx.notify();
+                                    }))
+                                    .child("🖥"),
+                            )
+                            .child(
+                                div()
                                     .id("logout")
                                     .rounded_md()
                                     .px_2()

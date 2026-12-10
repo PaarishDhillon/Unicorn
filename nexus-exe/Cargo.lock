@@ -6743,6 +6743,7 @@ dependencies = [
  "tokio-tungstenite",
  "unicode-segmentation",
  "webrtc",
+ "windows-capture",
 ]
 
 [[package]]
