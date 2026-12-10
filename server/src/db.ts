@@ -648,6 +648,7 @@ export class UnicornDatabase {
       presence?: PresenceStatus;
       avatarUrl?: string | null;
       bannerUrl?: string | null;
+      avatarColor?: string;
     }
   ): PublicUser | null {
     const existing = this.getUserById(userId);
@@ -657,12 +658,13 @@ export class UnicornDatabase {
     const presence = updates.presence ?? existing.presence;
     const avatarUrl = updates.avatarUrl !== undefined ? updates.avatarUrl : existing.avatarUrl;
     const bannerUrl = updates.bannerUrl !== undefined ? updates.bannerUrl : existing.bannerUrl;
+    const avatarColor = updates.avatarColor !== undefined ? updates.avatarColor : existing.avatarColor;
 
     this.db
       .prepare(
-        'UPDATE users SET display_name = ?, status_text = ?, presence = ?, avatar_url = ?, banner_url = ? WHERE id = ?'
+        'UPDATE users SET display_name = ?, status_text = ?, presence = ?, avatar_url = ?, banner_url = ?, avatar_color = ? WHERE id = ?'
       )
-      .run(displayName, statusText, presence, avatarUrl, bannerUrl, userId);
+      .run(displayName, statusText, presence, avatarUrl, bannerUrl, avatarColor, userId);
     return this.getUserById(userId);
   }
 

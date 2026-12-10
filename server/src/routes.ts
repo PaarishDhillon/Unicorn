@@ -308,7 +308,11 @@ export function createApiRouter(options: {
     displayName: z.string().min(1).max(36).optional(),
     statusText: z.string().max(120).optional(),
     presence: z.enum(['online', 'idle', 'dnd', 'invisible']).optional(),
-    bannerUrl: z.string().max(2048).nullable().optional()
+    bannerUrl: z.string().max(2048).nullable().optional(),
+    avatarColor: z
+      .string()
+      .regex(/^#[0-9a-fA-F]{6}$/)
+      .optional()
   });
 
   router.patch('/users/me', requireAuth, (req: AuthenticatedRequest, res) => {

@@ -923,6 +923,17 @@ test('Unicorn server REST + DB + rooms integration', async (t) => {
     assert.match(String(moveAck.error), /move members/i);
 
     voiceHostWs.send(JSON.stringify({ event: 'stream:stop', payload: null }));
+
+    // 21. Profile avatar color update
+    const colorRes = await call('PATCH', '/users/me', hostData.token, {
+      avatarColor: '#112233'
+    });
+    assert.equal(colorRes.status, 200);
+    assert.equal(colorRes.json.user.avatarColor, '#112233');
+    const badColor = await call('PATCH', '/users/me', hostData.token, {
+      avatarColor: 'not-a-color'
+    });
+    assert.equal(badColor.status, 400);
   } finally {
     voiceHostWs.close();
     voiceOutsiderWs.close();
