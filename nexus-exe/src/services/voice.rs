@@ -96,7 +96,12 @@ pub enum VoiceCommand {
     /// AGC (RMS normalisation) on the mic path (see services::audiofx).
     SetAgcEnabled(bool),
     /// Switch audio devices by cpal device name (empty = system default).
-    SetDevices { input: String, output: String },
+    SetDevices {
+        input: String,
+        output: String,
+        input_id: String,
+        output_id: String,
+    },
     /// Screen-share capture/encode defaults for the next share session.
     SetStreamSettings {
         width: u32,
@@ -683,6 +688,8 @@ struct VoiceService {
     denoise_enabled: Arc<AtomicBool>,
     agc_enabled: Arc<AtomicBool>,
     input_device: String,
+    input_device_id: String,
+    output_device_id: String,
     output_device: String,
     stream_width: u32,
     stream_height: u32,
@@ -756,6 +763,29 @@ pub fn build_ice_servers(
 /// Enumerate audio device names (input, output) via cpal. cpal 0.18 has
 /// no `name()`; a device's Display string is its name (also used for
 /// matching a stored selection in `start_audio`).
+/// Best-effort cpal device id for a display name (empty if not found).
+/// Device names can change when drivers update; ids are stabler.
+pub fn device_id_for_name(name: &str, input: bool) -> String {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    if name.is_empty() {
+        return String::new();
+    }
+    let host = cpal::default_host();
+    let found = if input {
+        host.input_devices()
+            .ok()
+            .and_then(|mut ds| ds.find(|d| d.to_string() == name))
+    } else {
+        host.output_devices()
+            .ok()
+            .and_then(|mut ds| ds.find(|d| d.to_string() == name))
+    };
+    found
+        .and_then(|d| d.id().ok())
+        .map(|id| id.id().to_string())
+        .unwrap_or_default()
+}
+
 pub fn list_audio_devices() -> (Vec<String>, Vec<String>) {
     use cpal::traits::HostTrait;
     let host = cpal::default_host();
@@ -827,6 +857,8 @@ impl VoiceService {
             agc_enabled: Arc::new(AtomicBool::new(true)),
             ptt_blocked: Arc::new(AtomicBool::new(false)),
             input_device: String::new(),
+            input_device_id: String::new(),
+            output_device_id: String::new(),
             output_device: String::new(),
             stream_width: 1280,
             stream_height: 720,
@@ -2597,34 +2629,66 @@ impl VoiceService {
         mic_producer: ringbuf::HeapProd<f32>,
         input_name: &str,
         output_name: &str,
+        input_id: &str,
+        output_id: &str,
     ) -> Result<(u32, u32), String> {
         use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
         let host = cpal::default_host();
-        let pick_input = |host: &cpal::Host| {
+        // Pick by persisted id first (stable across driver renames), then
+        // by display name, then system default. Returns (device, matched).
+        let pick_input = |host: &cpal::Host| -> (Option<cpal::Device>, bool) {
+            if !input_id.is_empty() {
+                if let Ok(mut devices) = host.input_devices() {
+                    if let Some(d) = devices.find(|d| {
+                        d.id().map(|id| id.id() == input_id).unwrap_or(false)
+                    }) {
+                        return (Some(d), true);
+                    }
+                }
+            }
             if !input_name.is_empty() {
                 if let Ok(mut devices) = host.input_devices() {
                     if let Some(d) = devices.find(|d| d.to_string() == input_name) {
-                        return Some(d);
+                        return (Some(d), true);
                     }
                 }
             }
-            host.default_input_device()
+            (host.default_input_device(), input_name.is_empty() && input_id.is_empty())
         };
-        let pick_output = |host: &cpal::Host| {
+        let pick_output = |host: &cpal::Host| -> (Option<cpal::Device>, bool) {
+            if !output_id.is_empty() {
+                if let Ok(mut devices) = host.output_devices() {
+                    if let Some(d) = devices.find(|d| {
+                        d.id().map(|id| id.id() == output_id).unwrap_or(false)
+                    }) {
+                        return (Some(d), true);
+                    }
+                }
+            }
             if !output_name.is_empty() {
                 if let Ok(mut devices) = host.output_devices() {
                     if let Some(d) = devices.find(|d| d.to_string() == output_name) {
-                        return Some(d);
+                        return (Some(d), true);
                     }
                 }
             }
-            host.default_output_device()
+            (host.default_output_device(), output_name.is_empty() && output_id.is_empty())
         };
-        let in_device = pick_input(&host)
-            .ok_or_else(|| "No input device available".to_string())?;
-        let out_device = pick_output(&host)
-            .ok_or_else(|| "No output device available".to_string())?;
+        let (in_device_opt, in_matched) = pick_input(&host);
+        let (out_device_opt, out_matched) = pick_output(&host);
+        if !in_matched && !input_name.is_empty() {
+            let _ = self.out.send(VoiceEvent::Error(format!(
+                "Saved input device '{input_name}' not found — using default"
+            )));
+        }
+        if !out_matched && !output_name.is_empty() {
+            let _ = self.out.send(VoiceEvent::Error(format!(
+                "Saved output device '{output_name}' not found — using default"
+            )));
+        }
+        let in_device = in_device_opt.ok_or_else(|| "No input device available".to_string())?;
+        let out_device = out_device_opt.ok_or_else(|| "No output device available".to_string())?;
 
         let in_config = in_device
             .supported_input_configs()
@@ -2870,7 +2934,13 @@ impl VoiceService {
         let input_name = self.input_device.clone();
         let output_name = self.output_device.clone();
         let (mic_producer, mic_consumer) = HeapRb::<f32>::new(48_000 * 2).split();
-        match self.start_audio(mic_producer, &input_name, &output_name) {
+        match self.start_audio(
+            mic_producer,
+            &input_name,
+            &output_name,
+            &self.input_device_id.clone(),
+            &self.output_device_id.clone(),
+        ) {
             Ok((in_rate, _out_rate)) => {
                 voice_log(&format!(
                     "audio restarted in='{input_name}' out='{output_name}' in_rate={in_rate}"
@@ -2983,7 +3053,13 @@ async fn run_loop(
                 let (mic_producer, mic_consumer) = HeapRb::<f32>::new(48_000 * 2).split();
                 let in_name = service.input_device.clone();
                 let out_name = service.output_device.clone();
-                match service.start_audio(mic_producer, &in_name, &out_name) {
+                match service.start_audio(
+                    mic_producer,
+                    &in_name,
+                    &out_name,
+                    &service.input_device_id.clone(),
+                    &service.output_device_id.clone(),
+                ) {
                     Ok((in_rate, out_rate)) => {
                         voice_log(&format!(
                             "audio started in_rate={in_rate} out_rate={out_rate}"
@@ -3113,9 +3189,16 @@ async fn run_loop(
             VoiceCommand::SetAgcEnabled(enabled) => {
                 service.agc_enabled.store(enabled, Ordering::Relaxed);
             }
-            VoiceCommand::SetDevices { input, output } => {
+            VoiceCommand::SetDevices {
+                input,
+                output,
+                input_id,
+                output_id,
+            } => {
                 service.input_device = input;
                 service.output_device = output;
+                service.input_device_id = input_id;
+                service.output_device_id = output_id;
                 if !service.channel_id.is_empty() {
                     service.restart_audio();
                 }

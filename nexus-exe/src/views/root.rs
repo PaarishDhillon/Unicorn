@@ -364,7 +364,9 @@ fn save_volumes(volumes: &HashMap<String, f32>) {
 #[derive(Clone, Debug)]
 struct LocalSettings {
     input_device: String,
+    input_device_id: String,
     output_device: String,
+    output_device_id: String,
     /// Noise gate as a percentage (web scale 2..60); RMS = pct * 0.002.
     vad_percent: f32,
     ptt_enabled: bool,
@@ -402,7 +404,9 @@ impl Default for LocalSettings {
     fn default() -> Self {
         Self {
             input_device: String::new(),
+            input_device_id: String::new(),
             output_device: String::new(),
+            output_device_id: String::new(),
             vad_percent: 10.0,
             ptt_enabled: false,
             ptt_key: "v".to_string(),
@@ -479,6 +483,8 @@ fn load_settings() -> LocalSettings {
     let get_str = |k: &str| map.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
     let get_bool = |k: &str, d: bool| map.get(k).and_then(|v| v.as_bool()).unwrap_or(d);
     s.input_device = get_str("inputDevice");
+    s.input_device_id = get_str("inputDeviceId");
+    s.output_device_id = get_str("outputDeviceId");
     s.output_device = get_str("outputDevice");
     if let Some(f) = map.get("vadPercent").and_then(|v| v.as_f64()) {
         s.vad_percent = (f as f32).clamp(0.0, 100.0);
@@ -550,7 +556,9 @@ fn save_settings(s: &LocalSettings) {
     let text = json!({
         "schemaVersion": 1,
         "inputDevice": s.input_device,
+        "inputDeviceId": s.input_device_id,
         "outputDevice": s.output_device,
+        "outputDeviceId": s.output_device_id,
         "vadPercent": s.vad_percent,
         "pttEnabled": s.ptt_enabled,
         "pttKey": s.ptt_key,
@@ -3218,6 +3226,8 @@ impl RootView {
             let _ = tx.send(VoiceCommand::SetDevices {
                 input: self.local_settings.input_device.clone(),
                 output: self.local_settings.output_device.clone(),
+                input_id: self.local_settings.input_device_id.clone(),
+                output_id: self.local_settings.output_device_id.clone(),
             });
             let (w, h, source) = self.local_settings.stream_dims();
             let _ = tx.send(VoiceCommand::SetStreamSettings {
@@ -3457,9 +3467,17 @@ impl RootView {
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if input {
+                                        this.local_settings.input_device_id =
+                                            crate::services::voice::device_id_for_name(
+                                                &value2, true,
+                                            );
                                         this.local_settings.input_device = value2.clone();
                                         this.input_devices_open = false;
                                     } else {
+                                        this.local_settings.output_device_id =
+                                            crate::services::voice::device_id_for_name(
+                                                &value2, false,
+                                            );
                                         this.local_settings.output_device = value2.clone();
                                         this.output_devices_open = false;
                                     }
