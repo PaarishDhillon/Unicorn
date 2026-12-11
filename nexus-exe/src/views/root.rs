@@ -56,6 +56,32 @@ struct DragPreview {
     name: String,
 }
 
+/// Simple text tooltip view (GPUI `.tooltip()` builder target).
+struct TextTip {
+    label: String,
+}
+
+impl gpui::Render for TextTip {
+    fn render(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(theme::bg_active()))
+            .bg(rgb(theme::bg_elevated()))
+            .px_2()
+            .py_1()
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(gpui::white())
+            .shadow_lg()
+            .child(self.label.clone())
+    }
+}
+
 impl gpui::Render for DragPreview {
     fn render(
         &mut self,
@@ -10887,6 +10913,12 @@ impl RootView {
                     .child(
                         div()
                             .id("nav-logo")
+                            .tooltip(|_, cx| {
+                                cx.new(|_| TextTip {
+                                    label: "Direct Messages & Friends".to_string(),
+                                })
+                                .into()
+                            })
                             .size(px(48.0))
                             .relative()
                             .rounded_xl()
@@ -10962,8 +10994,13 @@ impl RootView {
                             .iter()
                             .map(|c| self.mention_counts.get(&c.id).copied().unwrap_or(0))
                             .sum();
+                        let tip_label = s.server.name.clone();
                         div()
                             .id(format!("server-{ix}"))
+                            .tooltip(move |_, cx| {
+                                let l = tip_label.clone();
+                                cx.new(move |_| TextTip { label: l }).into()
+                            })
                             .size(px(48.0))
                             .relative()
                             .rounded_xl()
@@ -11939,6 +11976,12 @@ impl RootView {
                                         .child(
                                     div()
                                         .id("voice-mute")
+                                        .tooltip(|_, cx| {
+                                            cx.new(|_| TextTip {
+                                                label: "Mute / Unmute".to_string(),
+                                            })
+                                            .into()
+                                        })
                                         .flex_1()
                                         .flex()
                                         .items_center()
@@ -11970,6 +12013,12 @@ impl RootView {
                                 .child(
                                     div()
                                         .id("voice-deafen")
+                                        .tooltip(|_, cx| {
+                                            cx.new(|_| TextTip {
+                                                label: "Deafen / Undeafen".to_string(),
+                                            })
+                                            .into()
+                                        })
                                         .flex_1()
                                         .flex()
                                         .items_center()
@@ -11998,6 +12047,12 @@ impl RootView {
                                 .child(
                                     div()
                                         .id("voice-share")
+                                        .tooltip(|_, cx| {
+                                            cx.new(|_| TextTip {
+                                                label: "Share screen".to_string(),
+                                            })
+                                            .into()
+                                        })
                                         .flex_1()
                                         .flex()
                                         .items_center()
@@ -12026,6 +12081,12 @@ impl RootView {
                                 .child(
                                     div()
                                         .id("voice-camera")
+                                        .tooltip(|_, cx| {
+                                            cx.new(|_| TextTip {
+                                                label: "Camera".to_string(),
+                                            })
+                                            .into()
+                                        })
                                         .flex_1()
                                         .flex()
                                         .items_center()
@@ -12050,6 +12111,12 @@ impl RootView {
                                 .child(
                                     div()
                                         .id("voice-arena-btn")
+                                        .tooltip(|_, cx| {
+                                            cx.new(|_| TextTip {
+                                                label: "Voice stage".to_string(),
+                                            })
+                                            .into()
+                                        })
                                         .flex_1()
                                         .flex()
                                         .items_center()
@@ -12075,6 +12142,12 @@ impl RootView {
                                 .child(
                                     div()
                                         .id("voice-leave")
+                                        .tooltip(|_, cx| {
+                                            cx.new(|_| TextTip {
+                                                label: "Leave voice".to_string(),
+                                            })
+                                            .into()
+                                        })
                                         .flex_1()
                                         .flex()
                                         .items_center()
@@ -13751,16 +13824,17 @@ impl RootView {
                             .flex_none()
                             .border_t_1()
                             .border_color(rgb(theme::bg_hover()))
-                            .when(!typing_label.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .px_4()
-                                        .pt_2()
-                                        .text_xs()
-                                        .text_color(rgb(theme::text_faint()))
-                                        .child(SharedString::from(typing_label.clone())),
-                                )
-                            })
+                            .child(
+                                div()
+                                    .h(px(20.0))
+                                    .flex()
+                                    .items_center()
+                                    .px_4()
+                                    .pt_1()
+                                    .text_xs()
+                                    .text_color(rgb(theme::text_faint()))
+                                    .child(SharedString::from(typing_label.clone())),
+                            )
                             .when(reply_banner.is_some(), |d| {
                                 d.child(
                                     div()
