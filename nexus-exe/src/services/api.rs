@@ -69,6 +69,18 @@ pub struct CategoryDto {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RoleDto {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub position: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ServerDetailDto {
     pub server: ServerDto,
     #[serde(default)]
@@ -77,6 +89,10 @@ pub struct ServerDetailDto {
     pub members: Vec<UserDto>,
     #[serde(default)]
     pub categories: Vec<CategoryDto>,
+    #[serde(default)]
+    pub roles: Vec<RoleDto>,
+    #[serde(default)]
+    pub member_roles: std::collections::HashMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

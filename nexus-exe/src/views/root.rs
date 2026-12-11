@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::components::text_field::{TextField, TextFieldEvent};
 use crate::services::api::{
-    ApiClient, DmThreadDto, FriendEntryDto, MessageDto, ServerDetailDto, UserDto,
+    ApiClient, DmThreadDto, FriendEntryDto, MessageDto, RoleDto, ServerDetailDto, UserDto,
     VoiceParticipantDto, run_blocking,
 };
 use crate::services::voice::{VoiceCommand, VoiceEvent, connect_voice};
@@ -112,6 +112,16 @@ pub struct RootView {
 
 fn parse_hex_color(s: &str) -> u32 {
     u32::from_str_radix(s.trim_start_matches('#'), 16).unwrap_or(theme::ACCENT)
+}
+
+/// Top assigned role (name, color hex) for a member, if any.
+fn top_role<'a>(detail: &'a ServerDetailDto, user_id: &str) -> Option<&'a RoleDto> {
+    let role_ids = detail.member_roles.get(user_id)?;
+    detail
+        .roles
+        .iter()
+        .filter(|r| role_ids.contains(&r.id))
+        .max_by_key(|r| r.position)
 }
 
 fn presence_color(presence: &str) -> u32 {
@@ -1848,6 +1858,11 @@ impl RootView {
                 {
                     let mut body = div().flex().flex_col().gap_3();
                     if let Some(user) = self.profile_user.clone() {
+                        let role_label = self
+                            .servers
+                            .iter()
+                            .find_map(|s| top_role(s, &user.id))
+                            .map(|r| r.name.clone());
                         let is_self = self
                             .user
                             .as_ref()
@@ -1892,7 +1907,10 @@ impl RootView {
                                             .flex_col()
                                             .min_w_0()
                                             .child(div().truncate().text_xl().font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT_PRIMARY)).child(user.display_name.clone()))
-                                            .child(div().truncate().text_sm().text_color(rgb(theme::TEXT_FAINT)).child(format!("@{}", user.username))),
+                                            .child(div().truncate().text_sm().text_color(rgb(theme::TEXT_FAINT)).child(match &role_label {
+                                                Some(role) => format!("@{} · {}", user.username, role),
+                                                None => format!("@{}", user.username),
+                                            })),
                                     ),
                             )
                             .child(
@@ -3254,6 +3272,25 @@ impl RootView {
                                 )
                                 .children(sorted_members.iter().map(|member| {
                                     let profile = member.clone();
+                                    let name_color = {
+                                        let detail = active_server;
+                                        if detail
+                                            .map(|s| s.server.owner_id == member.id)
+                                            .unwrap_or(false)
+                                        {
+                                            0xA5B4FC
+                                        } else if let Some(role) =
+                                            detail.and_then(|s| top_role(s, &member.id))
+                                        {
+                                            parse_hex_color(&role.color)
+                                        } else if member.presence == "offline"
+                                            || member.presence.is_empty()
+                                        {
+                                            theme::TEXT_FAINT
+                                        } else {
+                                            theme::TEXT_BODY
+                                        }
+                                    };
                                     div()
                                         .id(format!("member-{}", member.id))
                                         .flex()
@@ -3275,24 +3312,49 @@ impl RootView {
                                                 .flex_none()
                                                 .rounded_full()
                                                 .bg(rgb(parse_hex_color(&member.avatar_color)))
+                                                .overflow_hidden()
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
                                                 .text_xs()
                                                 .font_weight(FontWeight::BOLD)
                                                 .text_color(gpui::white())
-                                                .child(member.display_name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_string())),
+                                                .child(
+                                                    if let Some(url) = member
+                                                        .avatar_url
+                                                        .as_ref()
+                                                        .filter(|u| !u.is_empty())
+                                                    {
+                                                        gpui::img(format!(
+                                                            "{}{}",
+                                                            self.base_url
+                                                                .trim_end_matches('/'),
+                                                            url
+                                                        ))
+                                                        .size_full()
+                                                        .into_any()
+                                                    } else {
+                                                        div()
+                                                            .child(
+                                                                member
+                                                                    .display_name
+                                                                    .chars()
+                                                                    .next()
+                                                                    .map(|c| c.to_string())
+                                                                    .unwrap_or_else(|| {
+                                                                        "?".to_string()
+                                                                    }),
+                                                            )
+                                                            .into_any()
+                                                    },
+                                                ),
                                         )
                                         .child(
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
                                                 .truncate()
-                                                .text_color(if member.presence == "offline" || member.presence.is_empty() {
-                                                    rgb(theme::TEXT_FAINT)
-                                                } else {
-                                                    rgb(theme::TEXT_BODY)
-                                                })
+                                                .text_color(rgb(name_color))
                                                 .child(member.display_name.clone()),
                                         )
                                         .child(
@@ -3488,6 +3550,7 @@ impl RootView {
                                     .flex_none()
                                     .rounded_full()
                                     .bg(rgb(self.user.as_ref().map(|u| parse_hex_color(&u.avatar_color)).unwrap_or(theme::ACCENT)))
+                                    .overflow_hidden()
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -3495,11 +3558,32 @@ impl RootView {
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(gpui::white())
                                     .child(
-                                        self.user
+                                        if let Some(url) = self
+                                            .user
                                             .as_ref()
-                                            .and_then(|u| u.display_name.chars().next())
-                                            .map(|c| c.to_string())
-                                            .unwrap_or_else(|| "?".to_string()),
+                                            .and_then(|u| u.avatar_url.as_ref())
+                                            .filter(|u| !u.is_empty())
+                                        {
+                                            gpui::img(format!(
+                                                "{}{}",
+                                                self.base_url.trim_end_matches('/'),
+                                                url
+                                            ))
+                                            .size_full()
+                                            .into_any()
+                                        } else {
+                                            div()
+                                                .child(
+                                                    self.user
+                                                        .as_ref()
+                                                        .and_then(|u| {
+                                                            u.display_name.chars().next()
+                                                        })
+                                                        .map(|c| c.to_string())
+                                                        .unwrap_or_else(|| "?".to_string()),
+                                                )
+                                                .into_any()
+                                        },
                                     ),
                             )
                             .child(
