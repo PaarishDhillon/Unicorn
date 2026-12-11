@@ -173,7 +173,7 @@ impl gpui::Render for ConnectView {
                         div()
                             .text_2xl()
                             .font_weight(FontWeight::BOLD)
-                            .child("Unicorn"),
+                            .child("🦄 Unicorn"),
                     )
                     .child(
                         div()

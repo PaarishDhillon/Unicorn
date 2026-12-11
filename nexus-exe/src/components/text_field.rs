@@ -782,7 +782,7 @@ impl gpui::Render for TextField {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
             .rounded_lg()
-            .bg(rgb(0x3E4048))
+            .bg(rgb(0x3A2B66))
             .border_1()
             .border_color(rgb(0x1F2023))
             .line_height(px(20.))

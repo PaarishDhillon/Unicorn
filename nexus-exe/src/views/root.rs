@@ -2866,9 +2866,9 @@ impl RootView {
             .top(top)
             .w(px(224.0))
             .rounded_xl()
-            .bg(rgb(0x111214))
+            .bg(rgb(0x120B26))
             .border_1()
-            .border_color(rgb(0x3F4147))
+            .border_color(rgb(0x46337E))
             .p_2()
             .flex()
             .flex_col()
@@ -2901,7 +2901,7 @@ impl RootView {
                             .child(format!("@{}", user.username)),
                     ),
             )
-            .child(div().h(px(1.0)).bg(rgb(0x3F4147)));
+            .child(div().h(px(1.0)).bg(rgb(0x46337E)));
         let uid = user.id.clone();
         menu = menu.child({
             let u = user.clone();
@@ -2980,7 +2980,7 @@ impl RootView {
             let minus_id = uid.clone();
             let plus_id = uid.clone();
             menu = menu
-                .child(div().h(px(1.0)).bg(rgb(0x3F4147)))
+                .child(div().h(px(1.0)).bg(rgb(0x46337E)))
                 .child(
                     div()
                         .flex()
@@ -3081,7 +3081,7 @@ impl RootView {
         if !is_self {
             let id = uid.clone();
             menu = menu
-                .child(div().h(px(1.0)).bg(rgb(0x3F4147)))
+                .child(div().h(px(1.0)).bg(rgb(0x46337E)))
                 .child(self.user_menu_item(
                     cx,
                     "ctx-block".into(),
@@ -3213,7 +3213,7 @@ impl RootView {
                             div()
                                 .size(px(48.0))
                                 .flex_none()
-                                .rounded_full()
+                                .rounded_2xl()
                                 .overflow_hidden()
                                 .border_2()
                                 .border_color(rgb(theme::GREEN))
@@ -3334,7 +3334,7 @@ impl RootView {
                     .w(px(288.0))
                     .rounded_2xl()
                     .border_1()
-                    .border_color(rgb(0x3F4147))
+                    .border_color(rgb(0x46337E))
                     .bg(rgb(theme::BG_RAIL))
                     .px_4()
                     .py_3()
@@ -3367,7 +3367,7 @@ impl RootView {
                             .id("call-cancel")
                             .size(px(36.0))
                             .flex_none()
-                            .rounded_full()
+                            .rounded_2xl()
                             .bg(rgb(theme::RED))
                             .text_color(gpui::white())
                             .flex()
@@ -4276,7 +4276,7 @@ impl RootView {
                                         div()
                                             .id(format!("srv-swatch-{c}"))
                                             .size(px(28.0))
-                                            .rounded_full()
+                                            .rounded_2xl()
                                             .cursor_pointer()
                                             .bg(rgb(parse_hex_color(c)))
                                             .when(selected, |b| {
@@ -4731,7 +4731,7 @@ impl RootView {
                     let avatar_preview = div()
                         .size(px(56.0))
                         .flex_none()
-                        .rounded_full()
+                        .rounded_2xl()
                         .overflow_hidden()
                         .bg(rgb(parse_hex_color(
                             &self.settings_avatar_color,
@@ -4838,7 +4838,7 @@ impl RootView {
                                                 div()
                                                     .id(format!("swatch-{c}"))
                                                     .size(px(28.0))
-                                                    .rounded_full()
+                                                    .rounded_2xl()
                                                     .cursor_pointer()
                                                     .bg(rgb(parse_hex_color(c)))
                                                     .when(selected, |b| {
@@ -4900,7 +4900,7 @@ impl RootView {
                                             .child(
                                                 div()
                                                     .size(px(8.0))
-                                                    .rounded_full()
+                                                    .rounded_2xl()
                                                     .bg(rgb(presence_color(p))),
                                             )
                                             .child(match *p {
@@ -4952,7 +4952,7 @@ impl RootView {
                                     .gap_3()
                                     .rounded_lg()
                                     .border_1()
-                                    .border_color(rgb(0x3F4147))
+                                    .border_color(rgb(0x46337E))
                                     .bg(rgb(theme::BG_SIDEBAR))
                                     .p_3()
                                     .child(
@@ -5317,7 +5317,7 @@ impl RootView {
                                     .gap_3()
                                     .rounded_lg()
                                     .border_1()
-                                    .border_color(rgb(0x3F4147))
+                                    .border_color(rgb(0x46337E))
                                     .bg(rgb(theme::BG_SIDEBAR))
                                     .p_3()
                                     .child(
@@ -5606,7 +5606,7 @@ impl RootView {
                                         div()
                                             .size(px(64.0))
                                             .flex_none()
-                                            .rounded_full()
+                                            .rounded_2xl()
                                             .border_4()
                                             .border_color(rgb(theme::BG_ELEVATED))
                                             .bg(rgb(parse_hex_color(&user.avatar_color)))
@@ -5640,7 +5640,7 @@ impl RootView {
                                     .child(
                                         div()
                                             .size(px(8.0))
-                                            .rounded_full()
+                                            .rounded_2xl()
                                             .bg(rgb(presence_color(&user.presence))),
                                     )
                                     .child(
@@ -5704,7 +5704,7 @@ impl RootView {
                                                         assigned_roles.contains(&r.id);
                                                     div()
                                                         .id(format!("role-assign-{rid}"))
-                                                        .rounded_full()
+                                                        .rounded_2xl()
                                                         .px_2()
                                                         .py_0()
                                                         .text_xs()
@@ -6115,7 +6115,7 @@ impl RootView {
                                                 div()
                                                     .size(px(10.0))
                                                     .flex_none()
-                                                    .rounded_full()
+                                                    .rounded_2xl()
                                                     .bg(rgb(parse_hex_color(&r.color))),
                                             )
                                             .child(
@@ -6181,7 +6181,7 @@ impl RootView {
                                         div()
                                             .id(format!("role-swatch-{c}"))
                                             .size(px(24.0))
-                                            .rounded_full()
+                                            .rounded_2xl()
                                             .cursor_pointer()
                                             .bg(rgb(parse_hex_color(c)))
                                             .when(selected, |b| {
@@ -6219,7 +6219,7 @@ impl RootView {
                                         let selected = self.role_perms & bit != 0;
                                         div()
                                             .id(format!("perm-{bit}"))
-                                            .rounded_full()
+                                            .rounded_2xl()
                                             .px_2()
                                             .py_0()
                                             .text_xs()
@@ -6664,7 +6664,7 @@ impl RootView {
             .bottom_0()
             .w_full()
             .h_full()
-            .bg(rgb(0x111214))
+            .bg(rgb(0x120B26))
             .child(
                 div()
                     .absolute()
@@ -6855,7 +6855,7 @@ impl RootView {
             .flex_col()
             .bg(rgb(theme::BG_MAIN))
             .border_l_1()
-            .border_color(rgb(0x1F2023))
+            .border_color(rgb(0x352364))
             .child(
                 div()
                     .h(px(48.0))
@@ -6866,7 +6866,7 @@ impl RootView {
                     .gap_2()
                     .px_4()
                     .border_b_1()
-                    .border_color(rgb(0x1F2023))
+                    .border_color(rgb(0x352364))
                     .child(
                         div()
                             .text_sm()
@@ -6883,7 +6883,7 @@ impl RootView {
                     .when(channel_is_stage, |d| {
                         d.child(
                             div()
-                                .rounded_full()
+                                .rounded_2xl()
                                 .px_2()
                                 .py_0()
                                 .text_xs()
@@ -7058,7 +7058,7 @@ impl RootView {
                     .absolute()
                     .top(px(8.0))
                     .left(px(8.0))
-                    .rounded_full()
+                    .rounded_2xl()
                     .px_2()
                     .py_0()
                     .bg(rgb(theme::RED))
@@ -7085,7 +7085,7 @@ impl RootView {
                     .gap_2()
                     .child(
                         div()
-                            .rounded_full()
+                            .rounded_2xl()
                             .px_2()
                             .py_0()
                             .bg(rgb(theme::BG_ELEVATED))
@@ -7097,13 +7097,13 @@ impl RootView {
                     .when(!transport_label.is_empty(), |d| {
                         d.child(
                             div()
-                                .rounded_full()
+                                .rounded_2xl()
                                 .px_2()
                                 .py_0()
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .when(transport_label.contains("Relay"), |b| {
-                                    b.bg(rgb(theme::AMBER)).text_color(rgb(0x1F2023))
+                                    b.bg(rgb(theme::AMBER)).text_color(rgb(0x352364))
                                 })
                                 .when(!transport_label.contains("Relay"), |b| {
                                     b.bg(rgb(theme::GREEN)).text_color(gpui::white())
@@ -7155,7 +7155,7 @@ impl RootView {
                     .child(
                         div()
                             .id("arena-theater-pip")
-                            .rounded_full()
+                            .rounded_2xl()
                             .px_2()
                             .py_0()
                             .text_xs()
@@ -7172,7 +7172,7 @@ impl RootView {
                     .child(
                         div()
                             .id("arena-theater-fullscreen")
-                            .rounded_full()
+                            .rounded_2xl()
                             .px_2()
                             .py_0()
                             .text_xs()
@@ -7189,7 +7189,7 @@ impl RootView {
                         d.child(
                             div()
                                 .id("arena-leave-stream")
-                                .rounded_full()
+                                .rounded_2xl()
                                 .px_2()
                                 .py_0()
                                 .text_xs()
@@ -7227,7 +7227,7 @@ impl RootView {
                     .rounded_xl()
                     .bg(rgb(theme::BG_SIDEBAR))
                     .border_1()
-                    .border_color(rgb(0x1F2023))
+                    .border_color(rgb(0x352364))
                     .p_2()
                     .flex()
                     .flex_col()
@@ -7242,7 +7242,7 @@ impl RootView {
                                 div()
                                     .size(px(32.0))
                                     .flex_none()
-                                    .rounded_full()
+                                    .rounded_2xl()
                                     .overflow_hidden()
                                     .bg(rgb(parse_hex_color(&p.user.avatar_color)))
                                     .child(
@@ -7489,7 +7489,7 @@ impl RootView {
                                     .border_color(rgb(if p.speaking {
                                         theme::GREEN
                                     } else {
-                                        0x1F2023
+                                        0x352364
                                     }))
                                     .p_3()
                                     .flex()
@@ -7499,7 +7499,7 @@ impl RootView {
                                         div()
                                             .id(format!("arena-avatar-{}", p.user_id))
                                             .size(px(56.0))
-                                            .rounded_full()
+                                            .rounded_2xl()
                                             .overflow_hidden()
                                             .border_3()
                                             .border_color(rgb(avatar_border))
@@ -7580,7 +7580,7 @@ impl RootView {
                                 if let Some(role) = &p.stage_role {
                                     badges = badges.child(
                                         div()
-                                            .rounded_full()
+                                            .rounded_2xl()
                                             .px_2()
                                             .py_0()
                                             .text_xs()
@@ -8119,8 +8119,8 @@ impl RootView {
                                                                 .top(px(6.0))
                                                                 .w(px(3.0))
                                                                 .h(px(20.0))
-                                                                .rounded_full()
-                                                                .bg(rgb(theme::ACCENT)),
+                                                                .rounded_2xl()
+                                                                .bg(rgb(theme::HORN_GOLD)),
                                                         )
                                                     })
                                                     .child(
@@ -8142,7 +8142,7 @@ impl RootView {
                                                         d.child(
                                                             div()
                                                                 .flex_none()
-                                                                .rounded_full()
+                                                                .rounded_2xl()
                                                                 .px_2()
                                                                 .py_0()
                                                                 .bg(rgb(theme::RED))
@@ -8236,7 +8236,9 @@ impl RootView {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .bg(rgb(0x7B6FF0))
+                            .bg(rgb(theme::ACCENT))
+                            .border_2()
+                            .border_color(rgb(theme::HORN_GOLD))
                             .text_base()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.status = "Unicorn — GPUI desktop".into();
@@ -8279,7 +8281,7 @@ impl RootView {
                                         .absolute()
                                         .top(px(-6.0))
                                         .right(px(-6.0))
-                                        .rounded_full()
+                                        .rounded_2xl()
                                         .px_1()
                                         .py_0()
                                         .bg(rgb(theme::RED))
@@ -8333,8 +8335,8 @@ impl RootView {
                                         .top(px(14.0))
                                         .w(px(4.0))
                                         .h(px(20.0))
-                                        .rounded_full()
-                                        .bg(gpui::white()),
+                                        .rounded_2xl()
+                                        .bg(rgb(theme::HORN_GOLD)),
                                 )
                             })
                             .when(server_unread, |d| {
@@ -8344,7 +8346,7 @@ impl RootView {
                                         .bottom_0()
                                         .right_0()
                                         .size(px(12.0))
-                                        .rounded_full()
+                                        .rounded_2xl()
                                         .bg(rgb(theme::RED))
                                         .border_2()
                                         .border_color(rgb(theme::BG_RAIL)),
@@ -8406,7 +8408,7 @@ impl RootView {
                             .items_center()
                             .px_4()
                             .border_b_1()
-                            .border_color(rgb(0x1F2023))
+                            .border_color(rgb(0x352364))
                             .child(
                                 div()
                                     .flex_1()
@@ -8428,7 +8430,7 @@ impl RootView {
                                 d.child(
                                     div()
                                         .id("server-invite")
-                                        .rounded_full()
+                                        .rounded_2xl()
                                         .px_2()
                                         .py_0()
                                         .text_xs()
@@ -8448,7 +8450,7 @@ impl RootView {
                                 d.child(
                                     div()
                                         .id("nav-roles")
-                                        .rounded_full()
+                                        .rounded_2xl()
                                         .px_2()
                                         .py_0()
                                         .text_xs()
@@ -8565,7 +8567,7 @@ impl RootView {
                                                     div()
                                                         .size(px(32.0))
                                                         .flex_none()
-                                                        .rounded_full()
+                                                        .rounded_2xl()
                                                         .bg(rgb(parse_hex_color(
                                                             &t.peer.avatar_color,
                                                         )))
@@ -8638,7 +8640,7 @@ impl RootView {
                                                     d.child(
                                                         div()
                                                             .flex_none()
-                                                            .rounded_full()
+                                                            .rounded_2xl()
                                                             .px_2()
                                                             .py_0()
                                                             .bg(rgb(theme::RED))
@@ -8652,7 +8654,7 @@ impl RootView {
                                                     div()
                                                         .size(px(8.0))
                                                         .flex_none()
-                                                        .rounded_full()
+                                                        .rounded_2xl()
                                                         .bg(rgb(presence_color(&t.peer.presence))),
                                                 )
                                         }))
@@ -8822,8 +8824,8 @@ impl RootView {
                                                                         .top(px(6.0))
                                                                         .w(px(3.0))
                                                                         .h(px(20.0))
-                                                                        .rounded_full()
-                                                                        .bg(rgb(theme::GREEN)),
+                                                                        .rounded_2xl()
+                                                                        .bg(rgb(theme::HORN_GOLD)),
                                                                 )
                                                             })
                                                             .child(
@@ -8991,7 +8993,7 @@ impl RootView {
                                                                             .id(format!("vp-av-{}", p.user_id))
                                                                             .size(px(22.0))
                                                                             .flex_none()
-                                                                            .rounded_full()
+                                                                            .rounded_2xl()
                                                                             .overflow_hidden()
                                                                             .border_2()
                                                                             .border_color(if p.speaking {
@@ -9185,7 +9187,7 @@ impl RootView {
                                 .py_2()
                                 .bg(rgb(theme::BG_ELEVATED))
                                 .border_t_1()
-                                .border_color(rgb(0x1F2023))
+                                .border_color(rgb(0x352364))
                                 .child(
                                     div()
                                         .flex()
@@ -9202,7 +9204,7 @@ impl RootView {
                                                     div()
                                                         .size(px(7.0))
                                                         .flex_none()
-                                                        .rounded_full()
+                                                        .rounded_2xl()
                                                         .bg(if self.local_speaking {
                                                             rgb(theme::GREEN)
                                                         } else {
@@ -9380,7 +9382,7 @@ impl RootView {
                                 div()
                                     .size(px(28.0))
                                     .flex_none()
-                                    .rounded_full()
+                                    .rounded_2xl()
                                     .bg(rgb(self.user.as_ref().map(|u| parse_hex_color(&u.avatar_color)).unwrap_or(theme::ACCENT)))
                                     .overflow_hidden()
                                     .flex()
@@ -9547,7 +9549,7 @@ impl RootView {
                             .gap_2()
                             .px_4()
                             .border_b_1()
-                            .border_color(rgb(0x1F2023))
+                            .border_color(rgb(0x352364))
                             .text_sm()
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(theme::TEXT_BODY))
@@ -9676,7 +9678,7 @@ impl RootView {
                                         .absolute()
                                         .top(px(8.0))
                                         .left(px(8.0))
-                                        .rounded_full()
+                                        .rounded_2xl()
                                         .px_2()
                                         .py_0()
                                         .bg(rgb(theme::BG_ELEVATED))
@@ -9691,7 +9693,7 @@ impl RootView {
                                         .absolute()
                                         .top(px(8.0))
                                         .right(px(8.0))
-                                        .rounded_full()
+                                        .rounded_2xl()
                                         .px_2()
                                         .py_0()
                                         .text_xs()
@@ -9846,7 +9848,7 @@ impl RootView {
                                                                         div()
                                                                             .size(px(36.0))
                                                                             .flex_none()
-                                                                            .rounded_full()
+                                                                            .rounded_2xl()
                                                                             .bg(rgb(parse_hex_color(&f.user.avatar_color)))
                                                 .overflow_hidden()
                                                                             .flex()
@@ -9934,7 +9936,7 @@ impl RootView {
                                                                         div()
                                                                             .size(px(36.0))
                                                                             .flex_none()
-                                                                            .rounded_full()
+                                                                            .rounded_2xl()
                                                                             .bg(rgb(parse_hex_color(&f.user.avatar_color)))
                                                 .overflow_hidden()
                                                                             .flex()
@@ -10015,7 +10017,7 @@ impl RootView {
                                                                         div()
                                                                             .size(px(36.0))
                                                                             .flex_none()
-                                                                            .rounded_full()
+                                                                            .rounded_2xl()
                                                                             .relative()
                                                                             .bg(rgb(parse_hex_color(&f.user.avatar_color)))
                                                                             .overflow_hidden()
@@ -10032,7 +10034,7 @@ impl RootView {
                                                                                     .bottom_0()
                                                                                     .right_0()
                                                                                     .size(px(10.0))
-                                                                                    .rounded_full()
+                                                                                    .rounded_2xl()
                                                                                     .bg(rgb(presence_color(&f.user.presence)))
                                                                                     .border_2()
                                                                                     .border_color(rgb(theme::BG_MAIN)),
@@ -10184,7 +10186,7 @@ impl RootView {
                                                                         div()
                                                                             .size(px(36.0))
                                                                             .flex_none()
-                                                                            .rounded_full()
+                                                                            .rounded_2xl()
                                                                             .bg(rgb(parse_hex_color(&u.avatar_color)))
                                                                             .overflow_hidden()
                                                                             .flex()
@@ -10363,7 +10365,7 @@ impl RootView {
                                     let line_color = if is_new {
                                         rgb(theme::RED)
                                     } else {
-                                        rgb(0x3F4147)
+                                        rgb(0x46337E)
                                     };
                                     out.push(
                                         div()
@@ -10402,7 +10404,7 @@ impl RootView {
                                             .id(format!("mavatar-{}", m.id))
                                             .size(px(36.0))
                                             .flex_none()
-                                            .rounded_full()
+                                            .rounded_2xl()
                                             .bg(rgb(parse_hex_color(&m.author.avatar_color)))
                                             .border_2()
                                             .border_color(rgb(presence_color(&m.author.presence)))
@@ -10666,7 +10668,7 @@ impl RootView {
                                                             let mid_p = mid.clone();
                                                             div()
                                                                 .id(format!("pill-{mid}-{}", r.emoji))
-                                                                .rounded_full()
+                                                                .rounded_2xl()
                                                                 .px_2()
                                                                 .py_0()
                                                                 .text_xs()
@@ -10843,7 +10845,7 @@ impl RootView {
                                 .absolute()
                                 .bottom(px(104.0))
                                 .right(px(16.0))
-                                .rounded_full()
+                                .rounded_2xl()
                                 .px_3()
                                 .py_1()
                                 .text_xs()
@@ -10863,7 +10865,7 @@ impl RootView {
                         div()
                             .flex_none()
                             .border_t_1()
-                            .border_color(rgb(0x1F2023))
+                            .border_color(rgb(0x352364))
                             .when(!typing_label.is_empty(), |d| {
                                 d.child(
                                     div()
@@ -10981,7 +10983,7 @@ impl RootView {
                                                 .rounded_xl()
                                                 .bg(rgb(theme::BG_ELEVATED))
                                                 .border_1()
-                                                .border_color(rgb(0x1F2023))
+                                                .border_color(rgb(0x352364))
                                                 .px_3()
                                                 .py_2()
                                                 .when(self.emoji_open, |d| {
@@ -11131,7 +11133,7 @@ impl RootView {
                                     .flex_col()
                                     .bg(rgb(theme::BG_SIDEBAR))
                                     .border_l_1()
-                                    .border_color(rgb(0x1F2023))
+                                    .border_color(rgb(0x352364))
                                     .child(
                                         div()
                                             .flex()
@@ -11141,7 +11143,7 @@ impl RootView {
                                             .px_3()
                                             .py_2()
                                             .border_b_1()
-                                            .border_color(rgb(0x1F2023))
+                                            .border_color(rgb(0x352364))
                                             .child(
                                                 div()
                                                     .text_xs()
@@ -11156,7 +11158,7 @@ impl RootView {
                                             .child(
                                                 div()
                                                     .id("members-filter")
-                                                    .rounded_full()
+                                                    .rounded_2xl()
                                                     .px_2()
                                                     .py_0()
                                                     .text_xs()
@@ -11236,7 +11238,7 @@ impl RootView {
                                                         div()
                                                             .size(px(32.0))
                                                             .flex_none()
-                                                            .rounded_full()
+                                                            .rounded_2xl()
                                                             .overflow_hidden()
                                                             .bg(rgb(parse_hex_color(
                                                                 &member.avatar_color,
@@ -11357,7 +11359,7 @@ impl RootView {
                                                         div()
                                                             .size(px(8.0))
                                                             .flex_none()
-                                                            .rounded_full()
+                                                            .rounded_2xl()
                                                             .bg(rgb(presence_color(
                                                                 &member.presence,
                                                             ))),
