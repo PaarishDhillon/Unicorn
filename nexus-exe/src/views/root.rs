@@ -11944,41 +11944,92 @@ impl RootView {
                                 .border_color(rgb(theme::bg_hover()))
                                 .child(
                                     div()
+                                        .id("voice-status")
                                         .flex()
-                                        .flex_col()
-                                        .min_w_0()
-                                        .w_full()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .rounded_md()
+                                        .px_1()
+                                        .py_1()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(rgb(theme::bg_hover())))
+                                        .tooltip(|_, cx| {
+                                            cx.new(|_| TextTip {
+                                                label: "Open voice stage".to_string(),
+                                            })
+                                            .into()
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.arena_open = true;
+                                            cx.notify();
+                                        }))
                                         .child(
                                             div()
                                                 .flex()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap_1()
+                                                .flex_col()
+                                                .min_w_0()
+                                                .flex_1()
                                                 .child(
                                                     div()
-                                                        .size(px(7.0))
-                                                        .flex_none()
-                                                        .rounded_2xl()
-                                                        .bg(if self.local_speaking {
-                                                            rgb(theme::green())
-                                                        } else {
-                                                            rgb(theme::text_faint())
-                                                        }),
+                                                        .flex()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .gap_1()
+                                                        .child(
+                                                            div()
+                                                                .size(px(7.0))
+                                                                .flex_none()
+                                                                .rounded_2xl()
+                                                                .bg(if self.local_speaking {
+                                                                    rgb(theme::green())
+                                                                } else {
+                                                                    rgb(theme::text_faint())
+                                                                }),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(rgb(theme::green()))
+                                                                .child("Voice Connected"),
+                                                        ),
                                                 )
                                                 .child(
                                                     div()
+                                                        .truncate()
                                                         .text_xs()
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(rgb(theme::green()))
-                                                        .child("Voice Connected"),
+                                                        .text_color(rgb(theme::text_faint()))
+                                                        .child(SharedString::from(
+                                                            voice_channel_name.clone(),
+                                                        )),
                                                 ),
                                         )
                                         .child(
                                             div()
-                                                .truncate()
-                                                .text_xs()
-                                                .text_color(rgb(theme::text_faint()))
-                                                .child(SharedString::from(voice_channel_name.clone())),
+                                                .id("voice-disconnect")
+                                                .flex_none()
+                                                .rounded_md()
+                                                .px_1()
+                                                .py_1()
+                                                .text_base()
+                                                .text_color(rgb(theme::red()))
+                                                .cursor_pointer()
+                                                .hover(|s| {
+                                                    s.bg(rgb(theme::red_hover()))
+                                                        .text_color(gpui::white())
+                                                })
+                                                .tooltip(|_, cx| {
+                                                    cx.new(|_| TextTip {
+                                                        label: "Disconnect".to_string(),
+                                                    })
+                                                    .into()
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.leave_voice(cx);
+                                                }))
+                                                .child("📞"),
                                         ),
                                 )
                                 .child(
@@ -12003,7 +12054,7 @@ impl RootView {
                                         .rounded_md()
                                         .px_1()
                                         .py_1()
-                                        .text_xs()
+                                        .text_base()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .cursor_pointer()
                                         .when(my_stage_audience, |b| {
@@ -12013,16 +12064,19 @@ impl RootView {
                                             b.bg(rgb(theme::bg_main()))
                                                 .text_color(rgb(theme::text_body()))
                                         })
+                                        .when(!my_stage_audience && self.voice_muted, |b| {
+                                            b.bg(rgb(theme::red())).text_color(gpui::white())
+                                        })
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.toggle_mute(cx);
                                         }))
-                                        .child(if my_stage_audience {
-                                            "Audience"
-                                        } else if self.voice_muted {
-                                            "Unmute"
-                                        } else {
-                                            "Mute"
-                                        }),
+                                        .child(
+                                            if my_stage_audience || self.voice_muted {
+                                                "🔇"
+                                            } else {
+                                                "🎤"
+                                            },
+                                        ),
                                 )
                                 .child(
                                     div()
@@ -12040,7 +12094,7 @@ impl RootView {
                                         .rounded_md()
                                         .px_1()
                                         .py_1()
-                                        .text_xs()
+                                        .text_base()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .bg(rgb(theme::bg_main()))
                                         .text_color(if self.voice_deafened {
@@ -12048,15 +12102,14 @@ impl RootView {
                                         } else {
                                             rgb(theme::text_body())
                                         })
+                                        .when(self.voice_deafened, |b| {
+                                            b.bg(rgb(theme::red())).text_color(gpui::white())
+                                        })
                                         .cursor_pointer()
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.toggle_deafen(cx);
                                         }))
-                                        .child(if self.voice_deafened {
-                                            "Undeafen"
-                                        } else {
-                                            "Deafen"
-                                        }),
+                                        .child("🎧"),
                                 )
                                 .child(
                                     div()
@@ -12074,7 +12127,7 @@ impl RootView {
                                         .rounded_md()
                                         .px_1()
                                         .py_1()
-                                        .text_xs()
+                                        .text_base()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .cursor_pointer()
                                         .when(self.sharing_screen, |b| {
@@ -12086,11 +12139,7 @@ impl RootView {
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.toggle_share_screen(cx);
                                         }))
-                                        .child(if self.sharing_screen {
-                                            "Stop"
-                                        } else {
-                                            "Share"
-                                        }),
+                                        .child("🖥️"),
                                 )
                                 .child(
                                     div()
@@ -12108,7 +12157,7 @@ impl RootView {
                                         .rounded_md()
                                         .px_1()
                                         .py_1()
-                                        .text_xs()
+                                        .text_base()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .cursor_pointer()
                                         .when(self.sharing_camera, |b| {
@@ -12138,7 +12187,7 @@ impl RootView {
                                         .rounded_md()
                                         .px_1()
                                         .py_1()
-                                        .text_xs()
+                                        .text_base()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .cursor_pointer()
                                         .when(self.arena_open, |b| {
@@ -12169,7 +12218,7 @@ impl RootView {
                                         .rounded_md()
                                         .px_1()
                                         .py_1()
-                                        .text_xs()
+                                        .text_base()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(theme::red()))
                                         .cursor_pointer()
@@ -12177,7 +12226,7 @@ impl RootView {
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.leave_voice(cx);
                                         }))
-                                        .child("Leave"),
+                                        .child("📞"),
                                 )
                                 ),
                         )
@@ -12259,13 +12308,19 @@ impl RootView {
                             .child(
                                 div()
                                     .id("footer-mute")
+                                    .tooltip(|_, cx| {
+                                        cx.new(|_| TextTip {
+                                            label: "Mute / Unmute".to_string(),
+                                        })
+                                        .into()
+                                    })
                                     .rounded_md()
                                     .px_1()
                                     .py_1()
-                                    .text_xs()
+                                    .text_sm()
                                     .cursor_pointer()
                                     .when(self.voice_muted, |b| {
-                                        b.text_color(rgb(theme::red()))
+                                        b.bg(rgb(theme::red())).text_color(gpui::white())
                                     })
                                     .when(!self.voice_muted, |b| {
                                         b.text_color(rgb(theme::text_muted()))
@@ -12279,13 +12334,19 @@ impl RootView {
                             .child(
                                 div()
                                     .id("footer-deafen")
+                                    .tooltip(|_, cx| {
+                                        cx.new(|_| TextTip {
+                                            label: "Deafen / Undeafen".to_string(),
+                                        })
+                                        .into()
+                                    })
                                     .rounded_md()
                                     .px_1()
                                     .py_1()
-                                    .text_xs()
+                                    .text_sm()
                                     .cursor_pointer()
                                     .when(self.voice_deafened, |b| {
-                                        b.text_color(rgb(theme::red()))
+                                        b.bg(rgb(theme::red())).text_color(gpui::white())
                                     })
                                     .when(!self.voice_deafened, |b| {
                                         b.text_color(rgb(theme::text_muted()))
@@ -12299,10 +12360,16 @@ impl RootView {
                             .child(
                                 div()
                                     .id("nav-settings")
+                                    .tooltip(|_, cx| {
+                                        cx.new(|_| TextTip {
+                                            label: "Settings".to_string(),
+                                        })
+                                        .into()
+                                    })
                                     .rounded_md()
                                     .px_1()
                                     .py_1()
-                                    .text_xs()
+                                    .text_sm()
                                     .cursor_pointer()
                                     .text_color(rgb(theme::text_muted()))
                                     .hover(|s| s.bg(rgb(theme::bg_hover())).text_color(rgb(theme::text_body())))
