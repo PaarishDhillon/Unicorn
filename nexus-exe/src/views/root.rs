@@ -9667,6 +9667,7 @@ impl RootView {
                                                                 .text_color(rgb(theme::text_faint()))
                                                                 .hover(|s| s.text_color(rgb(theme::red())))
                                                                 .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    cx.stop_propagation();
                                                                     this.delete_channel(del_cid.clone(), cx);
                                                                 }))
                                                                 .child("✕"),
@@ -9682,6 +9683,7 @@ impl RootView {
                                                                 .text_color(rgb(theme::text_faint()))
                                                                 .hover(|s| s.text_color(rgb(theme::text_primary())))
                                                                 .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    cx.stop_propagation();
                                                                     this.toggle_channel_lock(lock_cid.clone(), !c.is_locked, cx);
                                                                 }))
                                                                 .child(if c.is_locked { "🔒" } else { "🔓" }),
@@ -9697,6 +9699,7 @@ impl RootView {
                                                                 .text_color(rgb(theme::text_faint()))
                                                                 .hover(|s| s.text_color(rgb(theme::text_primary())))
                                                                 .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    cx.stop_propagation();
                                                                     this.open_rename_channel(
                                                                         rename_cid.clone(),
                                                                         cx,
