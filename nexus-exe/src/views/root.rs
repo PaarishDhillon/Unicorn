@@ -3120,16 +3120,14 @@ impl RootView {
         rows.extend(devices.iter().map(|d| (d.clone(), d.clone())));
         div()
             .id(if input {
-                "input-devices-scroll"
+                "input-devices"
             } else {
-                "output-devices-scroll"
+                "output-devices"
             })
-            .flex_none()
-            .h(px(112.0))
-            .overflow_y_scroll()
             .flex()
-            .flex_col()
-            .gap_1()
+            .flex_row()
+            .flex_wrap()
+            .gap_2()
             .children(rows.into_iter().enumerate().map(|(i, (value, label))| {
                 let is_selected = value == selected;
                 let value2 = value.clone();
@@ -3138,18 +3136,32 @@ impl RootView {
                         "{}-device-{i}",
                         if input { "input" } else { "output" }
                     ))
-                    .rounded_md()
-                    .px_2()
-                    .py_1()
-                    .text_sm()
-                    .truncate()
-                    .cursor_pointer()
+                    .flex_none()
+                    .rounded_full()
+                    .border_1()
                     .when(is_selected, |b| {
-                        b.bg(rgb(theme::accent())).text_color(gpui::white())
+                        b.border_color(rgb(theme::accent()))
+                            .bg(rgb(theme::accent()))
+                            .text_color(gpui::white())
                     })
                     .when(!is_selected, |b| {
-                        b.bg(rgb(theme::bg_main())).text_color(rgb(theme::text_muted()))
+                        b.border_color(rgb(theme::bg_active()))
+                            .bg(rgb(theme::bg_main()))
+                            .text_color(rgb(theme::text_muted()))
+                            .hover(|s| {
+                                s.bg(rgb(theme::bg_hover()))
+                                    .text_color(rgb(theme::text_body()))
+                            })
                     })
+                    .px_3()
+                    .py_1()
+                    .text_xs()
+                    .font_weight(if is_selected {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if input {
                             this.local_settings.input_device = value2.clone();
@@ -3160,7 +3172,11 @@ impl RootView {
                         this.apply_voice_settings();
                         cx.notify();
                     }))
-                    .child(label)
+                    .child(if is_selected {
+                        format!("✓ {label}")
+                    } else {
+                        label
+                    })
             }))
     }
 
@@ -8329,7 +8345,7 @@ impl RootView {
             .bottom_0()
             .w_full()
             .h_full()
-            .bg(rgb(theme::bg_rail()))
+            .bg(gpui::hsla(0.0, 0.0, 0.0, 0.55))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.modal = Modal::None;
                 cx.notify();
