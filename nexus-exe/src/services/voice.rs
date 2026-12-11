@@ -22,11 +22,17 @@ fn voice_log(message: &str) {
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("voice.log"))
-    {
+    let log_path = dir.join("voice.log");
+    // Rotate: keep diagnostic logs bounded (shares log packet counters).
+    let oversized = std::fs::metadata(&log_path)
+        .map(|m| m.len() > 2_000_000)
+        .unwrap_or(false);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).append(true);
+    if oversized {
+        opts.write(true).truncate(true);
+    }
+    if let Ok(mut file) = opts.open(&log_path) {
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
