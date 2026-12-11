@@ -176,6 +176,8 @@ pub struct RootView {
     incoming_call: Option<DirectCallDto>,
     outgoing_call: Option<DirectCallDto>,
     active_call_id: Option<String>,
+    reaction_picker_for: Option<String>,
+    last_send_ms: HashMap<String, i64>,
     ring_gen: Arc<std::sync::atomic::AtomicU32>,
 }
 
@@ -394,6 +396,149 @@ fn fmt_bytes(n: i64) -> String {
     } else {
         format!("{:.1} GB", n as f64 / (1024.0 * 1024.0 * 1024.0))
     }
+}
+
+enum MdSeg {
+    Text(String, Vec<(std::ops::Range<usize>, gpui::HighlightStyle)>),
+    Code(String),
+}
+
+fn md_inline(src: &str) -> (String, Vec<(std::ops::Range<usize>, gpui::HighlightStyle)>) {
+    let mut out = String::new();
+    let mut styles: Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> = Vec::new();
+    let mut i = 0usize;
+    while i < src.len() {
+        let rest = &src[i..];
+        // [label](url) link
+        if rest.starts_with('[') {
+            if let Some(close) = rest.find("](") {
+                if let Some(end_rel) = rest[close + 2..].find(')') {
+                    let label = &rest[1..close];
+                    let start = out.len();
+                    out.push_str(label);
+                    styles.push((
+                        start..out.len(),
+                        gpui::HighlightStyle {
+                            color: Some(rgb(theme::ACCENT).into()),
+                            underline: Some(gpui::UnderlineStyle {
+                                color: Some(rgb(theme::ACCENT).into()),
+                                thickness: px(1.0),
+                                wavy: false,
+                            }),
+                            ..Default::default()
+                        },
+                    ));
+                    i += close + 2 + end_rel + 1;
+                    continue;
+                }
+            }
+        }
+        // bare URL
+        if rest.starts_with("http://") || rest.starts_with("https://") || rest.starts_with("www.") {
+            let end = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
+            let url = &rest[..end];
+            let start = out.len();
+            out.push_str(url);
+            styles.push((
+                start..out.len(),
+                gpui::HighlightStyle {
+                    color: Some(rgb(theme::ACCENT).into()),
+                    underline: Some(gpui::UnderlineStyle {
+                        color: Some(rgb(theme::ACCENT).into()),
+                        thickness: px(1.0),
+                        wavy: false,
+                    }),
+                    ..Default::default()
+                },
+            ));
+            i += end;
+            continue;
+        }
+        // **bold**
+        if rest.starts_with("**") {
+            if let Some(end_rel) = rest[2..].find("**") {
+                let inner = &rest[2..2 + end_rel];
+                if !inner.is_empty() {
+                    let start = out.len();
+                    out.push_str(inner);
+                    styles.push((
+                        start..out.len(),
+                        gpui::HighlightStyle {
+                            font_weight: Some(FontWeight::BOLD),
+                            ..Default::default()
+                        },
+                    ));
+                    i += 2 + end_rel + 2;
+                    continue;
+                }
+            }
+        }
+        // `code`
+        if rest.starts_with('`') && !rest.starts_with("``") {
+            if let Some(end_rel) = rest[1..].find('`') {
+                let inner = &rest[1..1 + end_rel];
+                let start = out.len();
+                out.push_str(inner);
+                styles.push((
+                    start..out.len(),
+                    gpui::HighlightStyle {
+                        color: Some(rgb(0xE8B4B8).into()),
+                        background_color: Some(rgb(theme::BG_RAIL).into()),
+                        ..Default::default()
+                    },
+                ));
+                i += 1 + end_rel + 1;
+                continue;
+            }
+        }
+        // *italic*
+        if rest.starts_with('*') && !rest.starts_with("**") {
+            if let Some(end_rel) = rest[1..].find('*') {
+                let inner = &rest[1..1 + end_rel];
+                if !inner.is_empty() && !inner.contains('\n') {
+                    let start = out.len();
+                    out.push_str(inner);
+                    styles.push((
+                        start..out.len(),
+                        gpui::HighlightStyle {
+                            font_style: Some(gpui::FontStyle::Italic),
+                            ..Default::default()
+                        },
+                    ));
+                    i += 1 + end_rel + 1;
+                    continue;
+                }
+            }
+        }
+        let ch_len = rest.chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+        out.push_str(&rest[..ch_len]);
+        i += ch_len;
+    }
+    (out, styles)
+}
+
+fn parse_markdown(content: &str) -> Vec<MdSeg> {
+    let mut segs = Vec::new();
+    let mut parts = content.split("```");
+    let mut is_code = false;
+    for part in parts.by_ref() {
+        if is_code {
+            // Strip an optional language tag on the first line.
+            let body = match part.find('\n') {
+                Some(nl) if nl <= 20 && !part[..nl].contains(' ') => &part[nl + 1..],
+                _ => part,
+            };
+            segs.push(MdSeg::Code(body.trim_end_matches('\n').to_string()));
+        } else if !part.is_empty() {
+            let (text, styles) = md_inline(part);
+            segs.push(MdSeg::Text(text, styles));
+        }
+        is_code = !is_code;
+    }
+    if segs.is_empty() {
+        segs.push(MdSeg::Text(String::new(), Vec::new()));
+    }
+    segs
 }
 
 fn presence_color(presence: &str) -> u32 {
@@ -666,10 +811,45 @@ impl RootView {
             incoming_call: None,
             outgoing_call: None,
             active_call_id: None,
+            reaction_picker_for: None,
+            last_send_ms: HashMap::new(),
             ring_gen: Arc::new(std::sync::atomic::AtomicU32::new(0)),
         };
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    if view.slowmode_remaining_ms() > 0 {
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
         view.restore_session(cx);
         view
+    }
+
+    fn slowmode_remaining_ms(&self) -> i64 {
+        let Some(cid) = &self.active_channel else {
+            return 0;
+        };
+        let slow = self
+            .servers
+            .iter()
+            .flat_map(|srv| srv.channels.iter())
+            .find(|c| &c.id == cid)
+            .map(|c| c.slowmode_seconds)
+            .unwrap_or(0);
+        if slow <= 0 {
+            return 0;
+        }
+        match self.last_send_ms.get(cid) {
+            Some(ts) => (slow * 1000 - (now_ms() - ts)).max(0),
+            None => 0,
+        }
     }
 
     fn start_ws(&mut self, cx: &mut Context<Self>) {
@@ -757,6 +937,15 @@ impl RootView {
         if text.is_empty() && self.pending_attachments.is_empty() {
             return;
         }
+        if self.editing_message.is_none() {
+            let remaining = self.slowmode_remaining_ms();
+            if remaining > 0 {
+                let secs = (remaining + 999) / 1000;
+                self.status = format!("Slowmode — wait {secs}s between messages").into();
+                cx.notify();
+                return;
+            }
+        }
         self.composer.update(cx, |field, cx| field.clear(cx));
         if let Some(message_id) = self.editing_message.take() {
             self.pending_attachments.clear();
@@ -768,6 +957,7 @@ impl RootView {
             cx.notify();
             return;
         }
+        self.last_send_ms.insert(channel_id.clone(), now_ms());
         let ack_id = format!("msg-{}", now_ms());
         let mut payload = json!({ "channelId": channel_id, "content": text });
         if !self.pending_attachments.is_empty() {
@@ -7265,6 +7455,7 @@ impl RootView {
         let has_incoming = self.friends.iter().any(|f| f.status == "pending_incoming");
         let has_outgoing = self.friends.iter().any(|f| f.status == "pending_outgoing");
         let has_accepted = self.friends.iter().any(|f| f.status == "accepted");
+        let slowmode_remaining = self.slowmode_remaining_ms();
         let locked_for_me = active_channel.map(|c| c.is_locked).unwrap_or(false)
             && !active_server
                 .map(|s| {
@@ -9597,8 +9788,10 @@ impl RootView {
                                     .unwrap_or(false);
                                 let cid = m.channel_id.clone();
                                 let cid_react = cid.clone();
+                                let cid_pick = cid.clone();
                                 let cid_heart = cid.clone();
                                 let mid = m.id.clone();
+                                let mid_pick = mid.clone();
                                 let mid_react = mid.clone();
                                 let mid_heart = mid.clone();
                                 let mid_edit = mid.clone();
@@ -9801,9 +9994,34 @@ impl RootView {
                                             })
                                             .child(
                                                 div()
-                                                    .text_size(px(15.0))
-                                                    .text_color(rgb(theme::TEXT_BODY))
-                                                    .child(m.content.clone()),
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_1()
+                                                    .children(
+                                                        parse_markdown(&m.content)
+                                                            .into_iter()
+                                                            .map(|seg| match seg {
+                                                                MdSeg::Code(code) => div()
+                                                                    .w_full()
+                                                                    .rounded_md()
+                                                                    .bg(rgb(theme::BG_RAIL))
+                                                                    .p_2()
+                                                                    .text_sm()
+                                                                    .font_family("Consolas")
+                                                                    .text_color(rgb(theme::TEXT_BODY))
+                                                                    .child(code)
+                                                                    .into_any(),
+                                                                MdSeg::Text(text, highlights) => div()
+                                                                    .text_size(px(15.0))
+                                                                    .text_color(rgb(theme::TEXT_BODY))
+                                                                    .child(
+                                                                        gpui::StyledText::new(text)
+                                                                            .with_highlights(highlights),
+                                                                    )
+                                                                    .into_any(),
+                                                            })
+                                                            .collect::<Vec<_>>(),
+                                                    ),
                                             )
                                             .when(!m.attachments.is_empty(), |d| {
                                                 d.child(
@@ -9949,6 +10167,26 @@ impl RootView {
                                                         )
                                                         .child(
                                                             div()
+                                                                .id(format!("msg-react-picker-{mid}"))
+                                                                .text_xs()
+                                                                .cursor_pointer()
+                                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                                .hover(|s| s.text_color(gpui::white()))
+                                                                .on_click({
+                                                                    let mid_toggle = mid.clone();
+                                                                    cx.listener(move |this, _, _, cx| {
+                                                                        if this.reaction_picker_for.as_deref() == Some(mid_toggle.as_str()) {
+                                                                            this.reaction_picker_for = None;
+                                                                        } else {
+                                                                            this.reaction_picker_for = Some(mid_toggle.clone());
+                                                                        }
+                                                                        cx.notify();
+                                                                    })
+                                                                })
+                                                                .child("😀"),
+                                                        )
+                                                        .child(
+                                                            div()
                                                                 .id(format!("msg-react-{mid}"))
                                                                 .text_xs()
                                                                 .cursor_pointer()
@@ -9983,6 +10221,46 @@ impl RootView {
                                                                 }))
                                                                 .child("Reply"),
                                                         )
+                                                    .when(
+                                                        self.reaction_picker_for.as_deref()
+                                                            == Some(mid.as_str()),
+                                                        |d| {
+                                                            d.child(
+                                                                div()
+                                                                    .flex()
+                                                                    .flex_row()
+                                                                    .gap_1()
+                                                                    .mt_1()
+                                                                    .children(
+                                                                        ["👍", "🔥", "😂", "❤️", "👀", "🎮", "💯", "🚀"]
+                                                                            .iter()
+                                                                            .enumerate()
+                                                                            .map(|(ix, e)| {
+                                                                                let emoji = e.to_string();
+                                                                                div()
+                                                                                    .id(format!("picker-{mid}-{ix}"))
+                                                                                    .rounded_md()
+                                                                                    .px_2()
+                                                                                    .py_1()
+                                                                                    .text_sm()
+                                                                                    .cursor_pointer()
+                                                                                    .bg(rgb(theme::BG_ELEVATED))
+                                                                                    .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                                                                    .on_click(cx.listener({
+                                                                                        let cid_p = cid_pick.clone();
+                                                                                        let mid_p = mid_pick.clone();
+                                                                                        move |this, _, _, cx| {
+                                                                                            this.reaction_picker_for = None;
+                                                                                            this.react_message(cid_p.clone(), mid_p.clone(), emoji.clone(), cx);
+                                                                                        }
+                                                                                    }))
+                                                                                    .child(e.to_string())
+                                                                            })
+                                                                            .collect::<Vec<_>>(),
+                                                                    ),
+                                                            )
+                                                        },
+                                                    )
                                                     .when(is_own, |d| {
                                                         d.child(
                                                             div()
@@ -10139,7 +10417,29 @@ impl RootView {
                                                 .child("This channel is locked — only managers can send messages"),
                                         )
                                     })
-                                    .when(!locked_for_me && !friends_mgmt, |d| {
+                                    .when(
+                                        !locked_for_me
+                                            && !friends_mgmt
+                                            && slowmode_remaining > 0,
+                                        |d| {
+                                            d.child(
+                                                div()
+                                                    .rounded_lg()
+                                                    .bg(rgb(theme::BG_INPUT))
+                                                    .px_3()
+                                                    .py_2()
+                                                    .text_sm()
+                                                    .text_color(rgb(theme::AMBER))
+                                                    .child(format!(
+                                                        "⏳ Slowmode — wait {}s between messages",
+                                                        (slowmode_remaining + 999) / 1000
+                                                    )),
+                                            )
+                                        },
+                                    )
+                                    .when(
+                                        !locked_for_me && !friends_mgmt && slowmode_remaining == 0,
+                                        |d| {
                                         d.child(
                                             div()
                                                 .flex()
