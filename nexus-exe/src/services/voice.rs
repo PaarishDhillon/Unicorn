@@ -127,6 +127,7 @@ pub enum VoiceCommand {
     ScreenWatcherLeft { user_id: String },
     RelayWatcherJoined { user_id: String },
     RelayWatcherLeft { user_id: String },
+    ForceScreenKeyframe,
     CloseScreenPeer { user_id: String },
     Leave,
     Close,
@@ -646,6 +647,7 @@ struct VoiceService {
     direct_screen_audio: Arc<Mutex<HashSet<String>>>,
     relay_watchers: Arc<Mutex<HashSet<String>>>,
     screen_stop: Arc<AtomicBool>,
+    screen_force_keyframe: Arc<AtomicBool>,
     screen_pump_handle: Option<tokio::task::AbortHandle>,
     screen_sharing: bool,
     screen_recv_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<(String, Vec<u8>)>>>>,
@@ -782,6 +784,7 @@ impl VoiceService {
             direct_screen_audio: Arc::new(Mutex::new(HashSet::new())),
             relay_watchers: Arc::new(Mutex::new(HashSet::new())),
             screen_stop: Arc::new(AtomicBool::new(false)),
+            screen_force_keyframe: Arc::new(AtomicBool::new(false)),
             screen_pump_handle: None,
             screen_sharing: false,
             screen_recv_tx: Arc::new(Mutex::new(None)),
@@ -1190,7 +1193,9 @@ impl VoiceService {
         }
         self.screen_sharing = true;
         self.screen_stop.store(false, Ordering::Relaxed);
+        self.screen_force_keyframe.store(false, Ordering::Relaxed);
         let stop = self.screen_stop.clone();
+        let force_keyframe = self.screen_force_keyframe.clone();
         let frame_rx =
             crate::services::screen::start_capture_stream(stop.clone(), source_title);
         let (enc_tx, mut enc_rx) = mpsc::unbounded_channel::<(u32, u32, Vec<u8>)>();
@@ -1255,6 +1260,30 @@ impl VoiceService {
                                     return;
                                 }
                             };
+                        }
+                        // Force-keyframe request (relay watcher joined /
+                        // receiver needsKeyframe ack): this MFT rejects
+                        // CODECAPI_AVEncVideoForceKeyFrame, so recreate
+                        // the encoder — its first AU is SPS/PPS/IDR.
+                        if force_keyframe.swap(false, Ordering::Relaxed) {
+                            match crate::services::screen::H264Encoder::new(
+                                out_w,
+                                out_h,
+                                fps,
+                                bitrate_kbps,
+                            ) {
+                                Ok(e) => {
+                                    encoder = Some(e);
+                                    crate::services::screen::screen_log(
+                                        "force keyframe: encoder recreated for IDR",
+                                    );
+                                }
+                                Err(e) => {
+                                    crate::services::screen::screen_log(&format!(
+                                        "force keyframe encoder recreate failed: {e}"
+                                    ));
+                                }
+                            }
                         }
                         let Some(encoder) = encoder.as_mut() else {
                             continue;
@@ -2742,6 +2771,16 @@ async fn run_loop(
             VoiceCommand::RelayWatcherJoined { user_id } => {
                 voice_log(&format!("relay watcher joined: {user_id}"));
                 service.relay_watchers.lock().unwrap().insert(user_id);
+                // A mid-stream relay joiner has no decodable reference
+                // until the next IDR; force one now.
+                service
+                    .screen_force_keyframe
+                    .store(true, Ordering::Relaxed);
+            }
+            VoiceCommand::ForceScreenKeyframe => {
+                service
+                    .screen_force_keyframe
+                    .store(true, Ordering::Relaxed);
             }
             VoiceCommand::RelayWatcherLeft { user_id } => {
                 voice_log(&format!("relay watcher left: {user_id}"));

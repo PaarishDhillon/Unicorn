@@ -1973,6 +1973,17 @@ impl RootView {
                     }
                 }
             }
+            "relay:screen-ack" => {
+                let needs_keyframe = payload
+                    .get("needsKeyframe")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if needs_keyframe {
+                    if let Some(tx) = &self.voice_tx {
+                        let _ = tx.send(VoiceCommand::ForceScreenKeyframe);
+                    }
+                }
+            }
             "relay:screen-audio" => {
                 let from = payload
                     .get("fromUserId")

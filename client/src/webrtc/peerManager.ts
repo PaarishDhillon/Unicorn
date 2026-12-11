@@ -162,6 +162,11 @@ export class UnicornPeerManager {
   private serverIceServers: RTCIceServer[] = [];
 
   private peers = new Map<string, PeerSlot>();
+  // ICE candidates that arrived before their slot/offer existed. GPUI
+  // trickles candidates as soon as gathering starts, which can beat its
+  // own rtc:offer over the socket; dropping them left screen ICE stuck
+  // at Checking forever. Stashed per slot key and flushed on creation.
+  private orphanIceCandidates = new Map<string, RTCIceCandidateInit[]>();
   private peerStatus = new Map<string, PeerTransportStatus>();
   private voiceRelayPeers = new Set<string>();
   private relayMicRunning = false;
@@ -605,6 +610,25 @@ export class UnicornPeerManager {
             this.peers.get(this.slotKey('screen', payload.fromUserId, 'out'))
           ];
 
+    if (!candidateSlots.some((slot) => slot)) {
+      // No slot yet (candidate beat the offer): stash per possible key
+      // instead of dropping, and flush when the slot is created.
+      const keys =
+        payload.streamKind === 'voice'
+          ? [this.slotKey('voice', payload.fromUserId)]
+          : [
+              this.slotKey('screen', payload.fromUserId, 'in'),
+              this.slotKey('screen', payload.fromUserId, 'out')
+            ];
+      for (const key of keys) {
+        const list = this.orphanIceCandidates.get(key) ?? [];
+        list.push(payload.candidate);
+        if (list.length > 32) list.shift();
+        this.orphanIceCandidates.set(key, list);
+      }
+      return;
+    }
+
     for (const slot of candidateSlots) {
       if (!slot) continue;
       if (!slot.pc.remoteDescription) {
@@ -891,6 +915,12 @@ export class UnicornPeerManager {
       prevEncodeTime: 0,
       prevFramesEncoded: 0
     };
+
+    const orphan = this.orphanIceCandidates.get(key);
+    if (orphan && orphan.length > 0) {
+      slot.pendingCandidates.push(...orphan);
+      this.orphanIceCandidates.delete(key);
+    }
 
     this.setSlotStatus(key, 'connecting');
 
