@@ -88,6 +88,16 @@ enum Modal {
     GoLive,
     Lightbox,
     Invite,
+    QuickSwitch,
+}
+
+#[derive(Clone)]
+struct QuickEntry {
+    title: String,
+    subtitle: String,
+    server_idx: Option<usize>,
+    channel_id: Option<String>,
+    dm_peer_id: Option<String>,
 }
 
 pub struct RootView {
@@ -150,6 +160,8 @@ pub struct RootView {
     replying_to: Option<(String, String, String)>,
     local_speaking: bool,
     search_input: Entity<TextField>,
+    quick_input: Entity<TextField>,
+    _quick_subscription: Subscription,
     _search_subscription: Subscription,
     search_results: Vec<MessageDto>,
     notifications_enabled: bool,
@@ -919,6 +931,15 @@ impl RootView {
                 }
             },
         );
+        let quick_input =
+            cx.new(|cx| TextField::new(cx, "quick-switch", "", "Jump to channel or DM…", false));
+        let quick_subscription = cx.subscribe(
+            &quick_input,
+            |this, _emitter, event: &TextFieldEvent, cx| match event {
+                TextFieldEvent::EnterPressed => this.activate_first_quick_entry(cx),
+                TextFieldEvent::Changed => cx.notify(),
+            },
+        );
         let local_settings = load_settings();
         theme::set_theme(&local_settings.theme);
         let mut view = Self {
@@ -981,6 +1002,8 @@ impl RootView {
             local_speaking: false,
             search_input,
             _search_subscription: search_subscription,
+            quick_input,
+            _quick_subscription: quick_subscription,
             search_results: Vec::new(),
             notifications_enabled: local_settings.notifications_enabled,
             members_online_only: false,
@@ -4254,6 +4277,102 @@ impl RootView {
         cx.notify();
     }
 
+    fn open_quick_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui::Focusable as _;
+        self.quick_input.update(cx, |field, cx| field.clear(cx));
+        self.modal = Modal::QuickSwitch;
+        let handle = self.quick_input.focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    fn quick_entries(&self, query: &str) -> Vec<QuickEntry> {
+        let q = query.trim().to_lowercase();
+        let my_id = self.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
+        let mut out: Vec<QuickEntry> = Vec::new();
+        let mut push = |out: &mut Vec<QuickEntry>, e: QuickEntry| {
+            if q.is_empty()
+                || e.title.to_lowercase().contains(&q)
+                || e.subtitle.to_lowercase().contains(&q)
+            {
+                out.push(e);
+            }
+        };
+        // Active server first, then the rest in order.
+        let mut order: Vec<usize> = Vec::new();
+        if let Some(active) = self.active_server {
+            if active < self.servers.len() {
+                order.push(active);
+            }
+        }
+        for i in 0..self.servers.len() {
+            if !order.contains(&i) {
+                order.push(i);
+            }
+        }
+        'outer: for idx in order {
+            let srv = &self.servers[idx];
+            for c in &srv.channels {
+                if c.kind == "text" && can_view_channel(srv, &my_id, &c.id) {
+                    push(
+                        &mut out,
+                        QuickEntry {
+                            title: format!("#{}", c.name),
+                            subtitle: srv.server.name.clone(),
+                            server_idx: Some(idx),
+                            channel_id: Some(c.id.clone()),
+                            dm_peer_id: None,
+                        },
+                    );
+                    if out.len() >= 12 {
+                        break 'outer;
+                    }
+                }
+            }
+        }
+        if out.len() < 12 {
+            for t in &self.dm_threads {
+                push(
+                    &mut out,
+                    QuickEntry {
+                        title: format!("@{}", t.peer.display_name),
+                        subtitle: "Direct Message".to_string(),
+                        server_idx: None,
+                        channel_id: None,
+                        dm_peer_id: Some(t.peer.id.clone()),
+                    },
+                );
+                if out.len() >= 12 {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    fn activate_quick_entry(&mut self, entry: QuickEntry, cx: &mut Context<Self>) {
+        self.modal = Modal::None;
+        if let Some(peer_id) = entry.dm_peer_id {
+            self.open_dm_with_peer(peer_id, cx);
+            return;
+        }
+        if let (Some(idx), Some(channel_id)) = (entry.server_idx, entry.channel_id) {
+            if self.active_server != Some(idx) {
+                self.select_server(idx, cx);
+            }
+            self.select_channel(channel_id, cx);
+        }
+        cx.notify();
+    }
+
+    fn activate_first_quick_entry(&mut self, cx: &mut Context<Self>) {
+        let query = self.quick_input.read(cx).text().to_string();
+        let entries = self.quick_entries(&query);
+        if let Some(first) = entries.into_iter().next() {
+            self.activate_quick_entry(first, cx);
+        }
+    }
+
     fn open_search(&mut self, cx: &mut Context<Self>) {
         self.search_input.update(cx, |field, cx| field.clear(cx));
         self.search_results.clear();
@@ -7435,6 +7554,63 @@ impl RootView {
                     body
                 }
             ),
+            Modal::QuickSwitch => {
+                let query = self.quick_input.read(cx).text().to_string();
+                let entries = self.quick_entries(&query);
+                (
+                    "Quick Switch",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(self.quick_input.clone())
+                        .child(
+                            div()
+                                .id("quick-results")
+                                .h(px(320.0))
+                                .overflow_y_scroll()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .children(entries.iter().map(|e| {
+                                    let entry = e.clone();
+                                    div()
+                                        .id(format!("quick-{}", e.title))
+                                        .flex()
+                                        .flex_row()
+                                        .items_baseline()
+                                        .gap_2()
+                                        .rounded_md()
+                                        .px_2()
+                                        .py_2()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(rgb(theme::bg_hover())))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.activate_quick_entry(entry.clone(), cx);
+                                        }))
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(theme::text_body()))
+                                                .child(e.title.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(theme::text_faint()))
+                                                .child(e.subtitle.clone()),
+                                        )
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(theme::text_faint()))
+                                .child("Enter opens the first match • Esc closes"),
+                        ),
+                )
+            }
             Modal::None => ("", div()),
         };
 
@@ -7446,6 +7622,7 @@ impl RootView {
             Modal::Settings => 620.0,
             Modal::Profile => 520.0,
             Modal::Search => 480.0,
+            Modal::QuickSwitch => 500.0,
             Modal::Roles => 560.0,
             Modal::GoLive => 660.0,
             Modal::CreateChannel => 640.0,
@@ -12415,6 +12592,19 @@ impl gpui::Render for RootView {
                 }
                 if key == "escape" && this.context_menu.is_some() {
                     this.context_menu = None;
+                    cx.notify();
+                    return;
+                }
+                if event.keystroke.modifiers.control && key == "k" {
+                    if this.modal == Modal::QuickSwitch {
+                        this.modal = Modal::None;
+                    } else {
+                        this.open_quick_switch(window, cx);
+                    }
+                    return;
+                }
+                if key == "escape" && this.modal == Modal::QuickSwitch {
+                    this.modal = Modal::None;
                     cx.notify();
                     return;
                 }
