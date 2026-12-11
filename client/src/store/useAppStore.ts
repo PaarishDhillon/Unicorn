@@ -364,15 +364,7 @@ export const useAppStore = create<AppState>((set, get) => {
             ...state.messagesByChannel,
             [msg.channelId]: [...existing, msg]
           },
-          unreadChannels,
-          ...(isViewing
-            ? {
-                readMarkerByChannel: {
-                  ...state.readMarkerByChannel,
-                  [msg.channelId]: msg.createdAt
-                }
-              }
-            : {})
+          unreadChannels
         };
       });
       // Notification popup + sound when this message isn't on screen

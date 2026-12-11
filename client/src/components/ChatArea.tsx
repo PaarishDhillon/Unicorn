@@ -232,6 +232,20 @@ export function ChatArea() {
     setNearBottom(true);
   }, [activeTextChannelId]);
 
+  // Advance the read marker only while actually at the bottom.
+  useEffect(() => {
+    if (!nearBottom || !activeTextChannelId || messages.length === 0) return;
+    const lastTs = messages[messages.length - 1].createdAt;
+    if (lastTs > readMarkerTs) {
+      useAppStore.setState((state) => ({
+        readMarkerByChannel: {
+          ...state.readMarkerByChannel,
+          [activeTextChannelId]: lastTs
+        }
+      }));
+    }
+  }, [nearBottom, messages, activeTextChannelId, readMarkerTs]);
+
   // Per-channel composer drafts: stash on switch away, restore on arrival.
   useEffect(() => {
     const prev = prevChannelRef.current;
