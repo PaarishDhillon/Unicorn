@@ -3859,8 +3859,8 @@ impl RootView {
         let Some((user, pos)) = self.context_menu.clone() else {
             return div().into_any();
         };
-        let vw = window.viewport_size().width;
-        let vh = window.viewport_size().height;
+        let vw = window.viewport_size().width / window.scale_factor();
+        let vh = window.viewport_size().height / window.scale_factor();
         let left = pos.x.min((vw - px(232.0)).max(px(8.0)));
         let top = pos.y.min((vh - px(440.0)).max(px(8.0)));
         let self_id = self.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
@@ -9155,8 +9155,11 @@ impl RootView {
 
         // GPUI flex centering misplaces fixed panels in this layout, so
         // position the panel explicitly from the viewport size.
-        let vw = window.viewport_size().width;
-        let vh = window.viewport_size().height;
+        // NOTE: viewport_size() is in physical px on GPUI 0.3/Windows
+        // (measured 1585x937 @125% for a 1268x750 logical client) —
+        // always divide by scale_factor() for layout math.
+        let vw = window.viewport_size().width / window.scale_factor();
+        let vh = window.viewport_size().height / window.scale_factor();
         let est_h = match self.modal {
             Modal::Settings => 620.0,
             Modal::Profile => 520.0,
@@ -9221,7 +9224,7 @@ impl RootView {
     }
 
     fn render_toasts(&mut self, cx: &mut Context<Self>, window: &Window) -> impl IntoElement {
-        let vw = window.viewport_size().width;
+        let vw = window.viewport_size().width / window.scale_factor();
         div()
             .id("toasts")
             .absolute()
@@ -9311,7 +9314,7 @@ impl RootView {
     /// stream, live-stream cards, and participant tiles. Rendered as an
     /// absolute overlay over the main pane while `arena_open`.
     fn render_arena(&mut self, cx: &mut Context<Self>, window: &Window) -> impl IntoElement {
-        let viewport_h = window.viewport_size().height;
+        let viewport_h = window.viewport_size().height / window.scale_factor();
         let self_id = self.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
         let participants = self.voice_participants.clone();
         let me = participants.iter().find(|p| p.user_id == self_id).cloned();
@@ -9742,7 +9745,8 @@ impl RootView {
         }
         // Theater (letterboxed: preserve the stream aspect instead of
         // stretching it across the ultra-wide 340px-tall panel)
-        let theater_box_w = (window.viewport_size().width - px(312.0 + 32.0)).max(px(320.0));
+        let theater_box_w =
+            (window.viewport_size().width / window.scale_factor() - px(312.0 + 32.0)).max(px(320.0));
         let theater_box_h = px(340.0);
         let (fit_w, fit_h) = theater_image
             .as_ref()
@@ -10712,13 +10716,19 @@ impl RootView {
         } else {
             active_channel.map(|c| c.topic.clone()).unwrap_or_default()
         };
-        // GPUI flex_1 scroll areas size to content and overflow the window,
-        // so budget explicit heights from the viewport. NOTE: GPUI's
-        // viewport_size() is already in logical pixels (Windows
-        // content_size() returns logical_size), so do NOT divide by
-        // scale_factor() — that shrank every budgeted size to 80% at 125%
-        // scaling and the layout never filled the window when maximized.
-        let viewport_h = window.viewport_size().height;
+        // GPUI 0.3 scroll divs size to content even with flex_1/min_h_0
+        // (verified by screenshot), so scroll heights are budgeted from
+        // the viewport with measured sibling sizes. Keep these in sync
+        // with the actual chrome: header 48; typing row 20+border;
+        // composer wrapper py_3=24; card py_2=16 + gap 4; text field 38;
+        // action row ~26 (base zone 132 with slack). Voice bar: py_2 16 +
+        // status box ~48 + gap 8 + glyph row ~40 = ~112 (budget 118).
+        // NOTE: viewport_size() returns PHYSICAL px on GPUI 0.3/Windows
+        // (measured 1585x937 @125% for a 1268x750 logical client), while
+        // layout is logical — budgets MUST divide by scale_factor, or at
+        // 125% scaling every budget overflows the window by 25% and the
+        // composer/footer fall below the fold.
+        let viewport_h = window.viewport_size().height / window.scale_factor();
         let right_w: f32 = if self.show_members && !self.show_friends {
             232.0
         } else {
@@ -10726,14 +10736,35 @@ impl RootView {
         };
         let members_list_h = (viewport_h - px(64.0)).max(px(120.0));
         let voice_bar_h = if self.voice_channel_id.is_some() {
-            px(92.0)
+            px(118.0)
         } else {
             px(0.0)
         };
         let channels_h = (viewport_h - px(48.0) - px(54.0) - voice_bar_h).max(px(120.0));
+        let mut composer_zone_h = px(132.0);
+        if self.replying_to.is_some() {
+            composer_zone_h += px(28.0);
+        }
+        if self.editing_message.is_some() {
+            composer_zone_h += px(28.0);
+        }
+        if self.emoji_open {
+            composer_zone_h += px(32.0);
+        }
+        if !self.pending_attachments.is_empty() {
+            composer_zone_h += px(28.0);
+        }
+        if !self.mention_suggestions.is_empty() {
+            composer_zone_h += px(8.0 + 32.0 * self.mention_suggestions.len() as f32);
+        }
         let messages_h = (viewport_h
             - px(48.0)
-            - px(96.0)
+            - composer_zone_h
+            - if self.status.is_empty() {
+                px(0.0)
+            } else {
+                px(26.0)
+            }
             - if self.watching_user.is_some() {
                 px(360.0)
             } else {
@@ -10743,7 +10774,8 @@ impl RootView {
         // Main column laid out wider than the window (right-side buttons
         // pushed off-screen); pin its width from the viewport instead of
         // flex_1 basis sizing.
-        let main_w = (window.viewport_size().width - px(312.0 + right_w)).max(px(320.0));
+        let main_w =
+            (window.viewport_size().width / window.scale_factor() - px(312.0 + right_w)).max(px(320.0));
         // Letterbox fit for the in-chat stream panel (same 340px box issue
         // as the arena theater: never stretch the frame).
         let (screen_fit_w, screen_fit_h) = self
@@ -14602,6 +14634,7 @@ impl RootView {
                                     .child(
                                         div()
                                             .id("members-right-scroll")
+                                            .flex_none()
                                             .h(members_list_h)
                                             .overflow_y_scroll()
                                             .flex()
