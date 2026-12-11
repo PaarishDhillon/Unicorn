@@ -354,7 +354,7 @@ export function ServerModals() {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs nx-backdrop">
       <div
         className={`w-full rounded-2xl border border-white/10 bg-[var(--nx-bg-sidebar)] p-6 shadow-2xl ${
           activeModal === 'serverSettings' ? 'max-w-3xl max-h-[88vh] overflow-y-auto' : 'max-w-md'

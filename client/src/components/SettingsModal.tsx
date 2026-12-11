@@ -116,7 +116,7 @@ export function SettingsModal() {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs nx-backdrop">
       <div className="flex h-[82vh] w-full max-w-4xl overflow-hidden rounded-2xl border border-white/10 bg-[var(--nx-bg-sidebar)] shadow-2xl">
         {/* Sidebar Tabs */}
         <div className="flex w-52 shrink-0 flex-col justify-between bg-[var(--nx-bg-rail)] p-3">
