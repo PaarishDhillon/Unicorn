@@ -4500,6 +4500,11 @@ impl RootView {
     }
 
     fn submit_search(&mut self, cx: &mut Context<Self>) {
+        if !self.search_results.is_empty() {
+            let first = self.search_results[0].clone();
+            self.open_search_result(first, cx);
+            return;
+        }
         let query = self.search_input.read(cx).text().trim().to_string();
         if query.is_empty() {
             self.search_results.clear();

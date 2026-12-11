@@ -66,7 +66,8 @@ export type ActiveModal =
   | 'channelSettings'
   | 'serverSettings'
   | 'invite'
-  | 'search';
+  | 'search'
+  | 'shortcuts';
 
 interface TypingEntry {
   userId: string;

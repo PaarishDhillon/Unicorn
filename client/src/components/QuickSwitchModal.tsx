@@ -38,6 +38,9 @@ export function QuickSwitchModal() {
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setActiveModal('search');
+      } else if ((e.ctrlKey || e.metaKey) && e.key === '/') {
+        e.preventDefault();
+        setActiveModal('shortcuts');
       }
     }
     window.addEventListener('keydown', onKeyDown);

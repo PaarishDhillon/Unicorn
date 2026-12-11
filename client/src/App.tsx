@@ -17,6 +17,7 @@ import { UserContextMenu } from './components/UserContextMenu';
 import { NotificationToasts } from './components/NotificationToasts';
 import { QuickSwitchModal } from './components/QuickSwitchModal';
 import { SearchModal } from './components/SearchModal';
+import { ShortcutsModal } from './components/ShortcutsModal';
 
 export function App() {
   const {
@@ -143,6 +144,7 @@ export function App() {
       <NotificationToasts />
       <QuickSwitchModal />
       {activeModal === 'search' && <SearchModal />}
+      {activeModal === 'shortcuts' && <ShortcutsModal />}
       <IncomingCallOverlay />
 
       {toast && (
