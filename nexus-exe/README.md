@@ -5,23 +5,25 @@ Native Windows desktop app for Unicorn, built with [GPUI](https://gpui.rs)
 native `.exe`; the existing Node server (`../server`) is reused unchanged
 at first, and the web app (`../client`, `../electron`) is untouched.
 
-**Status:** UI redesign + feature pass landed 2026-12-11 (visually
-verified via screenshots): message grouping (consecutive same-author),
-local timestamps, unread badges (channels/DMs/server rail), edit/delete/
-👍-react on messages with reaction pills, channel topic in header,
-members panel with presence (click → profile card modal with
-Message/Add Friend), voice occupant counts, redesigned composer
-(emoji + send buttons, edit-mode banner), DM label on rail, active-server
-indicator. Plus the feature pass: Friends & DMs; server create/join and
-channel-create modals; settings; toast notifications; per-user volume
-−/+; voice Move and stage Promote/Demote; DM 📞 Call; screen-share
-*sender* (capture → NV12 720p → MediaFoundation H.264 → per-watcher
-WebRTC; server mirrors stream/stage/move over `/ws`, suite §20). Known
-gaps: GPUI screen *receiving*, voice interop audio (parked;
-`%APPDATA%\Unicorn\voice.log`), drag-move UI (Move button instead),
-avatar upload in settings. Layout heights are budgeted from the viewport
-(GPUI flex scroll areas overflow otherwise). Diagnostics:
-`%APPDATA%\Unicorn\screen.log`.
+**Status:** UI redesign + full feature pass landed 2026-12-11 (visually
+verified via screenshots): grouped messages with local timestamps, date
+and NEW dividers, unread badges everywhere, edit/delete/reply + 👍/❤️
+reactions, hover actions, channel topics, members panel (role colors,
+online-only filter, click → profile card with banner/role/Message),
+remote avatar images, voice occupant counts, redesigned composer,
+search modal (server `GET /api/search`), settings (name/status/
+presence/avatar color+URL/banner URL/notifications toggle), toasts
+(click → open channel), server/channel modals, invite chip + regenerate,
+channel delete (confirm modal), per-user volumes (persisted), voice
+Move/stage Promote, DM 📞 Call. Voice interop fixed via **relay
+fallback**: GPUI mirrors web clients' Opus-over-WebSocket relay when ICE
+cannot connect (direct ICE gave `Checking` forever across NATs; web↔web
+worked via its relay). Screen share both ways: sender (capture → NV12
+720p → MF H.264 → per-watcher WebRTC) and receiver (📺 Watch →
+depacketize → MF decode → video panel). Known gaps: drag-move (Move
+button instead), screen relay fallback (p2p only), jump-pill/new-divider
+unverified live. Diagnostics: `%APPDATA%\Unicorn\voice.log`,
+`%APPDATA%\Unicorn\screen.log`. Suites §19–§23 pass.
 
 ## Planned layout
 
