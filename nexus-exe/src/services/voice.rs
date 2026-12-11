@@ -1216,6 +1216,7 @@ impl VoiceService {
         let handle = tokio::spawn(async move {
             let mut first_write = true;
             let mut relay_seq: u32 = 0;
+            let mut next_ts = Instant::now();
             while let Some((enc_w, enc_h, data)) = enc_rx.recv().await {
                 // Relay fan-out (consumed by the UI layer -> relay:screen-frame)
                 {
@@ -1238,23 +1239,42 @@ impl VoiceService {
                         relay_seq = relay_seq.wrapping_add(1);
                     }
                 }
-                let mut sample = Sample::new(Instant::now());
+                // Monotonic synthetic timestamps: evenly spaced by frame
+                // period regardless of encode-thread burstiness, so the
+                // receiver jitter buffer never sees clustered frames.
+                let now = Instant::now();
+                if next_ts < now - Duration::from_millis(250) {
+                    next_ts = now;
+                }
+                let mut sample = Sample::new(next_ts);
+                next_ts += sample_us;
                 sample.data = bytes::Bytes::from(data);
                 sample.duration = sample_us;
                 let targets: Vec<TrackWriter> = {
                     let map = screen_writers.lock().unwrap();
                     map.values().cloned().collect()
                 };
-                for w in targets {
+                // Write to all watchers concurrently: one slow watcher must
+                // not stall distribution to the others (or the next frame).
+                let writes = targets.iter().map(|w| {
                     let pt = w.payload_type.lock().unwrap().unwrap_or(102);
-                    match w.track.write_sample(w.ssrc, pt, &sample, &[]).await {
+                    let sample_ref = &sample;
+                    async move {
+                        w.track
+                            .write_sample(w.ssrc, pt, sample_ref, &[])
+                            .await
+                            .map_err(|e| (pt, e))
+                    }
+                });
+                for res in futures::future::join_all(writes).await {
+                    match res {
                         Ok(()) => {
                             if first_write {
                                 first_write = false;
                                 voice_log("screen first sample written to watcher track");
                             }
                         }
-                        Err(e) => {
+                        Err((pt, e)) => {
                             voice_log(&format!("screen write_sample failed (pt={pt}): {e}"));
                         }
                     }
