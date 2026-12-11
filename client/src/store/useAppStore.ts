@@ -119,9 +119,11 @@ interface AppState {
   isStreaming: boolean;
   localStreamMeta: StreamQualityConfig | null;
   localScreenStream: MediaStream | null;
+  localCameraStream: MediaStream | null;
   watchedStreamerIds: string[];
   focusedStreamerId: string | null;
   remoteScreenStreams: Record<string, MediaStream>;
+  remoteCameraStreams: Record<string, MediaStream>;
   telemetry: Record<string, StreamTelemetry>;
   peerStatuses: Record<string, PeerTransportStatus>;
 
@@ -187,6 +189,7 @@ interface AppState {
   moveVoiceUser: (targetUserId: string, toChannelId: string) => void;
   toggleDeafen: () => void;
   startScreenShare: (config: StreamQualityConfig, electronSourceId?: string) => Promise<void>;
+  setCameraEnabled: (enabled: boolean) => Promise<void>;
   updateScreenShare: (patch: Partial<StreamQualityConfig>) => Promise<void>;
   stopScreenShare: () => void;
   watchStream: (streamerUserId: string) => void;
@@ -259,6 +262,11 @@ export const useAppStore = create<AppState>((set, get) => {
       const obj: Record<string, MediaStream> = {};
       for (const [k, v] of map.entries()) obj[k] = v;
       set({ remoteScreenStreams: obj });
+    },
+    onRemoteCamerasChange: (map) => {
+      const obj: Record<string, MediaStream> = {};
+      for (const [k, v] of map.entries()) obj[k] = v;
+      set({ remoteCameraStreams: obj });
     },
     onTelemetryUpdate: (telemetry) => {
       set({ telemetry });
@@ -605,12 +613,14 @@ export const useAppStore = create<AppState>((set, get) => {
     socket.on('stream:watcher-joined', ({ streamerUserId, watcherUserId }) => {
       if (streamerUserId === get().user?.id) {
         void peerManager.startScreenOfferToWatcher(watcherUserId);
+        void peerManager.startCameraOfferToWatcher(watcherUserId);
       }
     });
 
     socket.on('stream:watcher-left', ({ streamerUserId, watcherUserId }) => {
       if (streamerUserId === get().user?.id) {
         peerManager.stopScreenOfferToWatcher(watcherUserId);
+        peerManager.stopCameraOfferToWatcher(watcherUserId);
       }
     });
 
@@ -754,9 +764,11 @@ export const useAppStore = create<AppState>((set, get) => {
     isStreaming: false,
     localStreamMeta: null,
     localScreenStream: null,
+    localCameraStream: null,
     watchedStreamerIds: [],
     focusedStreamerId: null,
     remoteScreenStreams: {},
+    remoteCameraStreams: {},
     telemetry: {},
     peerStatuses: {},
 
@@ -1166,6 +1178,8 @@ export const useAppStore = create<AppState>((set, get) => {
         watchedStreamerIds: [],
         focusedStreamerId: null,
         remoteScreenStreams: {},
+        remoteCameraStreams: {},
+        localCameraStream: null,
         telemetry: {},
         peerStatuses: {},
         speaking: false,
@@ -1266,6 +1280,53 @@ export const useAppStore = create<AppState>((set, get) => {
         focusedStreamerId:
           state.focusedStreamerId === state.user?.id ? null : state.focusedStreamerId
       }));
+    },
+
+    setCameraEnabled: async (enabled) => {
+      const { voiceChannelId, user } = get();
+      if (enabled) {
+        if (!voiceChannelId || !socketRef || !user) {
+          throw new Error('Join a voice channel before turning the camera on');
+        }
+        if (get().localCameraStream) return;
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            frameRate: { ideal: 30, max: 30 },
+            facingMode: 'user'
+          },
+          audio: false
+        });
+        const videoTrack = stream.getVideoTracks()[0];
+        if (videoTrack) {
+          videoTrack.onended = () => {
+            void get().setCameraEnabled(false);
+          };
+        }
+        peerManager.setLocalCameraStream(stream);
+        set({ localCameraStream: stream, showVoiceStage: true });
+        // NOTE v1: server holds one streamMeta per user, so publishing
+        // camera replaces the screen meta (existing P2P screen flows are
+        // unaffected). Stopping camera emits stream:stop.
+        socketRef.emit('stream:start', {
+          kind: 'camera',
+          resolution: '720p',
+          fps: 30,
+          maxBitrateKbps: 2500,
+          codec: 'H264',
+          degradationPreference: 'maintain-framerate',
+          includeSystemAudio: false,
+          sourceName: 'Camera',
+          actualWidth: 1280,
+          actualHeight: 720
+        });
+      } else {
+        if (!get().localCameraStream) return;
+        peerManager.stopLocalCameraStream();
+        set({ localCameraStream: null });
+        socketRef?.emit('stream:stop');
+      }
     },
 
     watchStream: (streamerUserId) => {

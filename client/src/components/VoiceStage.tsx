@@ -13,6 +13,8 @@ import {
   MonitorUp,
   PictureInPicture2,
   Radio,
+  Video,
+  VideoOff,
   Volume2,
   VolumeX
 } from 'lucide-react';
@@ -30,9 +32,12 @@ export function VoiceStage() {
     isStreaming,
     localStreamMeta,
     localScreenStream,
+    localCameraStream,
     watchedStreamerIds,
     focusedStreamerId,
     remoteScreenStreams,
+    remoteCameraStreams,
+    setCameraEnabled,
     telemetry,
     peerStatuses,
     audioPrefs,
@@ -50,7 +55,8 @@ export function VoiceStage() {
     userVolumes,
     streamVolumes,
     setUserVolume,
-    setStreamVolume
+    setStreamVolume,
+    showToast
   } = useAppStore();
 
   const participants = voiceChannelId ? voiceParticipantsByChannel[voiceChannelId] ?? [] : [];
@@ -338,6 +344,23 @@ export function VoiceStage() {
               Stop Stream
             </button>
           )}
+
+          <button
+            type="button"
+            disabled={isAudience}
+            onClick={() => {
+              void setCameraEnabled(!localCameraStream).catch((err) => {
+                showToast(err instanceof Error ? err.message : 'Camera failed to start', 'error');
+              });
+            }}
+            title={isAudience ? 'Audience members cannot use camera — ask the host to promote you' : undefined}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-50 ${
+              localCameraStream ? 'bg-[var(--nx-red)] hover:bg-[var(--nx-red-hover)]' : 'bg-white/10 hover:bg-white/20'
+            }`}
+          >
+            {localCameraStream ? <VideoOff className="h-3.5 w-3.5" /> : <Video className="h-3.5 w-3.5" />}
+            {localCameraStream ? 'Camera Off' : 'Camera'}
+          </button>
 
           <button
             type="button"
@@ -738,6 +761,9 @@ export function VoiceStage() {
             const isSelf = p.userId === user?.id;
             const volPct = Math.round((userVolumes[p.userId] ?? 1) * 100);
             const showVol = volumeOpenFor === p.userId;
+            const cameraStream = isSelf
+              ? localCameraStream
+              : remoteCameraStreams[p.userId] ?? null;
 
             return (
               <div
@@ -747,9 +773,9 @@ export function VoiceStage() {
                     ? 'border-[var(--nx-green)] shadow-[0_0_20px_rgba(35,165,90,0.2)]'
                     : 'border-white/10'
                 } ${p.streaming ? 'cursor-pointer hover:border-white/25' : ''}`}
-                title={p.streaming ? 'Watch stream' : undefined}
+                title={p.streaming && p.streamMeta?.kind !== 'camera' ? 'Watch stream' : undefined}
                 onClick={
-                  p.streaming
+                  p.streaming && p.streamMeta?.kind !== 'camera'
                     ? () => {
                         if (isSelf) {
                           setFocusedStreamerId(p.userId);
@@ -769,7 +795,19 @@ export function VoiceStage() {
                   openUserContextMenu(p.userId, e.clientX, e.clientY);
                 }}
               >
-                <Avatar user={p.user} size="xl" showPresence={false} speaking={p.speaking} />
+                {cameraStream ? (
+                  <video
+                    ref={(el) => {
+                      if (el && el.srcObject !== cameraStream) el.srcObject = cameraStream;
+                    }}
+                    autoPlay
+                    playsInline
+                    muted
+                    className={`h-28 w-44 rounded-xl bg-black object-cover ${isSelf ? '-scale-x-100' : ''}`}
+                  />
+                ) : (
+                  <Avatar user={p.user} size="xl" showPresence={false} speaking={p.speaking} />
+                )}
                 <div className="mt-3 flex items-center gap-1.5">
                   <span className="truncate text-sm font-semibold text-white">
                     {p.user.displayName}
@@ -786,7 +824,9 @@ export function VoiceStage() {
                   )}
                 </div>
                 <span className="mt-0.5 text-[11px] text-[var(--nx-text-faint)]">
-                  {p.streaming
+                  {p.streamMeta?.kind === 'camera'
+                    ? 'Camera'
+                    : p.streaming
                     ? `Streaming ${p.streamMeta?.fps} FPS`
                     : p.speaking
                       ? 'Speaking'

@@ -172,8 +172,10 @@ export class UnicornPeerManager {
   private relayMicRunning = false;
 
   private localScreenStream: MediaStream | null = null;
+  private localCameraStream: MediaStream | null = null;
   private activeStreamConfig: StreamQualityConfig = { ...DEFAULT_STREAM_QUALITY };
   private remoteScreenStreams = new Map<string, MediaStream>();
+  private remoteCameraStreams = new Map<string, MediaStream>();
 
   private relayScreenWatchers = new Set<string>();
   private relayAckStates = new Map<string, RelayWatcherAckState>();
@@ -184,6 +186,7 @@ export class UnicornPeerManager {
 
   private statsTimer: number | null = null;
   private onRemoteScreensChange: ((streams: Map<string, MediaStream>) => void) | null = null;
+  private onRemoteCamerasChange: ((streams: Map<string, MediaStream>) => void) | null = null;
   private onTelemetryUpdate: ((telemetry: Record<string, StreamTelemetry>) => void) | null = null;
   private onPeerStatusChange: ((statuses: Record<string, PeerTransportStatus>) => void) | null = null;
 
@@ -231,10 +234,12 @@ export class UnicornPeerManager {
 
   setListeners(listeners: {
     onRemoteScreensChange: (streams: Map<string, MediaStream>) => void;
+    onRemoteCamerasChange?: (streams: Map<string, MediaStream>) => void;
     onTelemetryUpdate: (telemetry: Record<string, StreamTelemetry>) => void;
     onPeerStatusChange?: (statuses: Record<string, PeerTransportStatus>) => void;
   }): void {
     this.onRemoteScreensChange = listeners.onRemoteScreensChange;
+    this.onRemoteCamerasChange = listeners.onRemoteCamerasChange ?? null;
     this.onTelemetryUpdate = listeners.onTelemetryUpdate;
     this.onPeerStatusChange = listeners.onPeerStatusChange ?? null;
   }
@@ -250,6 +255,30 @@ export class UnicornPeerManager {
 
   getLocalScreenStream(): MediaStream | null {
     return this.localScreenStream;
+  }
+
+  getLocalCameraStream(): MediaStream | null {
+    return this.localCameraStream;
+  }
+
+  setLocalCameraStream(stream: MediaStream | null): void {
+    if (this.localCameraStream && this.localCameraStream !== stream) {
+      for (const track of this.localCameraStream.getTracks()) track.stop();
+    }
+    this.localCameraStream = stream;
+    if (!stream) {
+      for (const key of Array.from(this.peers.keys())) {
+        if (key.startsWith('camera:out:')) {
+          this.closePeerSlot(key);
+          this.peerStatus.delete(key);
+        }
+      }
+      this.emitPeerStatuses();
+    }
+  }
+
+  stopLocalCameraStream(): void {
+    this.setLocalCameraStream(null);
   }
 
   async captureScreenStream(
@@ -358,7 +387,7 @@ export class UnicornPeerManager {
 
   private slotKey(kind: WebRtcStreamKind, remoteUserId: string, direction?: 'in' | 'out'): string {
     if (kind === 'voice') return `voice:${remoteUserId}`;
-    return `screen:${direction ?? 'in'}:${remoteUserId}`;
+    return `${kind}:${direction ?? 'in'}:${remoteUserId}`;
   }
 
   private emitPeerStatuses(): void {
@@ -412,6 +441,26 @@ export class UnicornPeerManager {
     }
     applyPreferredVideoCodec(slot.pc, this.activeStreamConfig.codec);
     await this.createAndSendOffer(slot, true);
+  }
+
+  async startCameraOfferToWatcher(watcherUserId: string): Promise<void> {
+    if (!this.localCameraStream || !this.currentChannelId) return;
+    const key = this.slotKey('camera', watcherUserId, 'out');
+    this.closePeerSlot(key);
+
+    const slot = this.createPeerSlot(key, 'camera', watcherUserId, this.currentChannelId);
+    for (const track of this.localCameraStream.getTracks()) {
+      slot.pc.addTrack(track, this.localCameraStream);
+    }
+    applyPreferredVideoCodec(slot.pc, 'H264');
+    await this.createAndSendOffer(slot, true);
+  }
+
+  stopCameraOfferToWatcher(watcherUserId: string): void {
+    const key = this.slotKey('camera', watcherUserId, 'out');
+    this.closePeerSlot(key);
+    this.peerStatus.delete(key);
+    this.emitPeerStatuses();
   }
 
   stopScreenOfferToWatcher(watcherUserId: string): void {
@@ -486,6 +535,8 @@ export class UnicornPeerManager {
     this.closePeerSlot(this.slotKey('voice', remoteUserId));
     this.closePeerSlot(this.slotKey('screen', remoteUserId, 'out'));
     this.closePeerSlot(this.slotKey('screen', remoteUserId, 'in'));
+    this.closePeerSlot(this.slotKey('camera', remoteUserId, 'out'));
+    this.closePeerSlot(this.slotKey('camera', remoteUserId, 'in'));
     this.disableVoiceRelayFor(remoteUserId);
     this.relayScreenWatchers.delete(remoteUserId);
     this.relayAckStates.delete(remoteUserId);
@@ -500,9 +551,14 @@ export class UnicornPeerManager {
     if (this.remoteScreenStreams.delete(remoteUserId)) {
       this.onRemoteScreensChange?.(new Map(this.remoteScreenStreams));
     }
+    if (this.remoteCameraStreams.delete(remoteUserId)) {
+      this.onRemoteCamerasChange?.(new Map(this.remoteCameraStreams));
+    }
     this.peerStatus.delete(this.slotKey('voice', remoteUserId));
     this.peerStatus.delete(this.slotKey('screen', remoteUserId, 'in'));
     this.peerStatus.delete(this.slotKey('screen', remoteUserId, 'out'));
+    this.peerStatus.delete(this.slotKey('camera', remoteUserId, 'in'));
+    this.peerStatus.delete(this.slotKey('camera', remoteUserId, 'out'));
     this.emitPeerStatuses();
   }
 
@@ -517,6 +573,7 @@ export class UnicornPeerManager {
       this.closePeerSlot(key);
     }
     this.stopLocalScreenStream();
+    this.stopLocalCameraStream();
     this.voiceRelayPeers.clear();
     this.syncVoiceRelayCapture();
     for (const rx of this.relayReceivers.values()) {
@@ -525,9 +582,11 @@ export class UnicornPeerManager {
     this.relayReceivers.clear();
     audioEngine.detachAllRemoteVoices();
     this.remoteScreenStreams.clear();
+    this.remoteCameraStreams.clear();
     this.peerStatus.clear();
     this.emitPeerStatuses();
     this.onRemoteScreensChange?.(new Map());
+    this.onRemoteCamerasChange?.(new Map());
     this.stopStatsLoop();
     this.onTelemetryUpdate?.({});
   }
@@ -542,7 +601,7 @@ export class UnicornPeerManager {
     const key =
       payload.streamKind === 'voice'
         ? this.slotKey('voice', payload.fromUserId)
-        : this.slotKey('screen', payload.fromUserId, 'in');
+        : this.slotKey(payload.streamKind, payload.fromUserId, 'in');
 
     let slot = this.peers.get(key);
     if (!slot) {
@@ -557,7 +616,7 @@ export class UnicornPeerManager {
 
     const rawAnswer = await slot.pc.createAnswer();
     const enhancedSdp =
-      payload.streamKind === 'screen'
+      payload.streamKind !== 'voice'
         ? enhanceSdp(rawAnswer.sdp ?? '', {
             maxBitrateKbps: this.activeStreamConfig.maxBitrateKbps,
             preferredCodec: this.activeStreamConfig.codec,
@@ -588,7 +647,7 @@ export class UnicornPeerManager {
     const key =
       payload.streamKind === 'voice'
         ? this.slotKey('voice', payload.fromUserId)
-        : this.slotKey('screen', payload.fromUserId, 'out');
+        : this.slotKey(payload.streamKind, payload.fromUserId, 'out');
     const slot = this.peers.get(key);
     if (!slot) return;
     if (slot.pc.signalingState !== 'have-local-offer') return;
@@ -606,8 +665,8 @@ export class UnicornPeerManager {
       payload.streamKind === 'voice'
         ? [this.peers.get(this.slotKey('voice', payload.fromUserId))]
         : [
-            this.peers.get(this.slotKey('screen', payload.fromUserId, 'in')),
-            this.peers.get(this.slotKey('screen', payload.fromUserId, 'out'))
+            this.peers.get(this.slotKey(payload.streamKind, payload.fromUserId, 'in')),
+            this.peers.get(this.slotKey(payload.streamKind, payload.fromUserId, 'out'))
           ];
 
     if (!candidateSlots.some((slot) => slot)) {
@@ -617,8 +676,8 @@ export class UnicornPeerManager {
         payload.streamKind === 'voice'
           ? [this.slotKey('voice', payload.fromUserId)]
           : [
-              this.slotKey('screen', payload.fromUserId, 'in'),
-              this.slotKey('screen', payload.fromUserId, 'out')
+              this.slotKey(payload.streamKind, payload.fromUserId, 'in'),
+              this.slotKey(payload.streamKind, payload.fromUserId, 'out')
             ];
       for (const key of keys) {
         const list = this.orphanIceCandidates.get(key) ?? [];
@@ -1010,6 +1069,9 @@ export class UnicornPeerManager {
         ev.track.addEventListener('unmute', () => {
           audioEngine.resumeRemoteVoice(remoteUserId);
         });
+      } else if (kind === 'camera') {
+        this.remoteCameraStreams.set(remoteUserId, stream);
+        this.onRemoteCamerasChange?.(new Map(this.remoteCameraStreams));
       } else {
         this.remoteScreenStreams.set(remoteUserId, stream);
         this.onRemoteScreensChange?.(new Map(this.remoteScreenStreams));
