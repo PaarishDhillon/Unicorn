@@ -173,6 +173,8 @@ pub struct RootView {
     ws_reconnecting: bool,
     ws_reconnect_attempt: u32,
     ws_voice_channel_restore: Option<String>,
+    loading_older: bool,
+    has_more_history: bool,
     channel_participants: HashMap<String, Vec<VoiceParticipantDto>>,
     emoji_open: bool,
     create_icon_color: String,
@@ -971,6 +973,8 @@ impl RootView {
             ws_reconnecting: false,
             ws_reconnect_attempt: 0,
             ws_voice_channel_restore: None,
+            loading_older: false,
+            has_more_history: false,
             channel_participants: HashMap::new(),
             emoji_open: false,
             create_icon_color: "#5865F2".to_string(),
@@ -4451,6 +4455,8 @@ impl RootView {
             let _ = this.update(cx, |view, cx| {
                 match result {
                     Ok(messages) => {
+                        view.has_more_history = messages.len() >= 80;
+                        view.loading_older = false;
                         view.messages = messages;
                         view.scroll.scroll_to_bottom();
                     }
@@ -4462,6 +4468,86 @@ impl RootView {
             });
         })
         .detach();
+    }
+
+    fn load_older_messages(&mut self, cx: &mut Context<Self>) {
+        if self.loading_older || !self.has_more_history {
+            return;
+        }
+        let (Some(token), Some(channel_id), Some(first)) = (
+            self.token.clone(),
+            self.active_channel.clone(),
+            self.messages.first().cloned(),
+        ) else {
+            return;
+        };
+        self.loading_older = true;
+        // +1 so a same-timestamp boundary message is re-fetched and deduped
+        // rather than skipped by the server's strict < cursor.
+        let before_ts = first.created_at + 1;
+        let old_offset_y = self.scroll.offset().y;
+        let old_max_y = self.scroll.max_offset().y;
+        let client = ApiClient::new(self.base_url.clone(), Some(token));
+        let rx = run_blocking(move || client.messages_before(&channel_id, before_ts, 50));
+        cx.spawn(async move |this, cx| {
+            let result = rx.await.unwrap_or_else(|_| Err("Request cancelled".into()));
+            let _ = this.update(cx, |view, cx| {
+                view.loading_older = false;
+                match result {
+                    Ok(older) => {
+                        if older.is_empty() {
+                            view.has_more_history = false;
+                        } else {
+                            let existing: std::collections::HashSet<&str> =
+                                view.messages.iter().map(|m| m.id.as_str()).collect();
+                            let fresh: Vec<_> = older
+                                .into_iter()
+                                .filter(|m| !existing.contains(m.id.as_str()))
+                                .collect();
+                            if fresh.is_empty() {
+                                view.has_more_history = false;
+                            } else {
+                                let fetched = fresh.len();
+                                let mut merged = fresh;
+                                merged.extend(view.messages.drain(..));
+                                view.messages = merged;
+                                view.has_more_history = fetched >= 50;
+                                // Compensate the prepend so the reading
+                                // position stays put (offset grows negative
+                                // downwards; added height pushes it further).
+                                cx.spawn(async move |this, cx| {
+                                    cx.background_executor()
+                                        .timer(std::time::Duration::from_millis(300))
+                                        .await;
+                                    let _ = this.update(cx, |view, cx| {
+                                        let delta = view.scroll.max_offset().y - old_max_y;
+                                        let cur = view.scroll.offset();
+                                        // Only adjust if the user hasn't scrolled
+                                        // away from where the fetch started.
+                                        if delta > px(0.0)
+                                            && (cur.y - old_offset_y).abs() < px(250.0)
+                                        {
+                                            view.scroll.set_offset(gpui::point(
+                                                cur.x,
+                                                old_offset_y - delta,
+                                            ));
+                                        }
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        view.status = format!("Could not load older messages: {e}").into();
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn select_server(&mut self, idx: usize, cx: &mut Context<Self>) {
@@ -10254,7 +10340,14 @@ impl RootView {
                         div()
                             .id("messages-scroll")
                             .track_scroll(&self.scroll)
-                            .on_scroll(cx.listener(|this, _, _, cx| cx.notify()))
+                            .on_scroll(cx.listener(|this, _, _, cx| {
+                                if !this.show_friends
+                                    && this.scroll.offset().y > px(-48.0)
+                                {
+                                    this.load_older_messages(cx);
+                                }
+                                cx.notify();
+                            }))
                             .flex_none()
                             .h(messages_h)
                             .overflow_y_scroll()
@@ -10831,6 +10924,40 @@ impl RootView {
                                                         }))
                                                         .child("Join Server"),
                                                 ),
+                                        ),
+                                )
+                            })
+                            .when(!friends_mgmt && (self.has_more_history || self.loading_older), |d| {
+                                d.child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .flex_row()
+                                        .justify_center()
+                                        .pb_3()
+                                        .child(
+                                            div()
+                                                .id("load-older")
+                                                .rounded_2xl()
+                                                .px_3()
+                                                .py_1()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .cursor_pointer()
+                                                .bg(rgb(theme::bg_hover()))
+                                                .text_color(rgb(theme::text_muted()))
+                                                .hover(|s| {
+                                                    s.bg(rgb(theme::bg_active()))
+                                                        .text_color(rgb(theme::text_body()))
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.load_older_messages(cx);
+                                                }))
+                                                .child(if self.loading_older {
+                                                    "Loading older messages…"
+                                                } else {
+                                                    "↑ Load older messages"
+                                                }),
                                         ),
                                 )
                             })

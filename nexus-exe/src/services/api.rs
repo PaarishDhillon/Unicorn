@@ -782,6 +782,24 @@ impl ApiClient {
         let list = v.get("messages").cloned().unwrap_or(Value::Null);
         serde_json::from_value(list).map_err(|e| format!("Invalid messages response: {e}"))
     }
+
+    /// One older page: messages with created_at < before_ts (ascending).
+    pub fn messages_before(
+        &self,
+        channel_id: &str,
+        before_ts: i64,
+        limit: usize,
+    ) -> Result<Vec<MessageDto>, String> {
+        let v = self.request(
+            reqwest::Method::GET,
+            &format!(
+                "/api/channels/{channel_id}/messages?limit={limit}&before={before_ts}"
+            ),
+            None,
+        )?;
+        let list = v.get("messages").cloned().unwrap_or(Value::Null);
+        serde_json::from_value(list).map_err(|e| format!("Invalid messages response: {e}"))
+    }
 }
 
 /// Run blocking work on a background thread; await the receiver inside a
