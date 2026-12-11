@@ -8752,8 +8752,33 @@ impl RootView {
                                 } else {
                                     theme::bg_sidebar()
                                 };
+                                let stream_fps_now = self
+                                    .stream_frame_stamps
+                                    .get(&p.user_id)
+                                    .map(|stamps| {
+                                        let now = now_ms();
+                                        stamps
+                                            .iter()
+                                            .filter(|t| now - **t <= 1_000)
+                                            .count()
+                                    })
+                                    .unwrap_or(0);
                                 let status_line = if p.streaming {
-                                    "Streaming".to_string()
+                                    let fps = if stream_fps_now > 0 {
+                                        stream_fps_now
+                                    } else if is_self {
+                                        self.local_settings.stream_fps as usize
+                                    } else {
+                                        0
+                                    };
+                                    let mut parts = vec!["Streaming".to_string()];
+                                    if fps > 0 {
+                                        parts.push(format!("{fps} FPS"));
+                                    }
+                                    if let Some(kbps) = self.stream_bitrates.get(&p.user_id) {
+                                        parts.push(format!("{:.1} Mbps", *kbps as f32 / 1000.0));
+                                    }
+                                    parts.join(" • ")
                                 } else if p.speaking {
                                     "Speaking".to_string()
                                 } else {
