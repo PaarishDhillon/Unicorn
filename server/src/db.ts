@@ -946,11 +946,11 @@ export class UnicornDatabase {
 
   // ---- Servers & Channels ----
 
-  createServer(params: { name: string; ownerId: string; skipDefaultChannels?: boolean }): Server {
+  createServer(params: { name: string; ownerId: string; iconColor?: string; skipDefaultChannels?: boolean }): Server {
     const id = randomUUID();
     const now = Date.now();
     const inviteCode = generateInviteCode();
-    const iconColor = pickColor(params.name);
+    const iconColor = params.iconColor ?? pickColor(params.name);
 
     this.db
       .prepare(

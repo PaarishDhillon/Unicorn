@@ -971,6 +971,14 @@ test('Unicorn server REST + DB + rooms integration', async (t) => {
     const relayed = await relayPromise;
     assert.equal(relayed.fromUserId, hostData.user.id);
     assert.equal(relayed.codec, 'opus');
+
+    // 24. Create server with a chosen icon color
+    const colored = await call('POST', '/servers', hostData.token, {
+      name: 'Color Test',
+      iconColor: '#223344'
+    });
+    assert.equal(colored.status, 201);
+    assert.equal(colored.json.detail.server.iconColor, '#223344');
   } finally {
     voiceHostWs.close();
     voiceOutsiderWs.close();

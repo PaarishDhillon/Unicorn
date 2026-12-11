@@ -468,7 +468,11 @@ export function createApiRouter(options: {
       res.status(400).json({ error: 'Server name must be 2–48 characters' });
       return;
     }
-    const server = db.createServer({ name, ownerId: req.authUser!.id });
+    const iconColor =
+      typeof req.body?.iconColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(req.body.iconColor)
+        ? req.body.iconColor
+        : undefined;
+    const server = db.createServer({ name, ownerId: req.authUser!.id, iconColor });
     const detail = db.getServerDetail(server.id)!;
     res.status(201).json({
       detail: {
