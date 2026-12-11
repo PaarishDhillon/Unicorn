@@ -1298,4 +1298,46 @@ test('Unicorn server REST + DB + rooms integration', async (t) => {
     pinHostWs.close();
     pinOutWs.close();
   }
+
+  // 31. DM pins broadcast to both participants' user rooms (not channel room)
+  const dmPinHostWs = await wsConnect(hostData.token);
+  const dmPinOutWs = await wsConnect(outsider.token);
+  try {
+    const dmChannelId = dmForCall.json.channel.id as string;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const dmAck: any = await wsRequest(
+      dmPinHostWs,
+      'message:send',
+      { channelId: dmChannelId, content: 'dm pin me' },
+      'dmpin-1'
+    );
+    assert.equal(dmAck.ok, true);
+    const dmMessageId = dmAck.message.id as string;
+
+    const dmPinnedPromise = wsNextEvent(dmPinOutWs, 'message:pinned');
+    const dmPinRes = await call(
+      'POST',
+      `/channels/${dmChannelId}/messages/${dmMessageId}/pin`,
+      hostData.token
+    );
+    assert.equal(dmPinRes.status, 201);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const dmPinned: any = await dmPinnedPromise;
+    assert.equal(dmPinned.id, dmMessageId);
+    assert.equal(dmPinned.pinned, true);
+
+    const dmUnpinnedPromise = wsNextEvent(dmPinOutWs, 'message:unpinned');
+    const dmUnpinRes = await call(
+      'DELETE',
+      `/channels/${dmChannelId}/messages/${dmMessageId}/pin`,
+      hostData.token
+    );
+    assert.equal(dmUnpinRes.status, 200);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const dmUnpinned: any = await dmUnpinnedPromise;
+    assert.equal(dmUnpinned.messageId, dmMessageId);
+  } finally {
+    dmPinHostWs.close();
+    dmPinOutWs.close();
+  }
 });

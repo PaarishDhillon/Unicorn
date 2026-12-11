@@ -279,12 +279,28 @@ export function attachSocketHandlers(
   }
 
   function broadcastMessagePinned(message: Message): void {
+    const channel = db.getChannelById(message.channelId);
+    if (channel?.type === 'dm') {
+      const peerId = db.getDmPeerId(channel.id, message.authorId);
+      const targets = [message.authorId, ...(peerId ? [peerId] : [])];
+      for (const uid of targets) io.to(`user:${uid}`).emit('message:pinned', message);
+      wsPublishToUsers(targets, 'message:pinned', message);
+      return;
+    }
     io.to(`channel:${message.channelId}`).emit('message:pinned', message);
     wsPublishToRoom(`channel:${message.channelId}`, 'message:pinned', message);
   }
 
   function broadcastMessageUnpinned(channelId: string, messageId: string): void {
     const payload = { channelId, messageId };
+    const channel = db.getChannelById(channelId);
+    if (channel?.type === 'dm') {
+      // Neither endpoint is known here; notify both DM participants.
+      const participants = db.getDmParticipantIds(channel.id);
+      for (const uid of participants) io.to(`user:${uid}`).emit('message:unpinned', payload);
+      wsPublishToUsers(participants, 'message:unpinned', payload);
+      return;
+    }
     io.to(`channel:${channelId}`).emit('message:unpinned', payload);
     wsPublishToRoom(`channel:${channelId}`, 'message:unpinned', payload);
   }

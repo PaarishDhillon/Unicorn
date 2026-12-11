@@ -945,6 +945,13 @@ export class UnicornDatabase {
     return result;
   }
 
+  getDmParticipantIds(channelId: string): string[] {
+    const rows = this.db
+      .prepare('SELECT user_id FROM dm_participants WHERE channel_id = ?')
+      .all(channelId) as { user_id: string }[];
+    return rows.map((r) => r.user_id);
+  }
+
   getDmPeerId(channelId: string, selfUserId: string): string | null {
     const row = this.db
       .prepare('SELECT user_id FROM dm_participants WHERE channel_id = ? AND user_id != ? LIMIT 1')
