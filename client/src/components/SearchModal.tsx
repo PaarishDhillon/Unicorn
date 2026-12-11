@@ -59,7 +59,14 @@ export function SearchModal() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') void submit();
+              if (e.key === 'Enter') {
+                if (results.length > 0) {
+                  setActiveModal(null);
+                  jumpToMessage(results[0]);
+                } else {
+                  void submit();
+                }
+              }
             }}
             placeholder="Search messages you can access…"
             className="flex-1 bg-transparent text-[15px] text-white placeholder-[var(--nx-text-placeholder)] outline-none"

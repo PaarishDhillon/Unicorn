@@ -167,6 +167,7 @@ pub struct RootView {
     _quick_subscription: Subscription,
     _search_subscription: Subscription,
     search_results: Vec<MessageDto>,
+    search_selected: usize,
     notifications_enabled: bool,
     members_online_only: bool,
     show_members: bool,
@@ -1019,6 +1020,7 @@ impl RootView {
             quick_selected: 0,
             _quick_subscription: quick_subscription,
             search_results: Vec::new(),
+            search_selected: 0,
             notifications_enabled: local_settings.notifications_enabled,
             members_online_only: false,
             show_members: true,
@@ -4500,6 +4502,7 @@ impl RootView {
         use gpui::Focusable as _;
         self.search_input.update(cx, |field, cx| field.clear(cx));
         self.search_results.clear();
+        self.search_selected = 0;
         self.modal = Modal::Search;
         let handle = self.search_input.focus_handle(cx);
         window.focus(&handle, cx);
@@ -4508,8 +4511,11 @@ impl RootView {
 
     fn submit_search(&mut self, cx: &mut Context<Self>) {
         if !self.search_results.is_empty() {
-            let first = self.search_results[0].clone();
-            self.open_search_result(first, cx);
+            let ix = self
+                .search_selected
+                .min(self.search_results.len() - 1);
+            let picked = self.search_results[ix].clone();
+            self.open_search_result(picked, cx);
             return;
         }
         let query = self.search_input.read(cx).text().trim().to_string();
@@ -4527,7 +4533,10 @@ impl RootView {
             let result = rx.await.unwrap_or_else(|_| Err("Request cancelled".into()));
             let _ = this.update(cx, |view, cx| {
                 match result {
-                    Ok(results) => view.search_results = results,
+                    Ok(results) => {
+                        view.search_results = results;
+                        view.search_selected = 0;
+                    }
                     Err(e) => view.status = SharedString::from(e),
                 }
                 cx.notify();
@@ -7044,7 +7053,7 @@ impl RootView {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .children(self.search_results.iter().map(|r| {
+                            .children(self.search_results.iter().enumerate().map(|(rix, r)| {
                                 let msg = r.clone();
                                 let channel_label = self
                                     .dm_threads
@@ -7068,6 +7077,9 @@ impl RootView {
                                     .px_2()
                                     .py_2()
                                     .cursor_pointer()
+                                    .when(rix == self.search_selected, |s| {
+                                        s.bg(rgb(theme::bg_active()))
+                                    })
                                     .hover(|s| s.bg(rgb(theme::bg_hover())))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.open_search_result(msg.clone(), cx);
@@ -13151,6 +13163,19 @@ impl gpui::Render for RootView {
                 if key == "escape" && this.modal == Modal::QuickSwitch {
                     this.modal = Modal::None;
                     cx.notify();
+                    return;
+                }
+                if this.modal == Modal::Search && (key == "down" || key == "up") {
+                    let len = this.search_results.len();
+                    if len > 0 {
+                        if key == "down" {
+                            this.search_selected = (this.search_selected + 1) % len;
+                        } else {
+                            this.search_selected =
+                                if this.search_selected == 0 { len - 1 } else { this.search_selected - 1 };
+                        }
+                        cx.notify();
+                    }
                     return;
                 }
                 if this.modal == Modal::QuickSwitch && (key == "down" || key == "up") {
