@@ -45,6 +45,34 @@ enum PrefToggle {
     PublicStun,
 }
 
+/// Drag payload for moving a voice participant between channels.
+#[derive(Clone)]
+struct DragParticipant {
+    user_id: String,
+    user_name: String,
+}
+
+struct DragPreview {
+    name: String,
+}
+
+impl gpui::Render for DragPreview {
+    fn render(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .rounded_md()
+            .bg(rgb(theme::ACCENT))
+            .px_2()
+            .py_1()
+            .text_xs()
+            .text_color(gpui::white())
+            .child(format!("👤 {}", self.name))
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Modal {
     None,
@@ -177,6 +205,9 @@ pub struct RootView {
     outgoing_call: Option<DirectCallDto>,
     active_call_id: Option<String>,
     reaction_picker_for: Option<String>,
+    drag_over_channel: Option<String>,
+    editing_category_id: Option<String>,
+    confirm_friend_action: Option<(String, String)>,
     last_send_ms: HashMap<String, i64>,
     ring_gen: Arc<std::sync::atomic::AtomicU32>,
 }
@@ -853,6 +884,9 @@ impl RootView {
             outgoing_call: None,
             active_call_id: None,
             reaction_picker_for: None,
+            drag_over_channel: None,
+            editing_category_id: None,
+            confirm_friend_action: None,
             last_send_ms: HashMap::new(),
             ring_gen: Arc::new(std::sync::atomic::AtomicU32::new(0)),
         };
@@ -1067,6 +1101,7 @@ impl RootView {
     }
 
     fn open_create_category(&mut self, cx: &mut Context<Self>) {
+        self.editing_category_id = None;
         self.category_name_input.update(cx, |field, cx| field.clear(cx));
         self.modal = Modal::CreateCategory;
         cx.notify();
@@ -1082,6 +1117,19 @@ impl RootView {
         let Some(server_id) = self.active_server_id() else {
             return;
         };
+        if let Some(category_id) = self.editing_category_id.clone() {
+            self.mutation_task(
+                cx,
+                move |client| client.rename_category(&server_id, &category_id, &name),
+                |view, cx| {
+                    view.editing_category_id = None;
+                    view.modal = Modal::None;
+                    view.status = "Category renamed".into();
+                    view.load_servers(cx);
+                },
+            );
+            return;
+        }
         self.mutation_task(
             cx,
             move |client| client.create_category(&server_id, &name),
@@ -6027,7 +6075,11 @@ impl RootView {
                     ),
             ),
             Modal::CreateCategory => (
-                "New category",
+                if self.editing_category_id.is_some() {
+                    "Rename category"
+                } else {
+                    "New category"
+                },
                 div()
                     .flex()
                     .flex_col()
@@ -7233,6 +7285,16 @@ impl RootView {
                                 let profile = p.user.clone();
                                 let mut tile = div()
                                     .id(format!("arena-tile-{}", p.user_id))
+                                    .on_drag(
+                                        DragParticipant {
+                                            user_id: p.user_id.clone(),
+                                            user_name: p.user.display_name.clone(),
+                                        },
+                                        |info: &DragParticipant, _position, _, cx| {
+                                            let name = info.user_name.clone();
+                                            cx.new(|_| DragPreview { name })
+                                        },
+                                    )
                                     .w(px(196.0))
                                     .flex_none()
                                     .rounded_xl()
@@ -7772,7 +7834,28 @@ impl RootView {
                                                         )
                                                         .child(div().flex_1())
                                                         .when(is_owner_cat, |d| {
+                                                            let cat_rename = cat_id.clone();
+                                                            let cat_label = label.clone();
                                                             d.child(
+                                                                div()
+                                                                    .id(format!("cat-rename-{cat_id}"))
+                                                                    .px_1()
+                                                                    .text_xs()
+                                                                    .cursor_pointer()
+                                                                    .text_color(rgb(theme::TEXT_FAINT))
+                                                                    .hover(|s| s.text_color(gpui::white()))
+                                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                                        this.editing_category_id =
+                                                                            Some(cat_rename.clone());
+                                                                        this.category_name_input.update(cx, |f, cx| {
+                                                                            f.set_text(cx, &cat_label)
+                                                                        });
+                                                                        this.modal = Modal::CreateCategory;
+                                                                        cx.notify();
+                                                                    }))
+                                                                    .child("✏️"),
+                                                            )
+                                                            .child(
                                                                 div()
                                                                     .id(format!("cat-del-{cat_id}"))
                                                                     .px_1()
@@ -8478,6 +8561,8 @@ impl RootView {
                                                 let occupants =
                                                     self.voice_counts.get(&cid).copied().unwrap_or(0);
                                                 let lock_cid = cid.clone();
+                                                let drop_cid = cid.clone();
+                                                let drag_cid = cid.clone();
                                                 let lock_now = c.is_locked;
                                                 let is_owner_row = self
                                                     .active_server
@@ -8516,6 +8601,32 @@ impl RootView {
                                                             })
                                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                                 this.join_voice(cid.clone(), cx);
+                                                            }))
+                                                            .when(
+                                                                self.drag_over_channel.as_deref()
+                                                                    == Some(drop_cid.as_str()),
+                                                                |d| d.bg(rgb(theme::BG_ACTIVE)),
+                                                            )
+                                                            .on_drag_move(cx.listener(move |this, event: &gpui::DragMoveEvent<DragParticipant>, _, cx| {
+                                                                if event
+                                                                    .dragged_item()
+                                                                    .downcast_ref::<DragParticipant>()
+                                                                    .is_some()
+                                                                    && this.drag_over_channel.as_deref()
+                                                                        != Some(drag_cid.as_str())
+                                                                {
+                                                                    this.drag_over_channel =
+                                                                        Some(drag_cid.clone());
+                                                                    cx.notify();
+                                                                }
+                                                            }))
+                                                            .on_drop(cx.listener(move |this, info: &DragParticipant, _, cx| {
+                                                                this.drag_over_channel = None;
+                                                                this.move_participant(
+                                                                    info.user_id.clone(),
+                                                                    drop_cid.clone(),
+                                                                    cx,
+                                                                );
                                                             }))
                                                             .when(is_joined, |d| {
                                                                 d.child(
@@ -8678,6 +8789,16 @@ impl RootView {
                                                                     .gap_2()
                                                                     .px_4()
                                                                     .py_1()
+                                                                    .on_drag(
+                                                                        DragParticipant {
+                                                                            user_id: p.user_id.clone(),
+                                                                            user_name: p.user.display_name.clone(),
+                                                                        },
+                                                                        |info: &DragParticipant, _position, _, cx| {
+                                                                            let name = info.user_name.clone();
+                                                                            cx.new(|_| DragPreview { name })
+                                                                        },
+                                                                    )
                                                                     .text_xs()
                                                                     .child(
                                                                         div()
@@ -9789,9 +9910,26 @@ impl RootView {
                                                                             .text_color(rgb(theme::TEXT_BODY))
                                                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                                                 let pid_remove = pid_remove.clone();
-                                                                                this.run_social_action(cx, move |client| client.remove_friend(&pid_remove));
+                                                                                if this.confirm_friend_action.as_ref()
+                                                                                    == Some(&("remove".to_string(), pid_remove.clone()))
+                                                                                {
+                                                                                    this.confirm_friend_action = None;
+                                                                                    this.run_social_action(cx, move |client| client.remove_friend(&pid_remove));
+                                                                                } else {
+                                                                                    this.confirm_friend_action =
+                                                                                        Some(("remove".to_string(), pid_remove));
+                                                                                    cx.notify();
+                                                                                }
                                                                             }))
-                                                                            .child("Remove"),
+                                                                            .child(
+                                                                                if self.confirm_friend_action.as_ref()
+                                                                                    == Some(&("remove".to_string(), pid.clone()))
+                                                                                {
+                                                                                    "Confirm?"
+                                                                                } else {
+                                                                                    "Remove"
+                                                                                },
+                                                                            ),
                                                                     )
                                                                     .child(
                                                                         div()
@@ -9806,9 +9944,26 @@ impl RootView {
                                                                             .text_color(rgb(theme::RED))
                                                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                                                 let pid_block = pid_block.clone();
-                                                                                this.run_social_action(cx, move |client| client.block_user(&pid_block));
+                                                                                if this.confirm_friend_action.as_ref()
+                                                                                    == Some(&("block".to_string(), pid_block.clone()))
+                                                                                {
+                                                                                    this.confirm_friend_action = None;
+                                                                                    this.run_social_action(cx, move |client| client.block_user(&pid_block));
+                                                                                } else {
+                                                                                    this.confirm_friend_action =
+                                                                                        Some(("block".to_string(), pid_block));
+                                                                                    cx.notify();
+                                                                                }
                                                                             }))
-                                                                            .child("Block"),
+                                                                            .child(
+                                                                                if self.confirm_friend_action.as_ref()
+                                                                                    == Some(&("block".to_string(), pid.clone()))
+                                                                                {
+                                                                                    "Confirm?"
+                                                                                } else {
+                                                                                    "Block"
+                                                                                },
+                                                                            ),
                                                                     )
                                                             })
                                                             .collect::<Vec<_>>(),
@@ -11104,6 +11259,15 @@ impl gpui::Render for RootView {
                     }
                 }
             }))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.drag_over_channel.is_some() {
+                        this.drag_over_channel = None;
+                        cx.notify();
+                    }
+                }),
+            )
             .when(self.screen == Screen::Connect, |d| d.child(self.connect.clone()))
             .when(self.screen == Screen::Workspace, |d| {
                 d.child(self.render_workspace(cx, window))

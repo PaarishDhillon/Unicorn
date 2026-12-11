@@ -617,6 +617,20 @@ impl ApiClient {
         Ok(())
     }
 
+    pub fn rename_category(
+        &self,
+        server_id: &str,
+        category_id: &str,
+        name: &str,
+    ) -> Result<(), String> {
+        self.request(
+            reqwest::Method::PATCH,
+            &format!("/api/servers/{server_id}/categories/{category_id}"),
+            Some(serde_json::json!({ "name": name })),
+        )?;
+        Ok(())
+    }
+
     pub fn delete_category(&self, server_id: &str, category_id: &str) -> Result<(), String> {
         self.request(
             reqwest::Method::DELETE,
