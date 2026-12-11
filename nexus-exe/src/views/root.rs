@@ -207,6 +207,7 @@ pub struct RootView {
     reaction_picker_for: Option<String>,
     last_frame_notify_ms: i64,
     drag_over_channel: Option<String>,
+    file_drag_over: bool,
     relay_requested: HashSet<String>,
     watch_started_ms: HashMap<String, i64>,
     relay_rx_counts: HashMap<String, u64>,
@@ -968,6 +969,7 @@ impl RootView {
             reaction_picker_for: None,
             last_frame_notify_ms: 0,
             drag_over_channel: None,
+            file_drag_over: false,
             relay_requested: HashSet::new(),
             watch_started_ms: HashMap::new(),
             relay_rx_counts: HashMap::new(),
@@ -1079,10 +1081,6 @@ impl RootView {
     }
 
     fn pick_attachments(&mut self, cx: &mut Context<Self>) {
-        let Some(token) = self.token.clone() else {
-            return;
-        };
-        let base = self.base_url.clone();
         let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
@@ -1097,6 +1095,17 @@ impl RootView {
             if paths.is_empty() {
                 return;
             }
+            let _ = this.update(cx, |view, cx| view.upload_paths(paths, cx));
+        })
+        .detach();
+    }
+
+    fn upload_paths(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let base = self.base_url.clone();
+        cx.spawn(async move |this, cx| {
             let client = ApiClient::new(base, Some(token));
             let rx2 = run_blocking(move || {
                 let mut uploaded = Vec::new();
@@ -9716,6 +9725,23 @@ impl RootView {
                 div()
                     .flex_none()
                     .w(main_w)
+                    .on_drag_move(cx.listener(|this, event: &gpui::DragMoveEvent<gpui::ExternalPaths>, _, cx| {
+                        if event
+                            .dragged_item()
+                            .downcast_ref::<gpui::ExternalPaths>()
+                            .is_some()
+                            && !this.file_drag_over
+                        {
+                            this.file_drag_over = true;
+                            cx.notify();
+                        }
+                    }))
+                    .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
+                        this.file_drag_over = false;
+                        let dropped: Vec<std::path::PathBuf> =
+                            paths.0.iter().cloned().collect();
+                        this.upload_paths(dropped, cx);
+                    }))
                     .h_full()
                     .flex()
                     .flex_col()
@@ -11165,6 +11191,9 @@ impl RootView {
                                                 .bg(rgb(theme::bg_elevated()))
                                                 .border_1()
                                                 .border_color(rgb(0x352364))
+                                                .when(self.file_drag_over, |d| {
+                                                    d.border_color(rgb(theme::accent()))
+                                                })
                                                 .px_3()
                                                 .py_2()
                                                 .when(self.emoji_open, |d| {
@@ -11370,7 +11399,39 @@ impl RootView {
                                             .gap_1()
                                             .px_2()
                                             .py_2()
-                                            .children(sorted_members.iter().map(|member| {
+                                            .children({
+                                                let mut items: Vec<gpui::AnyElement> = Vec::new();
+                                                let mut prev_online: Option<bool> = None;
+                                                for member in &sorted_members {
+                                                    let is_online = !(member.presence == "offline" || member.presence.is_empty());
+                                                    if prev_online != Some(is_online) {
+                                                        prev_online = Some(is_online);
+                                                        let count = sorted_members
+                                                            .iter()
+                                                            .filter(|m| {
+                                                                (!(m.presence == "offline" || m.presence.is_empty())) == is_online
+                                                            })
+                                                            .count();
+                                                        items.push(
+                                                            div()
+                                                                .id(if is_online {
+                                                                    "members-online-header"
+                                                                } else {
+                                                                    "members-offline-header"
+                                                                })
+                                                                .px_2()
+                                                                .pt_2()
+                                                                .text_xs()
+                                                                .font_weight(FontWeight::BOLD)
+                                                                .text_color(rgb(theme::text_faint()))
+                                                                .child(format!(
+                                                                    "{} — {}",
+                                                                    if is_online { "ONLINE" } else { "OFFLINE" },
+                                                                    count
+                                                                ))
+                                                                .into_any(),
+                                                        );
+                                                    }
                                                 let profile = member.clone();
                                                 let name_color = {
                                                     let detail = active_server;
@@ -11391,7 +11452,7 @@ impl RootView {
                                                         theme::text_body()
                                                     }
                                                 };
-                                                div()
+                                                let row_el = div()
                                                     .id(format!("member-{}", member.id))
                                                     .flex()
                                                     .flex_row()
@@ -11544,8 +11605,11 @@ impl RootView {
                                                             .bg(rgb(presence_color(
                                                                 &member.presence,
                                                             ))),
-                                                    )
-                                            })),
+                                                    );
+                                                items.push(row_el.into_any());
+                                                }
+                                                items
+                                            }),
                                     ),
                             )
                         },
@@ -11631,8 +11695,16 @@ impl gpui::Render for RootView {
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    let mut changed = false;
                     if this.drag_over_channel.is_some() {
                         this.drag_over_channel = None;
+                        changed = true;
+                    }
+                    if this.file_drag_over {
+                        this.file_drag_over = false;
+                        changed = true;
+                    }
+                    if changed {
                         cx.notify();
                     }
                 }),
