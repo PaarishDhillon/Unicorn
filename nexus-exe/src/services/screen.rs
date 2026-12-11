@@ -924,3 +924,264 @@ impl Drop for H264Encoder {
         }
     }
 }
+
+
+/// WASAPI loopback capture of the default render endpoint: system audio
+/// the user hears, re-emitted as stereo f32 frames at 48 kHz sliced into
+/// 20 ms chunks (1920 samples). Used to send system audio alongside a
+/// screen share (direct WebRTC peers only; the relay carries video only).
+pub fn start_loopback_capture(
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> std::sync::mpsc::Receiver<Vec<f32>> {
+    use std::collections::VecDeque;
+    use std::sync::atomic::Ordering;
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(64);
+    std::thread::spawn(move || {
+        use windows::Win32::Media::Audio::*;
+        use windows::Win32::System::Com::*;
+
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum SampleKind {
+            Float32,
+            Float64,
+            Pcm16,
+            Pcm32,
+            Pcm24,
+        }
+
+        unsafe fn run(
+            stop: &std::sync::atomic::AtomicBool,
+            tx: &std::sync::mpsc::SyncSender<Vec<f32>>,
+        ) -> Result<(), String> {
+            // CLSID_MMDeviceEnumerator {BCDE0395-E52F-467C-8E3D-C4579291692E}
+            let clsid = windows::core::GUID {
+                data1: 0xBCDE0395,
+                data2: 0xE52F,
+                data3: 0x467C,
+                data4: [0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E],
+            };
+            let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let com_ok = hr.is_ok();
+            let result: Result<(), String> = (|| {
+                let enumerator: IMMDeviceEnumerator =
+                    CoCreateInstance(&clsid, None, CLSCTX_ALL)
+                        .map_err(|e| format!("CoCreateInstance MMDeviceEnumerator: {e}"))?;
+                let device = enumerator
+                    .GetDefaultAudioEndpoint(eRender, eConsole)
+                    .map_err(|e| format!("GetDefaultAudioEndpoint: {e}"))?;
+                let client: IAudioClient = device
+                    .Activate(CLSCTX_ALL, None)
+                    .map_err(|e| format!("Activate IAudioClient: {e}"))?;
+                let mixfmt = client
+                    .GetMixFormat()
+                    .map_err(|e| format!("GetMixFormat: {e}"))?;
+                let (channels, rate, kind) = {
+                    let tag = (*mixfmt).wFormatTag;
+                    let ch = (*mixfmt).nChannels as usize;
+                    let r = (*mixfmt).nSamplesPerSec;
+                    let bits = (*mixfmt).wBitsPerSample;
+                    let kind = if tag == 0xFFFE && (*mixfmt).cbSize >= 22 {
+                        // WAVE_FORMAT_EXTENSIBLE: SubFormat GUID at offset 24.
+                        let sub = std::ptr::read_unaligned(
+                            mixfmt.add(24) as *const windows::core::GUID
+                        );
+                        match sub.data1 {
+                            3 => SampleKind::Float32,
+                            _ => match bits {
+                                32 => SampleKind::Float64,
+                                24 => SampleKind::Pcm24,
+                                _ => SampleKind::Pcm16,
+                            },
+                        }
+                    } else {
+                        match (tag, bits) {
+                            (3, 32) => SampleKind::Float32,
+                            (3, 64) => SampleKind::Float64,
+                            (_, 32) => SampleKind::Pcm32,
+                            (_, 24) => SampleKind::Pcm24,
+                            _ => SampleKind::Pcm16,
+                        }
+                    };
+                    (ch.max(1), r.max(1), kind)
+                };
+                let init = client.Initialize(
+                    AUDCLNT_SHAREMODE_SHARED,
+                    AUDCLNT_STREAMFLAGS_LOOPBACK,
+                    1_000_000,
+                    0,
+                    mixfmt,
+                    None,
+                );
+                CoTaskMemFree(Some(mixfmt as *const std::ffi::c_void));
+                init.map_err(|e| format!("IAudioClient::Initialize(loopback): {e}"))?;
+                let capture: IAudioCaptureClient = client
+                    .GetService()
+                    .map_err(|e| format!("GetService IAudioCaptureClient: {e}"))?;
+                client
+                    .Start()
+                    .map_err(|e| format!("IAudioClient::Start: {e}"))?;
+                screen_log(&format!(
+                    "loopback capture starting rate={rate} channels={channels} kind={kind:?}"
+                ));
+
+                let bytes_per_sample = match kind {
+                    SampleKind::Float32 | SampleKind::Pcm32 => 4usize,
+                    SampleKind::Float64 => 8,
+                    SampleKind::Pcm24 => 3,
+                    SampleKind::Pcm16 => 2,
+                };
+                let frame_bytes = channels * bytes_per_sample;
+                let mut pending: VecDeque<(f32, f32)> = VecDeque::new();
+                let mut outbuf: Vec<f32> = Vec::with_capacity(1920);
+                let step = rate as f64 / 48_000.0;
+                let mut pos: f64 = 0.0;
+                let mut packets: u64 = 0;
+                let mut first_packet = true;
+
+                let sample_at = |raw: &[u8], idx: usize| -> f32 {
+                    let o = idx * bytes_per_sample;
+                    match kind {
+                        SampleKind::Float32 => f32::from_le_bytes([
+                            raw[o],
+                            raw[o + 1],
+                            raw[o + 2],
+                            raw[o + 3],
+                        ]),
+                        SampleKind::Float64 => f64::from_le_bytes([
+                            raw[o],
+                            raw[o + 1],
+                            raw[o + 2],
+                            raw[o + 3],
+                            raw[o + 4],
+                            raw[o + 5],
+                            raw[o + 6],
+                            raw[o + 7],
+                        ]) as f32,
+                        SampleKind::Pcm16 => {
+                            i16::from_le_bytes([raw[o], raw[o + 1]]) as f32 / 32768.0
+                        }
+                        SampleKind::Pcm32 => {
+                            i32::from_le_bytes([raw[o], raw[o + 1], raw[o + 2], raw[o + 3]])
+                                as f32
+                                / 2147483648.0
+                        }
+                        SampleKind::Pcm24 => {
+                            let v = (raw[o] as i32)
+                                | ((raw[o + 1] as i32) << 8)
+                                | ((raw[o + 2] as i32) << 16);
+                            let v = if v & 0x800000 != 0 { v - 0x1000000 } else { v };
+                            v as f32 / 8388608.0
+                        }
+                    }
+                };
+
+                while !stop.load(Ordering::Relaxed) {
+                    let packet_frames = match capture.GetNextPacketSize() {
+                        Ok(n) => n as usize,
+                        Err(_) => {
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                            continue;
+                        }
+                    };
+                    if packet_frames == 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(3));
+                        continue;
+                    }
+                    let mut data_ptr: *mut u8 = std::ptr::null_mut();
+                    let mut frames_to_read: u32 = 0;
+                    let mut flags: u32 = 0;
+                    if capture
+                        .GetBuffer(
+                            &mut data_ptr,
+                            &mut frames_to_read,
+                            &mut flags,
+                            None,
+                            None,
+                        )
+                        .is_err()
+                    {
+                        continue;
+                    }
+                    let frames = frames_to_read as usize;
+                    if first_packet {
+                        first_packet = false;
+                        screen_log(&format!(
+                            "loopback first packet frames={frames} silent={}",
+                            flags & 2 != 0
+                        ));
+                    }
+                    let silent = flags & 2 != 0; // AUDCLNT_BUFFERFLAGS_SILENT
+                    if !data_ptr.is_null() && frames > 0 {
+                        let raw = std::slice::from_raw_parts(
+                            data_ptr,
+                            frames * frame_bytes,
+                        );
+                        for f in 0..frames {
+                            if silent {
+                                pending.push_back((0.0, 0.0));
+                            } else {
+                                let base = f * channels;
+                                let l = sample_at(raw, base);
+                                let r = if channels >= 2 {
+                                    sample_at(raw, base + 1)
+                                } else {
+                                    l
+                                };
+                                pending.push_back((l, r));
+                            }
+                        }
+                    }
+                    let _ = capture.ReleaseBuffer(frames_to_read);
+                    packets += 1;
+                    if packets % 250 == 0 {
+                        screen_log(&format!("loopback packets={packets}"));
+                    }
+
+                    // Resample (linear) to 48 kHz stereo, slice 20 ms frames.
+                    let mut send_failed = false;
+                    while (pos as usize + 1) < pending.len() {
+                        let i = pos as usize;
+                        let frac = (pos - i as f64) as f32;
+                        let (l0, r0) = pending[i];
+                        let (l1, r1) = pending[i + 1];
+                        outbuf.push(l0 + (l1 - l0) * frac);
+                        outbuf.push(r0 + (r1 - r0) * frac);
+                        pos += step;
+                        if outbuf.len() >= 1920 {
+                            let chunk: Vec<f32> = outbuf.drain(..1920).collect();
+                            if tx.send(chunk).is_err() {
+                                send_failed = true;
+                                break;
+                            }
+                        }
+                    }
+                    if send_failed {
+                        break;
+                    }
+                    let drop_n = pos as usize;
+                    if drop_n > 0 {
+                        pending.drain(..drop_n.min(pending.len()));
+                        pos -= drop_n as f64;
+                    }
+                    // Bound the backlog if the consumer stalls.
+                    if pending.len() > 48_000 * 2 {
+                        pending.clear();
+                        pos = 0.0;
+                    }
+                }
+                let _ = client.Stop();
+                Ok(())
+            })();
+            if com_ok {
+                CoUninitialize();
+            }
+            result
+        }
+
+        match unsafe { run(&stop, &tx) } {
+            Ok(()) => screen_log("loopback capture stopped"),
+            Err(e) => screen_log(&format!("loopback capture failed: {e}")),
+        }
+    });
+    rx
+}

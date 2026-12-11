@@ -102,7 +102,10 @@ pub enum VoiceCommand {
     },
     /// One relayed (relayed-over-socket) encoded screen frame for a watched user.
     RelayScreenFrame { user_id: String, data: Vec<u8> },
-    StartScreenShare { source_title: Option<String> },
+    StartScreenShare {
+        source_title: Option<String>,
+        system_audio: bool,
+    },
     StopScreenShare,
     ScreenWatcherJoined { user_id: String },
     ScreenWatcherLeft { user_id: String },
@@ -299,10 +302,13 @@ impl PeerConnectionEventHandler for PcHandler {
             return;
         }
         let (producer, consumer) = HeapRb::<f32>::new(48_000 * 2).split();
-        self.mixer
-            .lock()
-            .unwrap()
-            .insert(self.peer_id.clone(), consumer);
+        let mixer_key = if self.stream_kind == "screen" {
+            format!("screen-audio:{}", self.peer_id)
+        } else {
+            self.peer_id.clone()
+        };
+        let emit_speaking = self.stream_kind != "screen";
+        self.mixer.lock().unwrap().insert(mixer_key, consumer);
         let peer_id = self.peer_id.clone();
         let out = self.out.clone();
         tokio::spawn(async move {
@@ -342,10 +348,12 @@ impl PeerConnectionEventHandler for PcHandler {
                             let now_speaking = rms > 0.02;
                             if now_speaking != speaking {
                                 speaking = now_speaking;
-                                let _ = out.send(VoiceEvent::RemoteSpeaking {
-                                    user_id: peer_id.clone(),
-                                    speaking,
-                                });
+                                if emit_speaking {
+                                    let _ = out.send(VoiceEvent::RemoteSpeaking {
+                                        user_id: peer_id.clone(),
+                                        speaking,
+                                    });
+                                }
                             }
                             producer.push_slice(&mono[..frames.min(960)]);
                         }
@@ -445,6 +453,31 @@ fn make_video_track(ssrc: u32) -> Result<TrackLocalStaticSample, String> {
     TrackLocalStaticSample::new(Instant::now(), track).map_err(|e| e.to_string())
 }
 
+fn make_system_audio_track(ssrc: u32) -> Result<TrackLocalStaticSample, String> {
+    let codec = RTCRtpCodec {
+        mime_type: "audio/opus".to_string(),
+        clock_rate: 48000,
+        channels: 2,
+        sdp_fmtp_line: "minptime=10;useinbandfec=1".to_string(),
+        rtcp_feedback: vec![],
+    };
+    let track = MediaStreamTrack::new(
+        "unicorn-screen-audio".to_string(),
+        "screen-audio".to_string(),
+        "System Audio".to_string(),
+        RtpCodecKind::Audio,
+        vec![RTCRtpEncodingParameters {
+            rtp_coding_parameters: RTCRtpCodingParameters {
+                ssrc: Some(ssrc),
+                ..Default::default()
+            },
+            codec,
+            ..Default::default()
+        }],
+    );
+    TrackLocalStaticSample::new(Instant::now(), track).map_err(|e| e.to_string())
+}
+
 struct VoiceService {
     peers: HashMap<String, PeerConn>,
     channel_id: String,
@@ -463,6 +496,9 @@ struct VoiceService {
     /// ICE candidates that arrived before their peer connection existed.
     pending_ice_unknown: HashMap<String, Vec<RTCIceCandidateInit>>,
     screen_writers: Arc<Mutex<HashMap<String, TrackWriter>>>,
+    screen_audio_writers: Arc<Mutex<HashMap<String, TrackWriter>>>,
+    sysaudio_stop: Arc<AtomicBool>,
+    sysaudio_handle: Option<tokio::task::AbortHandle>,
     /// Voice peers whose ICE/DTLS connection is up (relay skipped for them).
     connected_peers: Arc<Mutex<HashSet<String>>>,
     relay_decoders: HashMap<String, (opus::Decoder, u32, u16)>,
@@ -593,6 +629,9 @@ impl VoiceService {
             writers: Arc::new(Mutex::new(HashMap::new())),
             pending_ice_unknown: HashMap::new(),
             screen_writers: Arc::new(Mutex::new(HashMap::new())),
+            screen_audio_writers: Arc::new(Mutex::new(HashMap::new())),
+            sysaudio_stop: Arc::new(AtomicBool::new(false)),
+            sysaudio_handle: None,
             connected_peers: Arc::new(Mutex::new(HashSet::new())),
             relay_decoders: HashMap::new(),
             relay_producers: HashMap::new(),
@@ -951,7 +990,11 @@ impl VoiceService {
         }
     }
 
-    async fn start_screen_share(&mut self, source_title: Option<String>) -> Result<(), String> {
+    async fn start_screen_share(
+        &mut self,
+        source_title: Option<String>,
+        system_audio: bool,
+    ) -> Result<(), String> {
         if self.screen_sharing {
             return Ok(());
         }
@@ -1133,6 +1176,64 @@ impl VoiceService {
             }
         });
         self.screen_pump_handle = Some(handle.abort_handle());
+
+        // System audio (WASAPI loopback -> Opus -> per-watcher audio tracks).
+        if system_audio {
+            self.sysaudio_stop.store(false, Ordering::Relaxed);
+            let rx =
+                crate::services::screen::start_loopback_capture(self.sysaudio_stop.clone());
+            let (frame_tx, mut frame_rx) = mpsc::unbounded_channel::<Vec<f32>>();
+            std::thread::spawn(move || {
+                while let Ok(chunk) = rx.recv() {
+                    if frame_tx.send(chunk).is_err() {
+                        break;
+                    }
+                }
+            });
+            let audio_writers = self.screen_audio_writers.clone();
+            let handle = tokio::spawn(async move {
+                let mut encoder =
+                    match opus::Encoder::new(48_000, opus::Channels::Stereo, opus::Application::Voip) {
+                        Ok(e) => e,
+                        Err(e) => {
+                            voice_log(&format!("sysaudio opus encoder failed: {e:?}"));
+                            return;
+                        }
+                    };
+                let mut frames_sent: u64 = 0;
+                let mut write_errors: u32 = 0;
+                while let Some(pcm) = frame_rx.recv().await {
+                    let mut encoded = vec![0u8; 4096];
+                    let n = match encoder.encode_float(&pcm, &mut encoded) {
+                        Ok(n) => n,
+                        Err(_) => continue,
+                    };
+                    encoded.truncate(n);
+                    frames_sent += 1;
+                    if frames_sent == 1 {
+                        voice_log(&format!("sysaudio first frame encoded bytes={n}"));
+                    }
+                    let mut sample = Sample::new(Instant::now());
+                    sample.data = bytes::Bytes::copy_from_slice(&encoded);
+                    sample.duration = Duration::from_millis(20);
+                    let targets: Vec<TrackWriter> = {
+                        let map = audio_writers.lock().unwrap();
+                        map.values().cloned().collect()
+                    };
+                    for w in targets {
+                        let pt = w.payload_type.lock().unwrap().unwrap_or(111);
+                        if let Err(e) = w.track.write_sample(w.ssrc, pt, &sample, &[]).await {
+                            if write_errors < 5 {
+                                write_errors += 1;
+                                voice_log(&format!("sysaudio write_sample failed (pt={pt}): {e}"));
+                            }
+                        }
+                    }
+                }
+                voice_log("sysaudio pump stopped");
+            });
+            self.sysaudio_handle = Some(handle.abort_handle());
+        }
         // Existing watchers get a video peer now that capture is running;
         // later watchers arrive via ScreenWatcherJoined.
         let watchers: Vec<String> = self
@@ -1265,6 +1366,11 @@ impl VoiceService {
             self.close_peer(&id).await;
         }
         self.screen_writers.lock().unwrap().clear();
+        self.screen_audio_writers.lock().unwrap().clear();
+        self.sysaudio_stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.sysaudio_handle.take() {
+            handle.abort();
+        }
         voice_log("screen share stopped");
     }
 
@@ -1306,6 +1412,22 @@ impl VoiceService {
             .await
             .map_err(|e| e.to_string())?;
 
+        // System-audio track (WASAPI loopback, pumped while sharing).
+        let audio_ssrc = self.next_ssrc();
+        let audio_track = make_system_audio_track(audio_ssrc)?;
+        pc.add_track(Arc::new(audio_track.clone()))
+            .await
+            .map_err(|e| e.to_string())?;
+        let audio_payload_type = Arc::new(Mutex::new(None));
+        self.screen_audio_writers.lock().unwrap().insert(
+            key.clone(),
+            TrackWriter {
+                track: audio_track,
+                ssrc: audio_ssrc,
+                payload_type: audio_payload_type.clone(),
+            },
+        );
+
         let payload_type = Arc::new(Mutex::new(None));
         let stashed_ice = self.pending_ice_unknown.remove(&key).unwrap_or_default();
         self.screen_writers.lock().unwrap().insert(
@@ -1340,6 +1462,11 @@ impl VoiceService {
         if let Some(pt) = parse_codec_payload_type(&sdp_str, "video/h264") {
             if let Some(peer) = self.peers.get(&key) {
                 *peer.payload_type.lock().unwrap() = Some(pt);
+            }
+        }
+        if let Some(pt) = parse_opus_payload_type(&sdp_str) {
+            if let Some(w) = self.screen_audio_writers.lock().unwrap().get(&key) {
+                *w.payload_type.lock().unwrap() = Some(pt);
             }
         }
         voice_log(&format!(
@@ -1559,7 +1686,14 @@ impl VoiceService {
         }
         self.writers.lock().unwrap().remove(peer_id);
         self.screen_writers.lock().unwrap().remove(peer_id);
+        self.screen_audio_writers.lock().unwrap().remove(peer_id);
         self.mixer.lock().unwrap().remove(peer_id);
+        if let Some(uid) = peer_id.strip_prefix("screen:") {
+            self.mixer
+                .lock()
+                .unwrap()
+                .remove(&format!("screen-audio:{uid}"));
+        }
     }
 
     async fn leave_all(&mut self) {
@@ -1737,10 +1871,11 @@ impl VoiceService {
                         let mut rings = mixer.lock().unwrap();
                         let vols = volumes.lock().unwrap();
                         for (uid, consumer) in rings.iter_mut() {
+                            let vol_key = uid.strip_prefix("screen-audio:").unwrap_or(uid);
                             let vol = if is_deafened {
                                 0.0
                             } else {
-                                vols.get(uid).copied().unwrap_or(1.0).clamp(0.0, 2.0)
+                                vols.get(vol_key).copied().unwrap_or(1.0).clamp(0.0, 2.0)
                             };
                             if vol <= 0.0 {
                                 continue;
@@ -2126,8 +2261,11 @@ async fn run_loop(
                     source
                 ));
             }
-            VoiceCommand::StartScreenShare { source_title } => {
-                if let Err(e) = service.start_screen_share(source_title).await {
+            VoiceCommand::StartScreenShare {
+                source_title,
+                system_audio,
+            } => {
+                if let Err(e) = service.start_screen_share(source_title, system_audio).await {
                     voice_log(&format!("start_screen_share failed: {e}"));
                     let _ = out.send(VoiceEvent::Error(format!(
                         "Screen share failed: {e}"

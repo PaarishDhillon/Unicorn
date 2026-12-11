@@ -327,6 +327,7 @@ struct LocalSettings {
     stream_resolution: String,
     stream_fps: u32,
     stream_bitrate_kbps: u32,
+    system_audio: bool,
     use_public_stun: bool,
     turn_url: String,
     turn_username: String,
@@ -351,6 +352,7 @@ impl Default for LocalSettings {
             stream_resolution: "source".to_string(),
             stream_fps: 60,
             stream_bitrate_kbps: 25000,
+            system_audio: true,
             use_public_stun: true,
             turn_url: String::new(),
             turn_username: String::new(),
@@ -436,6 +438,7 @@ fn load_settings() -> LocalSettings {
     s.turn_credential = get_str("turnCredential");
     s.custom_stun = get_str("customStun");
     s.notifications_enabled = get_bool("notificationsEnabled", true);
+    s.system_audio = get_bool("streamSystemAudio", true);
     let theme_id = get_str("theme");
     if !theme_id.is_empty() {
         s.theme = theme_id;
@@ -480,6 +483,7 @@ fn save_settings(s: &LocalSettings) {
         "turnCredential": s.turn_credential,
         "customStun": s.custom_stun,
         "notificationsEnabled": s.notifications_enabled,
+        "streamSystemAudio": s.system_audio,
         "theme": s.theme,
         "qualityV2": true,
     });
@@ -3893,7 +3897,7 @@ impl RootView {
                 "maxBitrateKbps": self.local_settings.stream_bitrate_kbps,
                 "codec": "H264",
                 "degradationPreference": "maintain-framerate",
-                "includeSystemAudio": false,
+                "includeSystemAudio": self.local_settings.system_audio,
                 "sourceName": self
                     .golive_source
                     .clone()
@@ -3904,6 +3908,7 @@ impl RootView {
         if let Some(tx) = &self.voice_tx {
             let _ = tx.send(VoiceCommand::StartScreenShare {
                 source_title: self.golive_source.clone(),
+                system_audio: self.local_settings.system_audio,
             });
         }
         self.sharing_screen = true;
@@ -5457,6 +5462,41 @@ impl RootView {
                                             .text_color(rgb(theme::text_faint()))
                                             .child("AV1 / VP9 unavailable on desktop"),
                                     ),
+                            )
+                            .child(label("SYSTEM AUDIO"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap_2()
+                                    .child(self.settings_chip(
+                                        cx,
+                                        "stream-sysaudio-on".to_string(),
+                                        "🔊 On".to_string(),
+                                        self.local_settings.system_audio,
+                                        move |this, cx| {
+                                            this.local_settings.system_audio = true;
+                                            this.persist_local_settings();
+                                            cx.notify();
+                                        },
+                                    ))
+                                    .child(self.settings_chip(
+                                        cx,
+                                        "stream-sysaudio-off".to_string(),
+                                        "🔇 Off".to_string(),
+                                        !self.local_settings.system_audio,
+                                        move |this, cx| {
+                                            this.local_settings.system_audio = false;
+                                            this.persist_local_settings();
+                                            cx.notify();
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::text_faint()))
+                                    .child("Captures your default output device (WASAPI loopback) and sends it with your stream. Direct watchers hear it; relay watchers get video only."),
                             );
                     } else if self.settings_tab == "appearance" {
                         content = content
@@ -6689,7 +6729,7 @@ impl RootView {
                         div()
                             .text_xs()
                             .text_color(rgb(theme::text_faint()))
-                            .child("Codec: H.264 via MediaFoundation. System-audio sharing is not available in the desktop app yet."),
+                            .child("Codec: H.264 via MediaFoundation. System audio is captured from your default output device (direct watchers hear it; relay watchers get video only)."),
                     )
                     .child(
                         div()
