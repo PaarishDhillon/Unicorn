@@ -23,3 +23,8 @@ ringbuf = "0.6"
 windows-capture = "1.5"
 image = "0.25"
 windows = { version = "0.62", features = ["Win32_Media_MediaFoundation", "Win32_Media_Audio", "Win32_Media", "Win32_System_Com", "Win32_System_Time", "Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_Debug"] }
+
+# Keep symbols in release builds so launch crashes (native AVs) can be
+# mapped from the fault offset to a function/line via the .pdb.
+[profile.release]
+debug = true

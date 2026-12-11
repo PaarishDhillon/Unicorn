@@ -512,13 +512,14 @@ fn register_screen_opus(engine: &mut MediaEngine) -> Result<(), String> {
 
 /// Media engine for our screen-sending peer: ONLY the exact H.264 variant
 /// our MediaFoundation encoder emits, plus Opus for system audio.
-/// Measured SPS is Main Profile level 5.1 (`4d4033`) at 2560x1440.
-/// Advertising Constrained Baseline 3.1 made Chrome reject/decode none
-/// of the Main-profile bitstream (black video despite RTP flowing).
+/// The encoder is requested at High Profile level 5.2 (`640034`, verified
+/// in SPS) — the variant Chrome itself prefers and answers at full level.
+/// Main/Baseline offers were answered by Chrome at level 3.1, after which
+/// its decoder dropped the higher-level bitstream (black video).
 /// Registering all default codecs also risked VP8/VP9 negotiation.
 fn screen_send_media_engine() -> Result<MediaEngine, String> {
     let mut engine = MediaEngine::default();
-    register_h264(&mut engine, 102, "4d4033")?;
+    register_h264(&mut engine, 102, "640034")?;
     register_screen_opus(&mut engine)?;
     Ok(engine)
 }
@@ -565,7 +566,7 @@ fn make_video_track(ssrc: u32) -> Result<TrackLocalStaticSample, String> {
         mime_type: "video/H264".to_string(),
         clock_rate: 90000,
         channels: 0,
-        sdp_fmtp_line: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d4033"
+        sdp_fmtp_line: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640034"
             .to_string(),
         rtcp_feedback: vec![],
     };

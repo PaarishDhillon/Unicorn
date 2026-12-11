@@ -469,11 +469,52 @@ impl H264Encoder {
             out_type
                 .SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))
                 .map_err(|e| mf_err("out pixel aspect", e))?;
+            // Ask for High profile at level 5.2 with a keyframe at least
+            // every ~2s. The default (no profile attr) made this MFT emit
+            // Main profile, and Chrome's negotiated variant for a Main
+            // offer was level 3.1 — decoders dropped the 1440p stream as
+            // over-level (black video despite a connected PC).
+            let _ = out_type.SetUINT32(&MF_MT_VIDEO_PROFILE, 100);
+            let _ = out_type.SetUINT32(&MF_MT_VIDEO_LEVEL, 52);
+            let _ = out_type.SetUINT32(
+                &MF_MT_MAX_KEYFRAME_SPACING,
+                fps.max(1).saturating_mul(2),
+            );
             // Some MFTs (incl. this machine's) reject SetInputType before an
             // output type exists (0xC00D6D60) — set output first.
-            transform
-                .SetOutputType(0, &out_type, 0)
-                .map_err(|e| mf_err("SetOutputType(H264)", e))?;
+            if let Err(e) = transform.SetOutputType(0, &out_type, 0) {
+                screen_log(&format!(
+                    "SetOutputType with profile attrs failed ({e}); retrying plain"
+                ));
+                let plain =
+                    MFCreateMediaType().map_err(|e| mf_err("MFCreateMediaType(out2)", e))?;
+                plain
+                    .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+                    .map_err(|e| mf_err("out2 major type", e))?;
+                plain
+                    .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)
+                    .map_err(|e| mf_err("out2 subtype H264", e))?;
+                plain
+                    .SetUINT32(&MF_MT_INTERLACE_MODE, 2)
+                    .map_err(|e| mf_err("out2 interlace", e))?;
+                plain
+                    .SetUINT64(&MF_MT_FRAME_SIZE, pack(width, height))
+                    .map_err(|e| mf_err("out2 frame size", e))?;
+                plain
+                    .SetUINT64(&MF_MT_FRAME_RATE, pack(fps.max(1), 1))
+                    .map_err(|e| mf_err("out2 frame rate", e))?;
+                if bitrate_kbps > 0 {
+                    plain
+                        .SetUINT32(&MF_MT_AVG_BITRATE, bitrate_kbps * 1000)
+                        .map_err(|e| mf_err("out2 avg bitrate", e))?;
+                }
+                plain
+                    .SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))
+                    .map_err(|e| mf_err("out2 pixel aspect", e))?;
+                transform
+                    .SetOutputType(0, &plain, 0)
+                    .map_err(|e| mf_err("SetOutputType(H264) retry", e))?;
+            }
             transform
                 .SetInputType(0, &in_type, 0)
                 .map_err(|e| mf_err("SetInputType(NV12)", e))?;

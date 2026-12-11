@@ -253,6 +253,7 @@ pub struct RootView {
     drag_over_channel: Option<String>,
     file_drag_over: bool,
     relay_requested: HashSet<String>,
+    relay_codec_by_user: HashMap<String, String>,
     watch_started_ms: HashMap<String, i64>,
     relay_rx_counts: HashMap<String, u64>,
     editing_category_id: Option<String>,
@@ -790,10 +791,11 @@ fn b64_encode(data: &[u8]) -> String {
 }
 
 /// Build the WebCodecs codec string (`avc1.PPCCLL`) from the first SPS in
-/// an Annex B access unit. GPUI's MF encoder emits Main Profile, so the
-/// old hard-coded High-profile label (`avc1.640033`) made Chrome's relay
-/// VideoDecoder reject every frame (black video on relay fallback).
-fn h264_codec_from_annexb(data: &[u8]) -> String {
+/// an Annex B access unit. GPUI's MF encoder emits High Profile level 5.2
+/// (`640034`); mislabelling relay frames made Chrome's relay VideoDecoder
+/// reject them (black video on relay fallback). Delta frames carry no
+/// SPS — callers cache the last parsed value per streamer.
+fn h264_codec_from_annexb(data: &[u8]) -> Option<String> {
     let mut i = 0usize;
     while i + 4 < data.len() {
         let (sc_len, nal_at) = if data[i] == 0
@@ -810,16 +812,16 @@ fn h264_codec_from_annexb(data: &[u8]) -> String {
         };
         let _ = sc_len;
         if nal_at + 3 < data.len() && data[nal_at] & 0x1f == 7 {
-            return format!(
+            return Some(format!(
                 "avc1.{:02x}{:02x}{:02x}",
                 data[nal_at + 1],
                 data[nal_at + 2],
                 data[nal_at + 3]
-            );
+            ));
         }
         i = nal_at + 1;
     }
-    "avc1.4d4033".to_string()
+    None
 }
 
 fn presence_color(presence: &str) -> u32 {
@@ -1155,6 +1157,7 @@ impl RootView {
             drag_over_channel: None,
             file_drag_over: false,
             relay_requested: HashSet::new(),
+            relay_codec_by_user: HashMap::new(),
             watch_started_ms: HashMap::new(),
             relay_rx_counts: HashMap::new(),
             editing_category_id: None,
@@ -2688,6 +2691,21 @@ impl RootView {
                 height,
                 data,
             } => {
+                // Codec string must stay stable across key/delta frames
+                // (the web receiver reconfigures its decoder on change);
+                // delta AUs have no SPS, so reuse the last parsed one.
+                let codec = match h264_codec_from_annexb(&data) {
+                    Some(c) => {
+                        self.relay_codec_by_user
+                            .insert(to_user_id.clone(), c.clone());
+                        c
+                    }
+                    None => self
+                        .relay_codec_by_user
+                        .get(&to_user_id)
+                        .cloned()
+                        .unwrap_or_else(|| "avc1.640034".to_string()),
+                };
                 if let Some(cid) = self.voice_channel_id.clone() {
                     self.send_ws(
                         "relay:screen-frame",
@@ -2696,7 +2714,7 @@ impl RootView {
                             "channelId": cid,
                             "kind": kind,
                             "seq": seq,
-                            "codec": h264_codec_from_annexb(&data),
+                            "codec": codec,
                             "width": width,
                             "height": height,
                             "timestamp": now_ms() * 1000,
@@ -8954,9 +8972,23 @@ impl RootView {
             }));
         theater = theater.child(
             if let Some(image) = &theater_image {
-                gpui::img(gpui::ImageSource::Render(image.clone()))
+                // Click handler on the wrapper (not just the theater
+                // parent): clicks landing on the image child itself must
+                // still toggle fullscreen.
+                div()
+                    .id("arena-theater-img")
                     .w(fit_w)
                     .h(fit_h)
+                    .cursor_pointer()
+                    .on_click(cx.listener(|_, _, window, cx| {
+                        cx.stop_propagation();
+                        window.toggle_fullscreen();
+                    }))
+                    .child(
+                        gpui::img(gpui::ImageSource::Render(image.clone()))
+                            .w_full()
+                            .h_full(),
+                    )
                     .into_any()
             } else {
                 div()
