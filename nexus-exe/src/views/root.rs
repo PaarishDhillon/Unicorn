@@ -195,6 +195,47 @@ fn top_role<'a>(detail: &'a ServerDetailDto, user_id: &str) -> Option<&'a RoleDt
         .max_by_key(|r| r.position)
 }
 
+/// Mirrors shared/src/permissions.ts getEffectivePermissions.
+fn effective_perms(detail: &ServerDetailDto, user_id: &str, channel_id: Option<&str>) -> i64 {
+    if detail.server.owner_id == user_id {
+        return 127;
+    }
+    let assigned: std::collections::HashSet<&str> = detail
+        .member_roles
+        .get(user_id)
+        .map(|v| v.iter().map(|i| i.as_str()).collect())
+        .unwrap_or_default();
+    let applicable: Vec<&RoleDto> = detail
+        .roles
+        .iter()
+        .filter(|r| r.is_default || assigned.contains(r.id.as_str()))
+        .collect();
+    let mut base: i64 = 0;
+    for r in &applicable {
+        base |= r.permissions;
+    }
+    let Some(cid) = channel_id else {
+        return base;
+    };
+    let app_ids: std::collections::HashSet<&str> =
+        applicable.iter().map(|r| r.id.as_str()).collect();
+    let (mut deny, mut allow) = (0i64, 0i64);
+    for o in &detail.channel_overrides {
+        if o.channel_id == cid && app_ids.contains(o.role_id.as_str()) {
+            if o.allowed {
+                allow |= o.permission;
+            } else {
+                deny |= o.permission;
+            }
+        }
+    }
+    (base & !deny) | allow
+}
+
+fn can_view_channel(detail: &ServerDetailDto, user_id: &str, channel_id: &str) -> bool {
+    effective_perms(detail, user_id, Some(channel_id)) & 1 == 1
+}
+
 fn volumes_path() -> std::path::PathBuf {
     std::env::var_os("APPDATA")
         .map(std::path::PathBuf::from)
@@ -3782,6 +3823,11 @@ impl RootView {
                         // Keep the open DM untouched; otherwise preserve the
                         // active text channel when it still exists.
                         if view.active_dm.is_none() {
+                            let my_id = view
+                                .user
+                                .as_ref()
+                                .map(|u| u.id.clone())
+                                .unwrap_or_default();
                             let next_channel = view
                                 .active_server
                                 .and_then(|i| view.servers.get(i))
@@ -3789,13 +3835,19 @@ impl RootView {
                                     prev_channel
                                         .as_ref()
                                         .filter(|id| {
-                                            s.channels.iter().any(|c| &c.id == *id)
+                                            s.channels.iter().any(|c| {
+                                                &c.id == *id
+                                                    && can_view_channel(s, &my_id, &c.id)
+                                            })
                                         })
                                         .cloned()
                                         .or_else(|| {
                                             s.channels
                                                 .iter()
-                                                .find(|c| c.kind == "text")
+                                                .find(|c| {
+                                                    c.kind == "text"
+                                                        && can_view_channel(s, &my_id, &c.id)
+                                                })
                                                 .map(|c| c.id.clone())
                                         })
                                 });
@@ -3849,10 +3901,15 @@ impl RootView {
         self.show_friends = false;
         self.active_dm = None;
         self.active_server = Some(idx);
+        let my_id = self.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
         self.active_channel = self
             .servers
             .get(idx)
-            .and_then(|s| s.channels.iter().find(|c| c.kind == "text"))
+            .and_then(|s| {
+                s.channels
+                    .iter()
+                    .find(|c| c.kind == "text" && can_view_channel(s, &my_id, &c.id))
+            })
             .map(|c| c.id.clone());
         self.messages.clear();
         if self.active_channel.is_some() {
@@ -4239,6 +4296,116 @@ impl RootView {
                                     .child("🔒 Locked"),
                             ),
                     )
+                    .when(self.editing_channel.is_some(), |d| {
+                        let detail = self
+                            .active_server
+                            .and_then(|i| self.servers.get(i))
+                            .cloned();
+                        let channel_id = self.editing_channel.clone().unwrap_or_default();
+                        let overrides: Vec<crate::services::api::ChannelOverrideDto> = detail
+                            .as_ref()
+                            .map(|srv| srv.channel_overrides.clone())
+                            .unwrap_or_default();
+                        let roles: Vec<RoleDto> = detail
+                            .as_ref()
+                            .map(|srv| srv.roles.clone())
+                            .unwrap_or_default();
+                        let bits: [(i64, &str); 6] =
+                            [(1, "V"), (2, "S"), (4, "C"), (8, "St"), (16, "MC"), (32, "MS")];
+                        d.child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(theme::TEXT_FAINT))
+                                .child("PERMISSIONS BY ROLE — click a cell: inherit → allow → deny"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(div().w(px(96.0)).flex_none())
+                                .children(bits.iter().map(|(_, label)| {
+                                    div()
+                                        .w(px(30.0))
+                                        .flex_none()
+                                        .text_center()
+                                        .text_xs()
+                                        .text_color(rgb(theme::TEXT_FAINT))
+                                        .child(*label)
+                                })),
+                        )
+                        .children(roles.iter().map(|role| {
+                            let rid = role.id.clone();
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .w(px(96.0))
+                                        .flex_none()
+                                        .truncate()
+                                        .text_sm()
+                                        .text_color(rgb(theme::TEXT_BODY))
+                                        .child(role.name.clone()),
+                                )
+                                .children(bits.iter().map(|(bit, _)| {
+                                    let bit = *bit;
+                                    let current = overrides
+                                        .iter()
+                                        .find(|o| {
+                                            o.channel_id == channel_id
+                                                && o.role_id == rid
+                                                && o.permission == bit
+                                        })
+                                        .map(|o| o.allowed);
+                                    let (bg, fg, sym) = match current {
+                                        None => (theme::BG_MAIN, theme::TEXT_FAINT, "—"),
+                                        Some(true) => (theme::GREEN, 0xFFFFFF, "✓"),
+                                        Some(false) => (theme::RED, 0xFFFFFF, "✕"),
+                                    };
+                                    let cid_cell = channel_id.clone();
+                                    let rid_cell = rid.clone();
+                                    div()
+                                        .id(format!("ovr-{rid}-{bit}"))
+                                        .w(px(30.0))
+                                        .flex_none()
+                                        .text_center()
+                                        .rounded_sm()
+                                        .py_0()
+                                        .text_xs()
+                                        .font_weight(FontWeight::BOLD)
+                                        .cursor_pointer()
+                                        .bg(rgb(bg))
+                                        .text_color(rgb(fg))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let next: Option<bool> = match current {
+                                                None => Some(true),
+                                                Some(true) => Some(false),
+                                                Some(false) => None,
+                                            };
+                                            let cid2 = cid_cell.clone();
+                                            let rid2 = rid_cell.clone();
+                                            this.mutation_task(
+                                                cx,
+                                                move |client| {
+                                                    client.set_channel_permission(
+                                                        &cid2,
+                                                        &rid2,
+                                                        bit,
+                                                        next,
+                                                    )
+                                                },
+                                                |view, cx| view.load_servers(cx),
+                                            );
+                                        }))
+                                        .child(sym)
+                                }))
+                        }))
+                    })
                     .child(
                         div()
                             .flex()
@@ -6241,6 +6408,7 @@ impl RootView {
             Modal::Search => 480.0,
             Modal::Roles => 560.0,
             Modal::GoLive => 400.0,
+            Modal::CreateChannel => 640.0,
             Modal::Lightbox => 560.0,
             Modal::Invite => 480.0,
             _ => 220.0,
@@ -7502,10 +7670,18 @@ impl RootView {
             == Some("audience");
 
                                     let text_channel_rows: Vec<gpui::Stateful<gpui::Div>> = sidebar_server.map(|s| {
+                                        let my_id = self
+                                            .user
+                                            .as_ref()
+                                            .map(|u| u.id.clone())
+                                            .unwrap_or_default();
                                         let mut sorted_refs: Vec<&ChannelDto> = s
                                             .channels
                                             .iter()
-                                            .filter(|c| c.kind == "text")
+                                            .filter(|c| {
+                                                c.kind == "text"
+                                                    && can_view_channel(s, &my_id, &c.id)
+                                            })
                                             .collect();
                                         sorted_refs.sort_by_key(|c| {
                                             c.category_id
@@ -8286,7 +8462,15 @@ impl RootView {
                                     .children(sidebar_server.map(|s| {
                                         s.channels
                                             .iter()
-                                            .filter(|c| c.kind == "voice")
+                                            .filter(|c| {
+                                                let my_id = self
+                                                    .user
+                                                    .as_ref()
+                                                    .map(|u| u.id.clone())
+                                                    .unwrap_or_default();
+                                                c.kind == "voice"
+                                                    && can_view_channel(s, &my_id, &c.id)
+                                            })
                                             .map(|c| {
                                                 let cid = c.id.clone();
                                                 let is_joined =
@@ -8455,7 +8639,15 @@ impl RootView {
                                                                         .map(|s| {
                                                                             s.channels
                                                                                 .iter()
-                                                                                .filter(|c| c.kind == "voice")
+                                                                                .filter(|c| {
+                                                let my_id = self
+                                                    .user
+                                                    .as_ref()
+                                                    .map(|u| u.id.clone())
+                                                    .unwrap_or_default();
+                                                c.kind == "voice"
+                                                    && can_view_channel(s, &my_id, &c.id)
+                                            })
                                                                                 .map(|c| c.id.clone())
                                                                                 .collect()
                                                                         })

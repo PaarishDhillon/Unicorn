@@ -62,6 +62,15 @@ pub struct ServerDto {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ChannelOverrideDto {
+    pub channel_id: String,
+    pub role_id: String,
+    pub permission: i64,
+    pub allowed: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CategoryDto {
     pub id: String,
     pub name: String,
@@ -97,6 +106,8 @@ pub struct ServerDetailDto {
     pub roles: Vec<RoleDto>,
     #[serde(default)]
     pub member_roles: std::collections::HashMap<String, Vec<String>>,
+    #[serde(default)]
+    pub channel_overrides: Vec<ChannelOverrideDto>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -582,6 +593,25 @@ impl ApiClient {
                 "slowmodeSeconds": slowmode_seconds,
                 "isStage": is_stage,
                 "isLocked": is_locked
+            })),
+        )?;
+        Ok(())
+    }
+
+    pub fn set_channel_permission(
+        &self,
+        channel_id: &str,
+        role_id: &str,
+        permission: i64,
+        allowed: Option<bool>,
+    ) -> Result<(), String> {
+        self.request(
+            reqwest::Method::PUT,
+            &format!("/api/channels/{channel_id}/permissions"),
+            Some(serde_json::json!({
+                "roleId": role_id,
+                "permission": permission,
+                "allowed": allowed
             })),
         )?;
         Ok(())
