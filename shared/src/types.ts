@@ -119,6 +119,7 @@ export interface Message {
   reactions: ReactionSummary[];
   editedAt: number | null;
   createdAt: number;
+  pinned: boolean;
 }
 
 export type StreamResolution = 'source' | '2160p' | '1440p' | '1080p' | '720p';
@@ -382,6 +383,8 @@ export interface ServerToClientEvents {
   'friend:updated': () => void;
 
   'message:new': (message: Message) => void;
+  'message:pinned': (message: Message) => void;
+  'message:unpinned': (payload: { channelId: string; messageId: string }) => void;
   'message:mention': (payload: MessageMentionPayload) => void;
   'message:updated': (message: Message) => void;
   'message:deleted': (payload: { messageId: string; channelId: string }) => void;

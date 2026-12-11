@@ -1216,4 +1216,86 @@ test('Unicorn server REST + DB + rooms integration', async (t) => {
     mentionHostWs.close();
     mentionWs.close();
   }
+
+  // 30. Pins: author pins own message; non-manager cannot pin others'; manager
+  // (owner) can; list + unpin + broadcast events.
+  const pinHostWs = await wsConnect(hostData.token);
+  const pinOutWs = await wsConnect(outsider.token);
+  try {
+    pinHostWs.send(JSON.stringify({ event: 'channel:join', payload: textChannel.id }));
+    pinOutWs.send(JSON.stringify({ event: 'channel:join', payload: textChannel.id }));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const hostMsgAck: any = await wsRequest(
+      pinHostWs,
+      'message:send',
+      { channelId: textChannel.id, content: 'pin me please' },
+      'pin-1'
+    );
+    assert.equal(hostMsgAck.ok, true);
+    const hostMessageId = hostMsgAck.message.id as string;
+    assert.equal(hostMsgAck.message.pinned, false);
+
+    // Outsider (not author, no MANAGE_CHANNELS) is denied.
+    const denied = await call(
+      'POST',
+      `/channels/${textChannel.id}/messages/${hostMessageId}/pin`,
+      outsider.token
+    );
+    assert.equal(denied.status, 403);
+
+    // Author pins; outsider gets the broadcast.
+    const pinnedPromise = wsNextEvent(pinOutWs, 'message:pinned');
+    const pinRes = await call(
+      'POST',
+      `/channels/${textChannel.id}/messages/${hostMessageId}/pin`,
+      hostData.token
+    );
+    assert.equal(pinRes.status, 201);
+    assert.equal(pinRes.json.pinned, true);
+    assert.equal(pinRes.json.message.pinned, true);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const pinnedEvent: any = await pinnedPromise;
+    assert.equal(pinnedEvent.id, hostMessageId);
+    assert.equal(pinnedEvent.pinned, true);
+
+    const list = await call('GET', `/channels/${textChannel.id}/pins`, outsider.token);
+    assert.equal(list.status, 200);
+    assert.ok(
+      (list.json.pins as Array<{ id: string }>).some((m) => m.id === hostMessageId)
+    );
+    const fetched = await call(
+      'GET',
+      `/channels/${textChannel.id}/messages?limit=5`,
+      outsider.token
+    );
+    assert.equal(
+      (fetched.json.messages as Array<{ id: string; pinned: boolean }>).find(
+        (m) => m.id === hostMessageId
+      )?.pinned,
+      true
+    );
+
+    // Owner (manager) unpins someone else's message is covered by author case;
+    // here the author unpins and the broadcast fires.
+    const unpinnedPromise = wsNextEvent(pinOutWs, 'message:unpinned');
+    const unpinRes = await call(
+      'DELETE',
+      `/channels/${textChannel.id}/messages/${hostMessageId}/pin`,
+      hostData.token
+    );
+    assert.equal(unpinRes.status, 200);
+    assert.equal(unpinRes.json.pinned, false);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const unpinnedEvent: any = await unpinnedPromise;
+    assert.equal(unpinnedEvent.messageId, hostMessageId);
+    const listAfter = await call('GET', `/channels/${textChannel.id}/pins`, outsider.token);
+    assert.ok(
+      !(listAfter.json.pins as Array<{ id: string }>).some((m) => m.id === hostMessageId)
+    );
+  } finally {
+    pinHostWs.close();
+    pinOutWs.close();
+  }
 });

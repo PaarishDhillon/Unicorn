@@ -35,6 +35,8 @@ export function attachSocketHandlers(
   broadcastUserUpdated: (user: PublicUser) => void;
   broadcastServerUpdated: (serverId: string) => void;
   notifyFriendsUpdated: (userIds: string[]) => void;
+  broadcastMessagePinned: (message: Message) => void;
+  broadcastMessageUnpinned: (channelId: string, messageId: string) => void;
 } {
   function withLivePresence(user: PublicUser): PublicUser {
     const online = rooms.isUserOnline(user.id);
@@ -274,6 +276,17 @@ export function attachSocketHandlers(
           ? ('speaker' as const)
           : ('audience' as const)
     };
+  }
+
+  function broadcastMessagePinned(message: Message): void {
+    io.to(`channel:${message.channelId}`).emit('message:pinned', message);
+    wsPublishToRoom(`channel:${message.channelId}`, 'message:pinned', message);
+  }
+
+  function broadcastMessageUnpinned(channelId: string, messageId: string): void {
+    const payload = { channelId, messageId };
+    io.to(`channel:${channelId}`).emit('message:unpinned', payload);
+    wsPublishToRoom(`channel:${channelId}`, 'message:unpinned', payload);
   }
 
   function broadcastServerUpdated(serverId: string): void {
@@ -1533,6 +1546,8 @@ export function attachSocketHandlers(
   return {
     broadcastUserUpdated,
     broadcastServerUpdated,
-    notifyFriendsUpdated
+    notifyFriendsUpdated,
+    broadcastMessagePinned,
+    broadcastMessageUnpinned
   };
 }

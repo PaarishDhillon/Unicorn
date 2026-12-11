@@ -89,6 +89,7 @@ enum Modal {
     Lightbox,
     Invite,
     QuickSwitch,
+    Pins,
 }
 
 #[derive(Clone)]
@@ -191,6 +192,7 @@ pub struct RootView {
     server_ice_checked: bool,
     mention_suggestions: Vec<(String, String)>,
     mention_range: Option<std::ops::Range<usize>>,
+    pins_list: Vec<MessageDto>,
     channel_participants: HashMap<String, Vec<VoiceParticipantDto>>,
     emoji_open: bool,
     create_icon_color: String,
@@ -1032,6 +1034,7 @@ impl RootView {
             server_ice_checked: false,
             mention_suggestions: Vec::new(),
             mention_range: None,
+            pins_list: Vec::new(),
             channel_participants: HashMap::new(),
             emoji_open: false,
             create_icon_color: "#5865F2".to_string(),
@@ -1645,6 +1648,30 @@ impl RootView {
                         Some(channel_id),
                     );
                 }
+            }
+            "message:pinned" => {
+                if let Ok(pinned_msg) = serde_json::from_value::<MessageDto>(payload) {
+                    for m in &mut self.messages {
+                        if m.id == pinned_msg.id {
+                            m.pinned = true;
+                        }
+                    }
+                    if self.modal == Modal::Pins {
+                        self.open_pins(cx);
+                    }
+                }
+            }
+            "message:unpinned" => {
+                let message_id = payload
+                    .get("messageId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                for m in &mut self.messages {
+                    if m.id == message_id {
+                        m.pinned = false;
+                    }
+                }
+                self.pins_list.retain(|m| m.id != message_id);
             }
             "message:updated" => {
                 if let Ok(updated) = serde_json::from_value::<MessageDto>(payload) {
@@ -4274,6 +4301,69 @@ impl RootView {
             Some(t) => format!("Sharing window: {t}").into(),
             None => "Sharing your screen".into(),
         };
+        cx.notify();
+    }
+
+    fn toggle_pin_message(
+        &mut self,
+        channel_id: String,
+        message_id: String,
+        pinned_now: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let client = ApiClient::new(self.base_url.clone(), Some(token));
+        let target = !pinned_now;
+        let mid_for_rx = message_id.clone();
+        let rx = run_blocking(move || client.set_pin(&channel_id, &mid_for_rx, target));
+        cx.spawn(async move |this, cx| {
+            let result = rx.await.unwrap_or_else(|_| Err("Request cancelled".into()));
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(()) => {
+                        for m in view.messages.iter_mut() {
+                            if m.id == message_id {
+                                m.pinned = target;
+                            }
+                        }
+                        if !target {
+                            view.pins_list.retain(|m| m.id != message_id);
+                        }
+                        cx.notify();
+                    }
+                    Err(e) => {
+                        view.status = format!("Could not update pin: {e}").into();
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn open_pins(&mut self, cx: &mut Context<Self>) {
+        let (Some(token), Some(channel_id)) = (self.token.clone(), self.active_channel.clone())
+        else {
+            return;
+        };
+        self.modal = Modal::Pins;
+        let client = ApiClient::new(self.base_url.clone(), Some(token));
+        let rx = run_blocking(move || client.pins(&channel_id));
+        cx.spawn(async move |this, cx| {
+            let result = rx.await.unwrap_or_else(|_| Err("Request cancelled".into()));
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(pins) => view.pins_list = pins,
+                    Err(e) => {
+                        view.status = format!("Could not load pins: {e}").into();
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -7611,6 +7701,103 @@ impl RootView {
                         ),
                 )
             }
+            Modal::Pins => (
+                "Pinned Messages",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .id("pins-list")
+                            .h(px(360.0))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .when(self.pins_list.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(rgb(theme::text_faint()))
+                                        .child("No pinned messages in this channel yet."),
+                                )
+                            })
+                            .children(self.pins_list.iter().map(|p| {
+                                let pin_msg = p.clone();
+                                div()
+                                    .id(format!("pin-row-{}", p.id))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .rounded_md()
+                                    .px_2()
+                                    .py_2()
+                                    .hover(|s| s.bg(rgb(theme::bg_hover())))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_0()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_baseline()
+                                                    .gap_2()
+                                                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text_body())).child(p.author.display_name.clone()))
+                                                    .child(div().text_xs().text_color(rgb(theme::text_faint())).child(fmt_time(p.created_at))),
+                                            )
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_sm()
+                                                    .text_color(rgb(theme::text_muted()))
+                                                    .child(if p.content.is_empty() {
+                                                        "[attachment]".to_string()
+                                                    } else {
+                                                        p.content.clone()
+                                                    }),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(format!("pin-unpin-{}", p.id))
+                                            .rounded_md()
+                                            .px_2()
+                                            .py_1()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .cursor_pointer()
+                                            .bg(rgb(theme::bg_main()))
+                                            .text_color(rgb(theme::text_muted()))
+                                            .hover(|s| {
+                                                s.bg(rgb(theme::red_hover()))
+                                                    .text_color(gpui::white())
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle_pin_message(
+                                                    pin_msg.channel_id.clone(),
+                                                    pin_msg.id.clone(),
+                                                    true,
+                                                    cx,
+                                                );
+                                            }))
+                                            .child("Unpin"),
+                                    )
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_end()
+                            .child(self.modal_cancel_button(cx)),
+                    ),
+            ),
             Modal::None => ("", div()),
         };
 
@@ -7623,6 +7810,7 @@ impl RootView {
             Modal::Profile => 520.0,
             Modal::Search => 480.0,
             Modal::QuickSwitch => 500.0,
+            Modal::Pins => 500.0,
             Modal::Roles => 560.0,
             Modal::GoLive => 660.0,
             Modal::CreateChannel => 640.0,
@@ -10579,6 +10767,21 @@ impl RootView {
                             .child(div().flex_1())
                             .child(
                                 div()
+                                    .id("nav-pins")
+                                    .rounded_md()
+                                    .px_2()
+                                    .py_1()
+                                    .text_sm()
+                                    .cursor_pointer()
+                                    .text_color(rgb(theme::text_faint()))
+                                    .hover(|s| s.bg(rgb(theme::bg_hover())).text_color(gpui::white()))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_pins(cx);
+                                    }))
+                                    .child("📌"),
+                            )
+                            .child(
+                                div()
                                     .id("nav-search")
                                     .rounded_md()
                                     .px_2()
@@ -11566,6 +11769,14 @@ impl RootView {
                                                                 .text_color(rgb(theme::text_faint()))
                                                                 .child("(edited)"),
                                                         )
+                                                    })
+                                                    .when(m.pinned, |d| {
+                                                        d.child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(rgb(theme::horn_gold()))
+                                                                .child("📌 pinned"),
+                                                        )
                                                     }),
                                             )
                                             .when(reply_preview.is_some(), |d| {
@@ -11868,6 +12079,32 @@ impl RootView {
                                                                     ),
                                                             )
                                                         },
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id(format!("msg-pin-{mid}"))
+                                                            .text_xs()
+                                                            .cursor_pointer()
+                                                            .text_color(rgb(theme::text_faint()))
+                                                            .hover(|s| s.text_color(rgb(theme::horn_gold())))
+                                                            .on_click(cx.listener({
+                                                                let cid_pin = m.channel_id.clone();
+                                                                let mid_pin = mid.clone();
+                                                                let was_pinned = m.pinned;
+                                                                move |this, _, _, cx| {
+                                                                    this.toggle_pin_message(
+                                                                        cid_pin.clone(),
+                                                                        mid_pin.clone(),
+                                                                        was_pinned,
+                                                                        cx,
+                                                                    );
+                                                                }
+                                                            }))
+                                                            .child(if m.pinned {
+                                                                "Unpin"
+                                                            } else {
+                                                                "Pin"
+                                                            }),
                                                     )
                                                     .when(is_own, |d| {
                                                         d.child(

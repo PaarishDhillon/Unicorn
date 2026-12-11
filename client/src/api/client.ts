@@ -116,6 +116,18 @@ export class UnicornApiClient {
     });
   }
 
+  setPin(channelId: string, messageId: string, pinned: boolean): Promise<unknown> {
+    return this.request(`/channels/${channelId}/messages/${messageId}/pin`, {
+      method: pinned ? 'POST' : 'DELETE'
+    });
+  }
+
+  listPins(channelId: string): Promise<Message[]> {
+    return this.request<{ pins: Message[] }>(`/channels/${channelId}/pins`).then(
+      (r) => r.pins
+    );
+  }
+
   getServerInfo(): Promise<ServerNetworkInfo> {
     return this.request('/api/server-info');
   }

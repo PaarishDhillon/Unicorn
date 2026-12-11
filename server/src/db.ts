@@ -220,6 +220,14 @@ export class UnicornDatabase {
         PRIMARY KEY (message_id, user_id, emoji)
       );
 
+      CREATE TABLE IF NOT EXISTS message_pins (
+        channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+        message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        pinned_by TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (channel_id, message_id)
+      );
+
       CREATE TABLE IF NOT EXISTS app_settings (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
@@ -1521,6 +1529,32 @@ export class UnicornDatabase {
     return this.getMessageById(messageId);
   }
 
+  pinMessage(channelId: string, messageId: string, userId: string): void {
+    this.db
+      .prepare(
+        'INSERT OR IGNORE INTO message_pins (channel_id, message_id, pinned_by, created_at) VALUES (?, ?, ?, ?)'
+      )
+      .run(channelId, messageId, userId, Date.now());
+  }
+
+  unpinMessage(channelId: string, messageId: string): void {
+    this.db
+      .prepare('DELETE FROM message_pins WHERE channel_id = ? AND message_id = ?')
+      .run(channelId, messageId);
+  }
+
+  listPinnedMessages(channelId: string): Message[] {
+    const rows = this.db
+      .prepare(
+        `SELECT m.* FROM message_pins p
+         JOIN messages m ON m.id = p.message_id
+         WHERE p.channel_id = ?
+         ORDER BY p.created_at DESC`
+      )
+      .all(channelId) as unknown as MessageRow[];
+    return rows.map((r) => this.hydrateMessage(r));
+  }
+
   private hydrateMessage(row: MessageRow): Message {
     const author = this.getUserById(row.author_id)!;
     let attachments: Attachment[] = [];
@@ -1563,6 +1597,10 @@ export class UnicornDatabase {
       userIds
     }));
 
+    const pinnedRow = this.db
+      .prepare('SELECT 1 FROM message_pins WHERE channel_id = ? AND message_id = ?')
+      .get(row.channel_id, row.id) as { '1': number } | undefined;
+
     return {
       id: row.id,
       channelId: row.channel_id,
@@ -1574,7 +1612,8 @@ export class UnicornDatabase {
       replyTo,
       reactions,
       editedAt: row.edited_at,
-      createdAt: row.created_at
+      createdAt: row.created_at,
+      pinned: Boolean(pinnedRow)
     };
   }
 }

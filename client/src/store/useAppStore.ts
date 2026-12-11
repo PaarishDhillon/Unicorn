@@ -170,6 +170,7 @@ interface AppState {
   editMessage: (messageId: string, content: string) => void;
   deleteMessage: (messageId: string, channelId: string) => void;
   toggleReaction: (messageId: string, channelId: string, emoji: string) => void;
+  togglePin: (message: Message) => Promise<void>;
   emitTyping: () => void;
   updatePresence: (presence: Exclude<PresenceStatus, 'offline'>, statusText?: string) => Promise<void>;
 
@@ -401,6 +402,34 @@ export const useAppStore = create<AppState>((set, get) => {
       if (state.user.presence !== 'dnd') {
         audioEngine.playCue('notification');
       }
+    });
+
+    socket.on('message:pinned', (pinnedMsg) => {
+      set((state) => {
+        const list = state.messagesByChannel[pinnedMsg.channelId];
+        if (!list) return state;
+        return {
+          messagesByChannel: {
+            ...state.messagesByChannel,
+            [pinnedMsg.channelId]: list.map((m) =>
+              m.id === pinnedMsg.id ? { ...m, pinned: true } : m
+            )
+          }
+        };
+      });
+    });
+
+    socket.on('message:unpinned', ({ channelId, messageId }) => {
+      set((state) => {
+        const list = state.messagesByChannel[channelId];
+        if (!list) return state;
+        return {
+          messagesByChannel: {
+            ...state.messagesByChannel,
+            [channelId]: list.map((m) => (m.id === messageId ? { ...m, pinned: false } : m))
+          }
+        };
+      });
     });
 
     socket.on('message:updated', (msg) => {
@@ -951,6 +980,14 @@ export const useAppStore = create<AppState>((set, get) => {
 
     toggleReaction: (messageId, channelId, emoji) => {
       socketRef?.emit('message:react', { messageId, channelId, emoji });
+    },
+
+    togglePin: async (message) => {
+      try {
+        await api.setPin(message.channelId, message.id, !message.pinned);
+      } catch (err) {
+        get().showToast((err as Error).message, 'error');
+      }
     },
 
     emitTyping: () => {

@@ -9,6 +9,7 @@ import {
   MAX_UPLOAD_BYTES,
   PERMISSIONS,
   type Attachment,
+  type Message,
   type PublicUser
 } from '@unicorn/shared';
 import type { UnicornDatabase } from './db.js';
@@ -59,8 +60,10 @@ export function createApiRouter(options: {
   onUserUpdated: (user: PublicUser) => void;
   onFriendUpdated: (userIds: string[]) => void;
   onServerUpdated: (serverId: string) => void;
+  onMessagePinned: (message: Message) => void;
+  onMessageUnpinned: (channelId: string, messageId: string) => void;
 }): Router {
-  const { db, rooms, uploadDir, publicUrlFile, getPort, onUserUpdated, onFriendUpdated, onServerUpdated } = options;
+  const { db, rooms, uploadDir, publicUrlFile, getPort, onUserUpdated, onFriendUpdated, onServerUpdated, onMessagePinned, onMessageUnpinned } = options;
   fs.mkdirSync(uploadDir, { recursive: true });
 
   const router = express.Router();
@@ -757,6 +760,67 @@ export function createApiRouter(options: {
     const limit = req.query.limit ? Number(req.query.limit) : 80;
     const messages = db.listMessages(channelId, limit, Number.isFinite(before) ? before : undefined);
     res.json({ messages });
+  });
+
+  // Pinned messages: author or Manage-Channels holders may pin/unpin.
+  function canPinMessage(
+    req: AuthenticatedRequest,
+    channelId: string,
+    messageId: string
+  ): { ok: true; message: Message } | { ok: false; status: number; error: string } {
+    const userId = req.authUser!.id;
+    if (!db.canAccessChannel(channelId, userId)) {
+      return { ok: false, status: 403, error: 'Access denied' };
+    }
+    const message = db.getMessageById(messageId);
+    if (!message || message.channelId !== channelId) {
+      return { ok: false, status: 404, error: 'Message not found' };
+    }
+    const channel = db.getChannelById(channelId);
+    const isAuthor = message.authorId === userId;
+    const canManage = channel?.serverId
+      ? db.hasPermission(channel.serverId, userId, PERMISSIONS.MANAGE_CHANNELS)
+      : false;
+    if (!isAuthor && !canManage) {
+      return { ok: false, status: 403, error: 'Only the author or channel managers can pin' };
+    }
+    return { ok: true, message };
+  }
+
+  router.post('/channels/:channelId/messages/:messageId/pin', requireAuth, (req: AuthenticatedRequest, res) => {
+    const channelId = String(req.params.channelId);
+    const messageId = String(req.params.messageId);
+    const check = canPinMessage(req, channelId, messageId);
+    if (!check.ok) {
+      res.status(check.status).json({ error: check.error });
+      return;
+    }
+    db.pinMessage(channelId, messageId, req.authUser!.id);
+    const message = db.getMessageById(messageId)!;
+    onMessagePinned(message);
+    res.status(201).json({ pinned: true, message });
+  });
+
+  router.delete('/channels/:channelId/messages/:messageId/pin', requireAuth, (req: AuthenticatedRequest, res) => {
+    const channelId = String(req.params.channelId);
+    const messageId = String(req.params.messageId);
+    const check = canPinMessage(req, channelId, messageId);
+    if (!check.ok) {
+      res.status(check.status).json({ error: check.error });
+      return;
+    }
+    db.unpinMessage(channelId, messageId);
+    onMessageUnpinned(channelId, messageId);
+    res.json({ pinned: false });
+  });
+
+  router.get('/channels/:channelId/pins', requireAuth, (req: AuthenticatedRequest, res) => {
+    const channelId = String(req.params.channelId);
+    if (!db.canAccessChannel(channelId, req.authUser!.id)) {
+      res.status(403).json({ error: 'Access denied' });
+      return;
+    }
+    res.json({ pins: db.listPinnedMessages(channelId) });
   });
 
   router.get('/search', requireAuth, (req: AuthenticatedRequest, res) => {

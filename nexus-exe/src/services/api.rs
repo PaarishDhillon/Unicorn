@@ -205,6 +205,8 @@ pub struct MessageDto {
     pub edited_at: Option<i64>,
     #[serde(default)]
     pub created_at: i64,
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -800,6 +802,30 @@ impl ApiClient {
         )?;
         let list = v.get("messages").cloned().unwrap_or(Value::Null);
         serde_json::from_value(list).map_err(|e| format!("Invalid messages response: {e}"))
+    }
+
+    pub fn set_pin(&self, channel_id: &str, message_id: &str, pinned: bool) -> Result<(), String> {
+        let method = if pinned {
+            reqwest::Method::POST
+        } else {
+            reqwest::Method::DELETE
+        };
+        self.request(
+            method,
+            &format!("/api/channels/{channel_id}/messages/{message_id}/pin"),
+            None,
+        )?;
+        Ok(())
+    }
+
+    pub fn pins(&self, channel_id: &str) -> Result<Vec<MessageDto>, String> {
+        let v = self.request(
+            reqwest::Method::GET,
+            &format!("/api/channels/{channel_id}/pins"),
+            None,
+        )?;
+        let list = v.get("pins").cloned().unwrap_or(Value::Null);
+        serde_json::from_value(list).map_err(|e| format!("Invalid pins response: {e}"))
     }
 
     /// One older page: messages with created_at < before_ts (ascending).

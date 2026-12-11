@@ -65,7 +65,9 @@ export function createUnicornApp(options: UnicornServerOptions) {
       getPort: () => activePort,
       onUserUpdated: broadcasters.broadcastUserUpdated,
       onFriendUpdated: broadcasters.notifyFriendsUpdated,
-      onServerUpdated: broadcasters.broadcastServerUpdated
+      onServerUpdated: broadcasters.broadcastServerUpdated,
+      onMessagePinned: broadcasters.broadcastMessagePinned,
+      onMessageUnpinned: broadcasters.broadcastMessageUnpinned
     })
   );
 

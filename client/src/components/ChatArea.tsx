@@ -13,6 +13,7 @@ import {
   Paperclip,
   Pencil,
   PhoneCall,
+  Pin,
   Reply,
   Send,
   SmilePlus,
@@ -133,6 +134,7 @@ export function ChatArea() {
     editMessage,
     deleteMessage,
     toggleReaction,
+    togglePin,
     emitTyping,
     toggleMemberList,
     setShowVoiceStage,
@@ -153,6 +155,8 @@ export function ChatArea() {
   const [editDraft, setEditDraft] = useState('');
   const [reactionPickerFor, setReactionPickerFor] = useState<string | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [showPins, setShowPins] = useState(false);
+  const [pinsList, setPinsList] = useState<Message[]>([]);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -242,6 +246,10 @@ export function ChatArea() {
   }, [mentionMatch, currentServer, user?.id, activeDmThread]);
 
   useEffect(() => {
+    setShowPins(false);
+  }, [activeTextChannelId]);
+
+  useEffect(() => {
     setMentionSel(0);
     setMentionClosed(false);
   }, [mentionMatch?.query]);
@@ -315,7 +323,7 @@ export function ChatArea() {
 
   return (
     <div
-      className="flex h-full flex-1 flex-col bg-[var(--nx-bg-main)] min-w-0"
+      className="relative flex h-full flex-1 flex-col bg-[var(--nx-bg-main)] min-w-0"
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
@@ -361,6 +369,27 @@ export function ChatArea() {
               <PhoneCall className="h-4 w-4" />
             </button>
           )}
+          {activeTextChannelId && (
+            <button
+              type="button"
+              onClick={() => {
+                const opening = !showPins;
+                setShowPins(opening);
+                if (opening) {
+                  void api
+                    .listPins(activeTextChannelId)
+                    .then(setPinsList)
+                    .catch(() => setPinsList([]));
+                }
+              }}
+              title="Pinned Messages"
+              className={`rounded-lg p-1.5 transition cursor-pointer ${
+                showPins ? 'text-white bg-white/10' : 'text-[var(--nx-text-muted)] hover:bg-white/10'
+              }`}
+            >
+              <Pin className="h-4 w-4" />
+            </button>
+          )}
           {viewMode === 'server' && (
             <button
               type="button"
@@ -375,6 +404,50 @@ export function ChatArea() {
           )}
         </div>
       </header>
+
+      {showPins && (
+        <div className="absolute right-3 top-14 z-30 flex max-h-[60vh] w-96 flex-col gap-1 overflow-y-auto rounded-xl border border-white/10 bg-[var(--nx-bg-elevated)] p-3 shadow-2xl">
+          <div className="pb-1 text-sm font-bold text-white">📌 Pinned Messages</div>
+          {pinsList.length === 0 && (
+            <div className="py-4 text-center text-sm text-[var(--nx-text-faint)]">
+              No pinned messages in this channel yet.
+            </div>
+          )}
+          {pinsList.map((pin) => (
+            <div
+              key={pin.id}
+              className="flex items-start gap-2 rounded-lg px-2 py-2 hover:bg-white/5"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex items-baseline gap-2">
+                  <span className="truncate text-sm font-semibold text-white">
+                    {pin.author.displayName}
+                  </span>
+                  <span className="text-[11px] text-[var(--nx-text-faint)]">
+                    {new Date(pin.createdAt).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit'
+                    })}
+                  </span>
+                </div>
+                <div className="truncate text-sm text-[var(--nx-text-muted)]">
+                  {pin.content || '[attachment]'}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  void togglePin(pin);
+                  setPinsList((list) => list.filter((m) => m.id !== pin.id));
+                }}
+                className="shrink-0 rounded-md bg-white/5 px-2 py-1 text-xs font-medium text-[var(--nx-text-muted)] hover:bg-[var(--nx-red)]/20 hover:text-white cursor-pointer"
+              >
+                Unpin
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Messages Feed */}
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-1">
@@ -429,6 +502,16 @@ export function ChatArea() {
                   className="rounded p-1.5 text-[var(--nx-text-muted)] hover:bg-white/10 hover:text-white cursor-pointer"
                 >
                   <Reply className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void togglePin(msg)}
+                  title={msg.pinned ? 'Unpin' : 'Pin'}
+                  className={`rounded p-1.5 hover:bg-white/10 cursor-pointer ${
+                    msg.pinned ? 'text-[var(--nx-horn)]' : 'text-[var(--nx-text-muted)] hover:text-white'
+                  }`}
+                >
+                  <Pin className="h-3.5 w-3.5" />
                 </button>
                 {isOwn && (
                   <>
@@ -557,6 +640,9 @@ export function ChatArea() {
                         <RichMessageContent content={msg.content} />
                         {msg.editedAt && (
                           <span className="text-[10px] text-[var(--nx-text-faint)]">(edited)</span>
+                        )}
+                        {msg.pinned && (
+                          <span className="text-[10px] text-[var(--nx-horn)]">📌 pinned</span>
                         )}
                       </div>
                     )
