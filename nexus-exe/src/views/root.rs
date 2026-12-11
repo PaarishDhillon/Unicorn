@@ -789,6 +789,39 @@ fn b64_encode(data: &[u8]) -> String {
     out
 }
 
+/// Build the WebCodecs codec string (`avc1.PPCCLL`) from the first SPS in
+/// an Annex B access unit. GPUI's MF encoder emits Main Profile, so the
+/// old hard-coded High-profile label (`avc1.640033`) made Chrome's relay
+/// VideoDecoder reject every frame (black video on relay fallback).
+fn h264_codec_from_annexb(data: &[u8]) -> String {
+    let mut i = 0usize;
+    while i + 4 < data.len() {
+        let (sc_len, nal_at) = if data[i] == 0
+            && data[i + 1] == 0
+            && data[i + 2] == 0
+            && data[i + 3] == 1
+        {
+            (4usize, i + 4)
+        } else if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+            (3usize, i + 3)
+        } else {
+            i += 1;
+            continue;
+        };
+        let _ = sc_len;
+        if nal_at + 3 < data.len() && data[nal_at] & 0x1f == 7 {
+            return format!(
+                "avc1.{:02x}{:02x}{:02x}",
+                data[nal_at + 1],
+                data[nal_at + 2],
+                data[nal_at + 3]
+            );
+        }
+        i = nal_at + 1;
+    }
+    "avc1.4d4033".to_string()
+}
+
 fn presence_color(presence: &str) -> u32 {
     match presence {
         "online" => theme::green(),
@@ -2652,7 +2685,7 @@ impl RootView {
                             "channelId": cid,
                             "kind": kind,
                             "seq": seq,
-                            "codec": "avc1.640033",
+                            "codec": h264_codec_from_annexb(&data),
                             "width": width,
                             "height": height,
                             "timestamp": now_ms() * 1000,
@@ -11676,7 +11709,12 @@ impl RootView {
                                 .rounded_xl()
                                 .overflow_hidden()
                                 .relative()
+                                .cursor_pointer()
                                 .bg(rgb(0x000000))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.arena_open = true;
+                                    cx.notify();
+                                }))
                                 .child(
                                     if let Some(image) = &self.screen_image {
                                         gpui::img(gpui::ImageSource::Render(image.clone()))
@@ -11725,6 +11763,7 @@ impl RootView {
                                         .bg(rgb(theme::red()))
                                         .text_color(gpui::white())
                                         .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
                                             this.stop_watching(cx);
                                         }))
                                         .child("Stop"),

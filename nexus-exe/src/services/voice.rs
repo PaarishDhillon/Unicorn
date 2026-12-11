@@ -193,6 +193,7 @@ struct PcHandler {
     mixer: MixerRings,
     connected: Arc<Mutex<HashSet<String>>>,
     screen_au_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<(String, Vec<u8>)>>>>,
+    direct_screen_audio: Arc<Mutex<HashSet<String>>>,
 }
 
 #[async_trait::async_trait]
@@ -218,19 +219,32 @@ impl PeerConnectionEventHandler for PcHandler {
             init.candidate.split(' ').nth(3).unwrap_or(""),
             init.candidate.split(' ').nth(4).unwrap_or(""),
         ));
-        let _ = self.out.send(VoiceEvent::SignalOut {
-            event: "rtc:ice-candidate".to_string(),
-            payload: json!({
-                "toUserId": self.peer_id,
-                "channelId": self.channel_id,
-                "streamKind": self.stream_kind,
-                "candidate": {
-                    "candidate": init.candidate,
-                    "sdpMid": "0",
-                    "sdpMLineIndex": 0
-                }
-            }),
-        });
+        // webrtc-rs emits each gathered candidate once with no m-line
+        // association. Voice has one m-line; screen peers have two
+        // (video+audio), and Chrome only associates candidates with the
+        // m-line named by sdpMid/sdpMLineIndex — tagging every candidate
+        // as m-line 0 left the screen peer stuck at ICE Checking.
+        // Offer each screen candidate under both m-lines.
+        let mids: Vec<(&str, u16)> = if self.stream_kind == "screen" {
+            vec![("0", 0), ("1", 1)]
+        } else {
+            vec![("0", 0)]
+        };
+        for (mid, midx) in mids {
+            let _ = self.out.send(VoiceEvent::SignalOut {
+                event: "rtc:ice-candidate".to_string(),
+                payload: json!({
+                    "toUserId": self.peer_id,
+                    "channelId": self.channel_id,
+                    "streamKind": self.stream_kind,
+                    "candidate": {
+                        "candidate": init.candidate.clone(),
+                        "sdpMid": mid,
+                        "sdpMLineIndex": midx
+                    }
+                }),
+            });
+        }
     }
 
     async fn on_ice_candidate_error(&self, _event: RTCPeerConnectionIceErrorEvent) {
@@ -336,6 +350,12 @@ impl PeerConnectionEventHandler for PcHandler {
             self.peer_id.clone()
         };
         let emit_speaking = self.stream_kind != "screen";
+        if self.stream_kind == "screen" {
+            self.direct_screen_audio
+                .lock()
+                .unwrap()
+                .insert(self.peer_id.clone());
+        }
         self.mixer.lock().unwrap().insert(mixer_key, consumer);
         let peer_id = self.peer_id.clone();
         let out = self.out.clone();
@@ -621,6 +641,9 @@ struct VoiceService {
     relay_screen_decoders: HashMap<String, (opus::Decoder, u32, u16)>,
     relay_screen_producers: HashMap<String, ringbuf::HeapProd<f32>>,
     relay_screen_audio_logged: HashSet<String>,
+    /// Users whose direct (RTP) screen-audio track is feeding the mixer;
+    /// relay screen-audio for them is suppressed to avoid double playback.
+    direct_screen_audio: Arc<Mutex<HashSet<String>>>,
     relay_watchers: Arc<Mutex<HashSet<String>>>,
     screen_stop: Arc<AtomicBool>,
     screen_pump_handle: Option<tokio::task::AbortHandle>,
@@ -756,6 +779,7 @@ impl VoiceService {
             relay_screen_decoders: HashMap::new(),
             relay_screen_producers: HashMap::new(),
             relay_screen_audio_logged: HashSet::new(),
+            direct_screen_audio: Arc::new(Mutex::new(HashSet::new())),
             relay_watchers: Arc::new(Mutex::new(HashSet::new())),
             screen_stop: Arc::new(AtomicBool::new(false)),
             screen_pump_handle: None,
@@ -798,6 +822,7 @@ impl VoiceService {
             mixer: self.mixer.clone(),
             connected: self.connected_peers.clone(),
             screen_au_tx: self.screen_recv_tx.clone(),
+            direct_screen_audio: self.direct_screen_audio.clone(),
         });
         let mut media_engine = MediaEngine::default();
         media_engine
@@ -1573,6 +1598,16 @@ impl VoiceService {
         sample_rate: u32,
         channels: u16,
     ) {
+        // Direct RTP screen-audio already feeds this user's mixer slot;
+        // decoding the relay copy too plays the same sound twice.
+        if self
+            .direct_screen_audio
+            .lock()
+            .unwrap()
+            .contains(user_id)
+        {
+            return;
+        }
         let ch = (channels.max(1)) as usize;
         let rate = if sample_rate == 0 { 48_000 } else { sample_rate };
         let mono_src: Vec<f32> = if codec_opus {
@@ -1700,6 +1735,7 @@ impl VoiceService {
             mixer: self.mixer.clone(),
             connected: self.connected_peers.clone(),
             screen_au_tx: self.screen_recv_tx.clone(),
+            direct_screen_audio: self.direct_screen_audio.clone(),
         });
         let media_engine = screen_send_media_engine()?;
         let config = RTCConfigurationBuilder::default()
@@ -1940,6 +1976,7 @@ impl VoiceService {
             mixer: self.mixer.clone(),
             connected: self.connected_peers.clone(),
             screen_au_tx: self.screen_recv_tx.clone(),
+            direct_screen_audio: self.direct_screen_audio.clone(),
         });
         let media_engine = screen_recv_media_engine()?;
         let config = RTCConfigurationBuilder::default()
@@ -2073,6 +2110,7 @@ impl VoiceService {
             .or_else(|| peer_id.strip_prefix("screen-out:"))
             .or_else(|| peer_id.strip_prefix("screen:"));
         if let Some(uid) = screen_uid {
+            self.direct_screen_audio.lock().unwrap().remove(uid);
             self.mixer
                 .lock()
                 .unwrap()
@@ -2101,6 +2139,7 @@ impl VoiceService {
         self.relay_screen_decoders.clear();
         self.relay_screen_producers.clear();
         self.relay_screen_audio_logged.clear();
+        self.direct_screen_audio.lock().unwrap().clear();
         self.relay_producers.clear();
         self.relay_speaking.clear();
         self.relay_logged.clear();
