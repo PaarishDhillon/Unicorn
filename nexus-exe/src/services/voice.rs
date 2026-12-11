@@ -567,12 +567,35 @@ fn screen_recv_media_engine() -> Result<MediaEngine, String> {
     Ok(engine)
 }
 
+/// Voice-peer media engine: mono Opus only (mic is mono; halves uplink
+/// vs the old duplicated-stereo encode). Receivers (web Chrome, GPUI
+/// stereo decoder) decode mono Opus natively.
+fn voice_media_engine() -> Result<MediaEngine, String> {
+    let mut engine = MediaEngine::default();
+    engine
+        .register_codec(
+            RTCRtpCodecParameters {
+                rtp_codec: RTCRtpCodec {
+                    mime_type: "audio/opus".to_string(),
+                    clock_rate: 48000,
+                    channels: 1,
+                    sdp_fmtp_line: "minptime=10;useinbandfec=1;sprop-stereo=0".to_string(),
+                    rtcp_feedback: vec![],
+                },
+                payload_type: 111,
+            },
+            RtpCodecKind::Audio,
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(engine)
+}
+
 fn make_audio_track(ssrc: u32) -> Result<TrackLocalStaticSample, String> {
     let codec = RTCRtpCodec {
         mime_type: "audio/opus".to_string(),
         clock_rate: 48000,
-        channels: 2,
-        sdp_fmtp_line: "minptime=10;useinbandfec=1".to_string(),
+        channels: 1,
+        sdp_fmtp_line: "minptime=10;useinbandfec=1;sprop-stereo=0".to_string(),
         rtcp_feedback: vec![],
     };
     let track = MediaStreamTrack::new(
@@ -946,10 +969,7 @@ impl VoiceService {
             screen_au_tx: self.screen_recv_tx.clone(),
             direct_screen_audio: self.direct_screen_audio.clone(),
         });
-        let mut media_engine = MediaEngine::default();
-        media_engine
-            .register_default_codecs()
-            .map_err(|e| e.to_string())?;
+        let media_engine = voice_media_engine()?;
         let config = RTCConfigurationBuilder::default()
             .with_ice_servers(self.ice_servers.clone())
             .build();
@@ -3437,7 +3457,7 @@ fn spawn_mic_pump(
 ) -> tokio::task::AbortHandle {
     tokio::spawn(async move {
         use ringbuf::traits::Consumer as _;
-        let mut encoder = match opus::Encoder::new(48_000, opus::Channels::Stereo, opus::Application::Voip) {
+        let mut encoder = match opus::Encoder::new(48_000, opus::Channels::Mono, opus::Application::Voip) {
             Ok(e) => e,
             Err(err) => {
                 voice_log(&format!("opus encoder create failed: {err:?}"));
@@ -3527,14 +3547,10 @@ fn spawn_mic_pump(
                 if is_muted {
                     continue;
                 }
-                // Encode stereo (duplicate mono) for the default opus codec (2ch)
-                let mut stereo = vec![0f32; 1920];
-                for i in 0..960 {
-                    stereo[i * 2] = frame[i];
-                    stereo[i * 2 + 1] = frame[i];
-                }
+                // Mono Opus end-to-end (mic is mono; half the uplink of
+                // the old duplicated-stereo encode).
                 let mut encoded = vec![0u8; 4096];
-                match encoder.encode_float(&stereo, &mut encoded) {
+                match encoder.encode_float(&frame, &mut encoded) {
                     Ok(n) => {
                         encoded.truncate(n);
                         if !first_frame_logged {
@@ -3594,7 +3610,7 @@ fn spawn_mic_pump(
                                         "channelId": channel_id,
                                         "pcm": encoded.clone(),
                                         "sampleRate": 48000,
-                                        "channels": 2,
+                                        "channels": 1,
                                         "codec": "opus",
                                         "timestamp": ts
                                     }),
