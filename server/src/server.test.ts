@@ -1035,4 +1035,67 @@ test('Unicorn server REST + DB + rooms integration', async (t) => {
     aWs.close();
     bWs.close();
   }
+
+  // 26. Plain-WS relay screen: request mirror + frame cross-transport (base64) + ack
+  const relayHostWs = await wsConnect(hostData.token);
+  const relayOutWs = await wsConnect(outsider.token);
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const rj1: any = await wsRequest(relayHostWs, 'voice:join', loungeBId, 'rj-1');
+    assert.equal(rj1.ok, true);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const rj2: any = await wsRequest(relayOutWs, 'voice:join', loungeBId, 'rj-2');
+    assert.equal(rj2.ok, true);
+
+    const reqPromise = wsNextEvent(relayHostWs, 'relay:screen-request');
+    relayOutWs.send(
+      JSON.stringify({
+        event: 'relay:screen-request',
+        payload: { streamerUserId: hostData.user.id, channelId: loungeBId, active: true }
+      })
+    );
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const relayReq: any = await reqPromise;
+    assert.equal(relayReq.fromUserId, outsider.user.id);
+    assert.equal(relayReq.active, true);
+
+    const rawBytes = Buffer.from([0, 1, 2, 250, 255, 7]);
+    const framePromise = wsNextEvent(relayOutWs, 'relay:screen-frame');
+    relayHostWs.send(
+      JSON.stringify({
+        event: 'relay:screen-frame',
+        payload: {
+          toUserId: outsider.user.id,
+          channelId: loungeBId,
+          kind: 'key',
+          seq: 7,
+          codec: 'avc1.640033',
+          width: 1280,
+          height: 720,
+          timestamp: 42,
+          data: rawBytes.toString('base64')
+        }
+      })
+    );
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const relayFrame: any = await framePromise;
+    assert.equal(relayFrame.fromUserId, hostData.user.id);
+    assert.equal(relayFrame.seq, 7);
+    assert.deepEqual(Buffer.from(relayFrame.data, 'base64'), rawBytes);
+
+    const ackPromise = wsNextEvent(relayHostWs, 'relay:screen-ack');
+    relayOutWs.send(
+      JSON.stringify({
+        event: 'relay:screen-ack',
+        payload: { toUserId: hostData.user.id, channelId: loungeBId, seq: 7, timestamp: 42 }
+      })
+    );
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const relayAck: any = await ackPromise;
+    assert.equal(relayAck.seq, 7);
+    assert.equal(relayAck.fromUserId, outsider.user.id);
+  } finally {
+    relayHostWs.close();
+    relayOutWs.close();
+  }
 });

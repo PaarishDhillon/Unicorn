@@ -98,6 +98,28 @@ export function attachSocketHandlers(
     }
   }
 
+  // Relay screen frames carry binary chunks; plain-WS clients need base64.
+  function relayBinaryToBase64(data: unknown): string | null {
+    if (typeof data === 'string') return data;
+    if (data instanceof ArrayBuffer) return Buffer.from(data).toString('base64');
+    if (ArrayBuffer.isView(data))
+      return Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString('base64');
+    if (Array.isArray(data))
+      return Buffer.from(data.map((n) => (typeof n === 'number' ? n & 0xff : 0))).toString('base64');
+    return null;
+  }
+
+  function publishRelayFrameToUser(toUserId: string, payload: unknown) {
+    (io.to(`user:${toUserId}`) as unknown as { emit: (e: string, p: unknown) => void }).emit(
+      'relay:screen-frame',
+      payload
+    );
+    const p = payload as { data?: unknown };
+    const b64 = relayBinaryToBase64(p.data);
+    const wsPayload = b64 ? { ...(payload as Record<string, unknown>), data: b64 } : payload;
+    wsPublishToRoom(`user:${toUserId}`, 'relay:screen-frame', wsPayload);
+  }
+
   function broadcastNewMessage(message: Message) {
     const channel = db.getChannelById(message.channelId);
     if (channel?.type === 'dm') {
@@ -363,7 +385,7 @@ export function attachSocketHandlers(
     socket.on('relay:screen-frame', (payload) => {
       if (rooms.getUserVoiceChannel(user.id) !== payload.channelId) return;
       if (rooms.getUserVoiceChannel(payload.toUserId) !== payload.channelId) return;
-      videoNs.to(`user:${payload.toUserId}`).emit('relay:screen-frame', {
+      publishRelayFrameToUser(payload.toUserId, {
         ...payload,
         fromUserId: user.id
       });
@@ -799,16 +821,15 @@ export function attachSocketHandlers(
     socket.on('relay:screen-request', (payload) => {
       if (rooms.getUserVoiceChannel(user.id) !== payload.channelId) return;
       if (rooms.getUserVoiceChannel(payload.streamerUserId) !== payload.channelId) return;
-      io.to(`user:${payload.streamerUserId}`).emit('relay:screen-request', {
-        ...payload,
-        fromUserId: user.id
-      });
+      const relayPayload = { ...payload, fromUserId: user.id };
+      io.to(`user:${payload.streamerUserId}`).emit('relay:screen-request', relayPayload);
+      wsPublishToRoom(`user:${payload.streamerUserId}`, 'relay:screen-request', relayPayload);
     });
 
     socket.on('relay:screen-frame', (payload) => {
       if (rooms.getUserVoiceChannel(user.id) !== payload.channelId) return;
       if (rooms.getUserVoiceChannel(payload.toUserId) !== payload.channelId) return;
-      io.to(`user:${payload.toUserId}`).emit('relay:screen-frame', {
+      publishRelayFrameToUser(payload.toUserId, {
         ...payload,
         fromUserId: user.id
       });
@@ -817,10 +838,9 @@ export function attachSocketHandlers(
     socket.on('relay:screen-ack', (payload) => {
       if (rooms.getUserVoiceChannel(user.id) !== payload.channelId) return;
       if (rooms.getUserVoiceChannel(payload.toUserId) !== payload.channelId) return;
-      io.to(`user:${payload.toUserId}`).emit('relay:screen-ack', {
-        ...payload,
-        fromUserId: user.id
-      });
+      const relayPayload = { ...payload, fromUserId: user.id };
+      io.to(`user:${payload.toUserId}`).emit('relay:screen-ack', relayPayload);
+      wsPublishToRoom(`user:${payload.toUserId}`, 'relay:screen-ack', relayPayload);
     });
 
     socket.on('relay:screen-audio', (payload) => {
@@ -1016,6 +1036,36 @@ export function attachSocketHandlers(
       };
       emitter.emit(event, relayPayload);
       wsPublishToUsers([toUserId], event, relayPayload);
+      return;
+    }
+    if (event === 'relay:screen-request' || event === 'relay:screen-ack') {
+      const p = (payload ?? {}) as { channelId?: string; toUserId?: string; streamerUserId?: string };
+      const channelId = p.channelId ?? '';
+      const targetId = event === 'relay:screen-request' ? (p.streamerUserId ?? '') : (p.toUserId ?? '');
+      if (rooms.getUserVoiceChannel(user.id) !== channelId) return;
+      if (rooms.getUserVoiceChannel(targetId) !== channelId) return;
+      const relayPayload = { ...(payload as Record<string, unknown>), fromUserId: user.id };
+      const emitter = io.to(`user:${targetId}`) as unknown as {
+        emit: (e: string, pl: unknown) => void;
+      };
+      emitter.emit(event, relayPayload);
+      wsPublishToUsers([targetId], event, relayPayload);
+      return;
+    }
+    if (event === 'relay:screen-frame') {
+      const p = (payload ?? {}) as { channelId?: string; toUserId?: string; data?: unknown };
+      const channelId = p.channelId ?? '';
+      const toUserId = p.toUserId ?? '';
+      if (rooms.getUserVoiceChannel(user.id) !== channelId) return;
+      if (rooms.getUserVoiceChannel(toUserId) !== channelId) return;
+      const relayPayload = { ...(payload as Record<string, unknown>), fromUserId: user.id };
+      const buf =
+        typeof p.data === 'string' ? Buffer.from(p.data, 'base64') : null;
+      const emitter = io.to(`user:${toUserId}`) as unknown as {
+        emit: (e: string, pl: unknown) => void;
+      };
+      emitter.emit('relay:screen-frame', buf ? { ...relayPayload, data: buf } : relayPayload);
+      wsPublishToUsers([toUserId], 'relay:screen-frame', relayPayload);
       return;
     }
     if (event === 'relay:voice') {
