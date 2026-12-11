@@ -56,6 +56,8 @@ pub struct ServerDto {
     pub name: String,
     pub icon_color: String,
     pub owner_id: String,
+    #[serde(default)]
+    pub invite_code: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -98,6 +100,17 @@ pub struct ReactionDto {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ReplyPreviewDto {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub author_name: String,
+    #[serde(default)]
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MessageDto {
     pub id: String,
     pub channel_id: String,
@@ -108,6 +121,8 @@ pub struct MessageDto {
     pub attachments: Vec<AttachmentDto>,
     #[serde(default)]
     pub reactions: Vec<ReactionDto>,
+    #[serde(default)]
+    pub reply_to: Option<ReplyPreviewDto>,
     #[serde(default)]
     pub edited_at: Option<i64>,
     #[serde(default)]
@@ -390,6 +405,8 @@ impl ApiClient {
         display_name: &str,
         status_text: &str,
         presence: &str,
+        avatar_color: &str,
+        banner_url: Option<&str>,
     ) -> Result<UserDto, String> {
         let v = self.request(
             reqwest::Method::PATCH,
@@ -397,11 +414,32 @@ impl ApiClient {
             Some(serde_json::json!({
                 "displayName": display_name,
                 "statusText": status_text,
-                "presence": presence
+                "presence": presence,
+                "avatarColor": avatar_color,
+                "bannerUrl": banner_url
             })),
         )?;
         serde_json::from_value(v.get("user").cloned().unwrap_or(Value::Null))
             .map_err(|e| format!("Invalid profile response: {e}"))
+    }
+
+    pub fn delete_channel(&self, channel_id: &str) -> Result<(), String> {
+        self.request(
+            reqwest::Method::DELETE,
+            &format!("/api/channels/{channel_id}"),
+            None,
+        )?;
+        Ok(())
+    }
+
+    pub fn regenerate_invite(&self, server_id: &str) -> Result<ServerDto, String> {
+        let v = self.request(
+            reqwest::Method::POST,
+            &format!("/api/servers/{server_id}/invite/regenerate"),
+            None,
+        )?;
+        serde_json::from_value(v.get("server").cloned().unwrap_or(Value::Null))
+            .map_err(|e| format!("Invalid invite response: {e}"))
     }
 
     pub fn messages(&self, channel_id: &str) -> Result<Vec<MessageDto>, String> {
