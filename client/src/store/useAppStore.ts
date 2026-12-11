@@ -77,7 +77,7 @@ interface TypingEntry {
 
 export interface AppNotification {
   id: string;
-  kind: 'message' | 'mention' | 'friend_request';
+  kind: 'message' | 'mention' | 'friend_request' | 'live';
   title: string;
   body: string;
   channelId?: string;
@@ -537,9 +537,25 @@ export const useAppStore = create<AppState>((set, get) => {
     });
 
     socket.on('stream:started', (meta) => {
-      if (meta.userId !== get().user?.id && meta.channelId === get().voiceChannelId) {
+      const state = get();
+      if (meta.userId === state.user?.id) return;
+      if (meta.channelId === state.voiceChannelId) {
         audioEngine.playCue('stream_start');
+        return;
       }
+      const streamerName =
+        state.voiceParticipantsByChannel[meta.channelId]?.find(
+          (p) => p.userId === meta.userId
+        )?.user.displayName ??
+        state.servers
+          .flatMap((s) => s.members ?? [])
+          .find((m) => m.id === meta.userId)?.displayName;
+      state.pushNotification({
+        kind: 'live',
+        title: `${streamerName ?? 'Someone'} is live`,
+        body: 'Started sharing their screen — click to join',
+        channelId: meta.channelId
+      });
     });
 
     socket.on('stream:stopped', ({ channelId, userId }) => {

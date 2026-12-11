@@ -1,4 +1,4 @@
-import { AtSign, MessageSquare, UserPlus, X } from 'lucide-react';
+import { AtSign, MessageSquare, MonitorUp, UserPlus, X } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 
 /** Bottom-right notification popups — click one to jump straight to its context. */
@@ -9,7 +9,9 @@ export function NotificationToasts() {
     dmThreads,
     selectChannel,
     setViewHome,
-    closeUserContextMenu
+    closeUserContextMenu,
+    servers,
+    joinVoiceChannel
   } = useAppStore();
 
   if (notifications.length === 0) return null;
@@ -19,6 +21,15 @@ export function NotificationToasts() {
     closeUserContextMenu();
     if (kind === 'friend_request') {
       setViewHome();
+      return;
+    }
+    if (kind === 'live' && channelId) {
+      const voiceChannel = servers
+        .flatMap((s) => s.channels)
+        .find((c) => c.id === channelId && c.type === 'voice');
+      if (voiceChannel) {
+        void joinVoiceChannel(voiceChannel);
+      }
       return;
     }
     if (channelId) {
@@ -40,6 +51,8 @@ export function NotificationToasts() {
           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--nx-accent)]/20 text-[#8b95ff]">
             {n.kind === 'friend_request' ? (
               <UserPlus className="h-4 w-4" />
+            ) : n.kind === 'live' ? (
+              <MonitorUp className="h-4 w-4" />
             ) : n.kind === 'mention' ? (
               <AtSign className="h-4 w-4" />
             ) : (
