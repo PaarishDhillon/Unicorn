@@ -983,4 +983,56 @@ test('Unicorn server REST + DB + rooms integration', async (t) => {
     voiceHostWs.close();
     voiceOutsiderWs.close();
   }
+
+  // 25. Plain-WS DM calls: ring/incoming/accept/hangup mirror + non-friend rejection
+  // (host <-> stranger are accepted friends since section 16)
+  const dmRes = await call('POST', '/dm/open', strangerAccount.token, {
+    peerId: hostData.user.id
+  });
+  assert.equal(dmRes.status, 200);
+  const dmChannelId = dmRes.json.channel.id as string;
+
+  const aWs = await wsConnect(strangerAccount.token);
+  const bWs = await wsConnect(hostData.token);
+  try {
+    // Ringing a non-DM peer is rejected (no ringing strangers)
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const badRing: any = await wsRequest(
+      aWs,
+      'call:ring',
+      { calleeId: friendData.user.id, channelId: dmChannelId },
+      'call-bad'
+    );
+    assert.equal(badRing.ok, false);
+
+    const incomingPromise = wsNextEvent(bWs, 'call:incoming');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const ringAck: any = await wsRequest(
+      aWs,
+      'call:ring',
+      { calleeId: hostData.user.id, channelId: dmChannelId },
+      'call-1'
+    );
+    assert.equal(ringAck.ok, true);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const incoming: any = await incomingPromise;
+    assert.equal(incoming.callId, ringAck.call.callId);
+    assert.equal(incoming.caller.id, strangerAccount.user.id);
+    assert.equal(incoming.status, 'ringing');
+
+    const acceptedPromise = wsNextEvent(aWs, 'call:accepted');
+    bWs.send(JSON.stringify({ event: 'call:accept', payload: incoming.callId }));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const accepted: any = await acceptedPromise;
+    assert.equal(accepted.status, 'active');
+
+    const endedPromise = wsNextEvent(bWs, 'call:ended');
+    aWs.send(JSON.stringify({ event: 'call:hangup', payload: incoming.callId }));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const ended: any = await endedPromise;
+    assert.equal(ended.reason, 'hangup');
+  } finally {
+    aWs.close();
+    bWs.close();
+  }
 });

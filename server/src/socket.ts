@@ -6,6 +6,7 @@ import {
   PERMISSIONS,
   type Attachment,
   type ClientToServerEvents,
+  type DirectCallState,
   type Message,
   type PublicUser,
   type ServerToClientEvents,
@@ -213,6 +214,70 @@ export function attachSocketHandlers(
       io.to(`user:${uid}`).emit('friend:updated');
     }
     wsPublishToUsers(userIds, 'friend:updated', null);
+  }
+
+  // ---- 1-on-1 DM calls (shared by Socket.IO + plain /ws transports) ----
+  function publishCallToUser(userId: string, event: string, payload: unknown) {
+    (io.to(`user:${userId}`) as unknown as { emit: (e: string, p: unknown) => void }).emit(event, payload);
+    wsPublishToRoom(`user:${userId}`, event, payload);
+  }
+
+  function startCallRing(
+    callerId: string,
+    calleeId: string,
+    channelId: string
+  ): { ok: true; call: DirectCallState } | { ok: false; error: string } {
+    if (!channelId || !db.canAccessChannel(channelId, callerId)) {
+      return { ok: false, error: 'Cannot access DM channel' };
+    }
+    // Callee must be the other participant of this DM, and a friend —
+    // no ringing strangers, ex-friends, or arbitrary user IDs.
+    const dmPeerId = db.getDmPeerId(channelId, callerId);
+    if (dmPeerId !== calleeId || !db.isAcceptedFriend(callerId, calleeId)) {
+      return { ok: false, error: 'You can only call friends in DMs' };
+    }
+    // Do Not Disturb callees are not rung at all
+    const callee = db.getUserById(calleeId);
+    if (callee?.presence === 'dnd') {
+      return { ok: false, error: 'That user is in Do Not Disturb' };
+    }
+    const callerUser = db.getUserById(callerId);
+    if (!callerUser) return { ok: false, error: 'Cannot access DM channel' };
+    const caller = withLivePresence(callerUser);
+    const call = rooms.createDirectCall(caller, calleeId, channelId);
+    publishCallToUser(calleeId, 'call:incoming', call);
+    // Ring timeout: unanswered calls end cleanly after 30 seconds
+    const ringTimer = setTimeout(() => {
+      const pending = rooms.getDirectCall(call.callId);
+      if (pending && pending.status === 'ringing') {
+        rooms.endDirectCall(call.callId);
+        publishCallToUser(call.caller.id, 'call:ended', { callId: call.callId, reason: 'timeout' });
+        publishCallToUser(call.calleeId, 'call:ended', { callId: call.callId, reason: 'timeout' });
+      }
+    }, 30000);
+    ringTimer.unref();
+    return { ok: true, call };
+  }
+
+  function acceptCall(callId: string, byUserId: string) {
+    const call = rooms.acceptDirectCall(callId, byUserId);
+    if (!call) return;
+    publishCallToUser(call.caller.id, 'call:accepted', call);
+    publishCallToUser(call.calleeId, 'call:accepted', call);
+  }
+
+  function declineCall(callId: string) {
+    const call = rooms.endDirectCall(callId);
+    if (!call) return;
+    publishCallToUser(call.caller.id, 'call:declined', { callId, byUserId: call.calleeId });
+    publishCallToUser(call.calleeId, 'call:ended', { callId, reason: 'declined' });
+  }
+
+  function hangupCall(callId: string) {
+    const call = rooms.endDirectCall(callId);
+    if (!call) return;
+    publishCallToUser(call.caller.id, 'call:ended', { callId, reason: 'hangup' });
+    publishCallToUser(call.calleeId, 'call:ended', { callId, reason: 'hangup' });
   }
 
   function broadcastVoiceChannelState(channelId: string): void {
@@ -770,64 +835,24 @@ export function attachSocketHandlers(
     // ---- 1-on-1 DM Calls ----
 
     socket.on('call:ring', (payload, ack) => {
-      if (!db.canAccessChannel(payload.channelId, user.id)) {
-        ack?.({ ok: false, error: 'Cannot access DM channel' });
-        return;
+      const res = startCallRing(user.id, payload.calleeId, payload.channelId);
+      if (res.ok) {
+        ack?.({ ok: true, call: res.call });
+      } else {
+        ack?.({ ok: false, error: res.error });
       }
-      // Callee must be the other participant of this DM, and a friend —
-      // no ringing strangers, ex-friends, or arbitrary user IDs.
-      const dmPeerId = db.getDmPeerId(payload.channelId, user.id);
-      if (dmPeerId !== payload.calleeId || !db.isAcceptedFriend(user.id, payload.calleeId)) {
-        ack?.({ ok: false, error: 'You can only call friends in DMs' });
-        return;
-      }
-      // Do Not Disturb callees are not rung at all
-      const callee = db.getUserById(payload.calleeId);
-      if (callee?.presence === 'dnd') {
-        ack?.({ ok: false, error: 'That user is in Do Not Disturb' });
-        return;
-      }
-      const caller = withLivePresence(db.getUserById(user.id) ?? user);
-      const call = rooms.createDirectCall(caller, payload.calleeId, payload.channelId);
-      io.to(`user:${payload.calleeId}`).emit('call:incoming', call);
-      ack?.({ ok: true, call });
-      // Ring timeout: unanswered calls end cleanly after 30 seconds
-      const ringTimer = setTimeout(() => {
-        const pending = rooms.getDirectCall(call.callId);
-        if (pending && pending.status === 'ringing') {
-          rooms.endDirectCall(call.callId);
-          io.to(`user:${call.caller.id}`).emit('call:ended', {
-            callId: call.callId,
-            reason: 'timeout'
-          });
-          io.to(`user:${call.calleeId}`).emit('call:ended', {
-            callId: call.callId,
-            reason: 'timeout'
-          });
-        }
-      }, 30000);
-      ringTimer.unref();
     });
 
     socket.on('call:accept', (callId) => {
-      const call = rooms.acceptDirectCall(callId, user.id);
-      if (!call) return;
-      io.to(`user:${call.caller.id}`).emit('call:accepted', call);
-      io.to(`user:${call.calleeId}`).emit('call:accepted', call);
+      acceptCall(callId, user.id);
     });
 
     socket.on('call:decline', (callId) => {
-      const call = rooms.endDirectCall(callId);
-      if (!call) return;
-      io.to(`user:${call.caller.id}`).emit('call:declined', { callId, byUserId: user.id });
-      io.to(`user:${call.calleeId}`).emit('call:ended', { callId, reason: 'declined' });
+      declineCall(callId);
     });
 
     socket.on('call:hangup', (callId) => {
-      const call = rooms.endDirectCall(callId);
-      if (!call) return;
-      io.to(`user:${call.caller.id}`).emit('call:ended', { callId, reason: 'hangup' });
-      io.to(`user:${call.calleeId}`).emit('call:ended', { callId, reason: 'hangup' });
+      hangupCall(callId);
     });
 
     socket.on('disconnect', () => {
@@ -837,7 +862,7 @@ export function attachSocketHandlers(
         for (const call of rooms.listCallsForUser(user.id)) {
           rooms.endDirectCall(call.callId);
           const otherId = call.caller.id === user.id ? call.calleeId : call.caller.id;
-          io.to(`user:${otherId}`).emit('call:ended', {
+          publishCallToUser(otherId, 'call:ended', {
             callId: call.callId,
             reason: 'disconnect'
           });
@@ -942,6 +967,24 @@ export function attachSocketHandlers(
       const current = rooms.getUserVoiceChannel(user.id);
       leaveCurrentVoice(user.id);
       if (current) wsLeaveRoom(client, `voice:${current}`);
+      return;
+    }
+    if (event === 'call:ring') {
+      const p = (payload ?? {}) as { calleeId?: string; channelId?: string };
+      const res = startCallRing(user.id, String(p.calleeId ?? ''), String(p.channelId ?? ''));
+      ack(res.ok ? { ok: true, call: res.call } : { ok: false, error: res.error });
+      return;
+    }
+    if (event === 'call:accept') {
+      acceptCall(String(payload ?? ''), user.id);
+      return;
+    }
+    if (event === 'call:decline') {
+      declineCall(String(payload ?? ''));
+      return;
+    }
+    if (event === 'call:hangup') {
+      hangupCall(String(payload ?? ''));
       return;
     }
     if (event === 'voice:state') {
