@@ -11930,6 +11930,8 @@ impl RootView {
                                 let reply_author = m.author.display_name.clone();
                                 let reply_snippet: String =
                                     m.content.chars().take(60).collect();
+                                let reply_target_id =
+                                    m.reply_to.as_ref().map(|r| r.id.clone());
                                 let reply_preview = m.reply_to.as_ref().map(|r| {
                                     format!(
                                         "↩ {}: {}",
@@ -12126,9 +12128,24 @@ impl RootView {
                                             .when(reply_preview.is_some(), |d| {
                                                 d.child(
                                                     div()
+                                                        .id(format!("reply-jump-{mid}"))
                                                         .truncate()
                                                         .text_xs()
+                                                        .cursor_pointer()
                                                         .text_color(rgb(theme::text_faint()))
+                                                        .hover(|s| s.text_color(rgb(theme::text_body())))
+                                                        .on_click(cx.listener({
+                                                            let target_id = reply_target_id.clone();
+                                                            move |this, _, _, cx| {
+                                                                if let Some(tid) = target_id.clone() {
+                                                                    if !tid.is_empty() {
+                                                                        this.pending_jump =
+                                                                            Some((tid, 0, 0));
+                                                                        this.check_jump(cx);
+                                                                    }
+                                                                }
+                                                            }
+                                                        }))
                                                         .child(SharedString::from(
                                                             reply_preview.clone().unwrap_or_default(),
                                                         )),

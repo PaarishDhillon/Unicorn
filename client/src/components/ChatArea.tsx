@@ -649,7 +649,13 @@ export function ChatArea() {
 
               {/* Quoted Reply */}
               {msg.replyTo && (
-                <div className="mb-1 flex items-center gap-2 pl-12 text-xs text-[var(--nx-text-faint)]">
+                <div
+                  className="mb-1 flex cursor-pointer items-center gap-2 pl-12 text-xs text-[var(--nx-text-faint)] hover:text-[var(--nx-text-body)]"
+                  title="Jump to original message"
+                  onClick={() =>
+                    msg.replyTo && jumpToMessage({ id: msg.replyTo.id, channelId: msg.channelId })
+                  }
+                >
                   <span className="h-2 w-4 rounded-tl border-l-2 border-t-2 border-[#4e5058]" />
                   <span className="font-semibold text-[var(--nx-text-body)]">{msg.replyTo.authorName}</span>
                   <span className="truncate">{msg.replyTo.content}</span>

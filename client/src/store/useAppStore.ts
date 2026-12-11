@@ -175,7 +175,7 @@ interface AppState {
   deleteMessage: (messageId: string, channelId: string) => void;
   toggleReaction: (messageId: string, channelId: string, emoji: string) => void;
   togglePin: (message: Message) => Promise<void>;
-  jumpToMessage: (message: Message) => void;
+  jumpToMessage: (message: { id: string; channelId: string }) => void;
   emitTyping: () => void;
   updatePresence: (presence: Exclude<PresenceStatus, 'offline'>, statusText?: string) => Promise<void>;
 
