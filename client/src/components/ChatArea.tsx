@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   PERMISSIONS,
   QUICK_REACTIONS,
@@ -145,7 +145,8 @@ export function ChatArea() {
     showToast,
     setActiveModal,
     pendingJump,
-    jumpToMessage
+    jumpToMessage,
+    readMarkerByChannel
   } = useAppStore();
 
   const [input, setInput] = useState('');
@@ -190,6 +191,9 @@ export function ChatArea() {
   );
 
   const messages = activeTextChannelId ? messagesByChannel[activeTextChannelId] ?? [] : [];
+  const readMarkerTs = activeTextChannelId
+    ? readMarkerByChannel[activeTextChannelId] ?? 0
+    : 0;
   const typingUsers = useMemo(() => {
     if (!activeTextChannelId) return [];
     const now = Date.now();
@@ -564,9 +568,22 @@ export function ChatArea() {
             minute: '2-digit'
           });
 
+          const showNewDivider =
+            readMarkerTs > 0 &&
+            prev !== null &&
+            prev.createdAt <= readMarkerTs &&
+            msg.createdAt > readMarkerTs;
           return (
+            <Fragment key={msg.id}>
+              {showNewDivider && (
+                <div className="my-2 flex items-center gap-2 px-2">
+                  <span className="text-[11px] font-bold tracking-wide text-[var(--nx-red)]">
+                    NEW
+                  </span>
+                  <span className="h-px flex-1 bg-[var(--nx-red)]/60" />
+                </div>
+              )}
             <div
-              key={msg.id}
               id={`msg-${msg.id}`}
               className={`group relative rounded-md px-2 py-1 hover:bg-[#2e3035] ${
                 highlightId === msg.id ? 'bg-[var(--nx-accent)]/25' : ''
@@ -813,6 +830,7 @@ export function ChatArea() {
                 </div>
               </div>
             </div>
+            </Fragment>
           );
         })}
         <div ref={bottomRef} />

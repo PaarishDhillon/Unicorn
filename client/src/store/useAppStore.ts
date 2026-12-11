@@ -104,6 +104,7 @@ interface AppState {
   messagesByChannel: Record<string, Message[]>;
   unreadChannels: Record<string, number>;
   mentionCounts: Record<string, number>;
+  readMarkerByChannel: Record<string, number>;
   pendingJump: { channelId: string; messageId: string } | null;
   typingByChannel: Record<string, TypingEntry[]>;
   replyingTo: Message | null;
@@ -363,7 +364,15 @@ export const useAppStore = create<AppState>((set, get) => {
             ...state.messagesByChannel,
             [msg.channelId]: [...existing, msg]
           },
-          unreadChannels
+          unreadChannels,
+          ...(isViewing
+            ? {
+                readMarkerByChannel: {
+                  ...state.readMarkerByChannel,
+                  [msg.channelId]: msg.createdAt
+                }
+              }
+            : {})
         };
       });
       // Notification popup + sound when this message isn't on screen
@@ -690,6 +699,7 @@ export const useAppStore = create<AppState>((set, get) => {
     messagesByChannel: {},
     unreadChannels: {},
     mentionCounts: {},
+    readMarkerByChannel: {},
     pendingJump: null,
     typingByChannel: {},
     replyingTo: null,
@@ -899,7 +909,15 @@ export const useAppStore = create<AppState>((set, get) => {
           messagesByChannel: {
             ...state.messagesByChannel,
             [channelId]: messages
-          }
+          },
+          ...(state.readMarkerByChannel[channelId] === undefined && messages.length > 0
+            ? {
+                readMarkerByChannel: {
+                  ...state.readMarkerByChannel,
+                  [channelId]: messages[messages.length - 1].createdAt
+                }
+              }
+            : {})
         }));
       } catch (err) {
         get().showToast((err as Error).message, 'error');
