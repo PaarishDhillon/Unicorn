@@ -148,6 +148,8 @@ pub enum VoiceCommand {
     /// Start local MP4 clip recording of the outgoing screen share.
     StartRecording,
     StopRecording,
+    /// Toggle system-audio sharing mid-stream (loopback start/stop).
+    SetSystemAudio(bool),
     StopScreenShare,
     ScreenWatcherJoined { user_id: String },
     ScreenWatcherLeft { user_id: String },
@@ -727,6 +729,15 @@ struct VoiceService {
     stream_fps: u32,
     stream_bitrate_kbps: u32,
     stream_source: bool,
+    // Live mid-stream params (version bumps trigger encoder recreate).
+    stream_live_fps: Arc<AtomicU32>,
+    stream_live_bitrate: Arc<AtomicU32>,
+    stream_live_w: Arc<AtomicU32>,
+    stream_live_h: Arc<AtomicU32>,
+    stream_live_source: Arc<AtomicBool>,
+    stream_params_version: Arc<AtomicU32>,
+    system_audio_on: Arc<AtomicBool>,
+    share_source: Option<crate::services::screen::CaptureSource>,
     encoder_preference: Arc<Mutex<String>>,
     camera_sharing: bool,
     camera_stop: Arc<AtomicBool>,
@@ -939,6 +950,14 @@ impl VoiceService {
             stream_fps: 30,
             stream_bitrate_kbps: 2500,
             stream_source: false,
+            stream_live_fps: Arc::new(AtomicU32::new(30)),
+            stream_live_bitrate: Arc::new(AtomicU32::new(2500)),
+            stream_live_w: Arc::new(AtomicU32::new(1280)),
+            stream_live_h: Arc::new(AtomicU32::new(720)),
+            stream_live_source: Arc::new(AtomicBool::new(false)),
+            stream_params_version: Arc::new(AtomicU32::new(0)),
+            system_audio_on: Arc::new(AtomicBool::new(true)),
+            share_source: None,
             encoder_preference: Arc::new(Mutex::new("auto".to_string())),
             camera_sharing: false,
             camera_stop: Arc::new(AtomicBool::new(false)),
@@ -1324,6 +1343,93 @@ impl VoiceService {
         }
     }
 
+    /// Start the WASAPI loopback -> Opus sysaudio pump (idempotent guard by caller).
+    fn start_sysaudio(&mut self) {
+        if self.sysaudio_handle.is_some() {
+            return;
+        }
+        self.sysaudio_stop.store(false, Ordering::Relaxed);
+        let rx =
+            crate::services::screen::start_loopback_capture(self.sysaudio_stop.clone());
+        let (frame_tx, mut frame_rx) = mpsc::unbounded_channel::<Vec<f32>>();
+        std::thread::spawn(move || {
+            while let Ok(chunk) = rx.recv() {
+                if frame_tx.send(chunk).is_err() {
+                    break;
+                }
+            }
+        });
+        let audio_writers = self.screen_audio_writers.clone();
+        let relay_watchers = self.relay_watchers.clone();
+        let relay_out = self.out.clone();
+        let handle = tokio::spawn(async move {
+            let mut encoder =
+                match opus::Encoder::new(48_000, opus::Channels::Stereo, opus::Application::Voip) {
+                    Ok(e) => e,
+                    Err(e) => {
+                        voice_log(&format!("sysaudio opus encoder failed: {e:?}"));
+                        return;
+                    }
+                };
+            let _ = encoder.set_bitrate(opus::Bitrate::Bits(64_000));
+            let _ = encoder.set_inband_fec(true);
+            let mut frames_sent: u64 = 0;
+            let mut write_errors: u32 = 0;
+            while let Some(pcm) = frame_rx.recv().await {
+                let mut encoded = vec![0u8; 4096];
+                let n = match encoder.encode_float(&pcm, &mut encoded) {
+                    Ok(n) => n,
+                    Err(_) => continue,
+                };
+                encoded.truncate(n);
+                frames_sent += 1;
+                if frames_sent == 1 {
+                    voice_log(&format!("sysaudio first frame encoded bytes={n}"));
+                }
+                // Relay fan-out for watchers without a direct connection.
+                {
+                    let watchers: Vec<String> = {
+                        let set = relay_watchers.lock().unwrap();
+                        set.iter().cloned().collect()
+                    };
+                    for watcher in watchers {
+                        let _ = relay_out.send(VoiceEvent::RelayScreenAudioOut {
+                            to_user_id: watcher,
+                            data: encoded.clone(),
+                            sample_rate: 48_000,
+                            channels: 2,
+                        });
+                    }
+                }
+                let mut sample = Sample::new(Instant::now());
+                sample.data = bytes::Bytes::copy_from_slice(&encoded);
+                sample.duration = Duration::from_millis(20);
+                let targets: Vec<TrackWriter> = {
+                    let map = audio_writers.lock().unwrap();
+                    map.values().cloned().collect()
+                };
+                for w in targets {
+                    let pt = w.payload_type.lock().unwrap().unwrap_or(111);
+                    if let Err(e) = w.track.write_sample(w.ssrc, pt, &sample, &[]).await {
+                        if write_errors < 5 {
+                            write_errors += 1;
+                            voice_log(&format!("sysaudio write_sample failed (pt={pt}): {e}"));
+                        }
+                    }
+                }
+            }
+            voice_log("sysaudio pump stopped");
+        });
+        self.sysaudio_handle = Some(handle.abort_handle());
+    }
+
+    fn stop_sysaudio(&mut self) {
+        self.sysaudio_stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.sysaudio_handle.take() {
+            handle.abort();
+        }
+    }
+
     async fn start_screen_share(
         &mut self,
         source: Option<crate::services::screen::CaptureSource>,
@@ -1333,6 +1439,17 @@ impl VoiceService {
             return Ok(());
         }
         self.screen_sharing = true;
+        self.share_source = source.clone();
+        self.system_audio_on.store(system_audio, Ordering::Relaxed);
+        // Seed live params from current settings so the encode thread's
+        // first version check adopts the right values.
+        self.stream_live_w.store(self.stream_width, Ordering::Relaxed);
+        self.stream_live_h.store(self.stream_height, Ordering::Relaxed);
+        self.stream_live_fps.store(self.stream_fps, Ordering::Relaxed);
+        self.stream_live_bitrate
+            .store(self.stream_bitrate_kbps, Ordering::Relaxed);
+        self.stream_live_source.store(self.stream_source, Ordering::Relaxed);
+        self.stream_params_version.fetch_add(1, Ordering::Relaxed);
         self.screen_stop.store(false, Ordering::Relaxed);
         self.screen_force_keyframe.store(false, Ordering::Relaxed);
         let stop = self.screen_stop.clone();
@@ -1340,10 +1457,16 @@ impl VoiceService {
         let encoder_preference = self.encoder_preference.lock().unwrap().clone();
         let (enc_tx, mut enc_rx) = mpsc::unbounded_channel::<(u32, u32, Vec<u8>)>();
         let (mut out_w, mut out_h) = (self.stream_width, self.stream_height);
-        let fps = self.stream_fps.max(1);
-        let bitrate_kbps = self.stream_bitrate_kbps;
-        let source_native = self.stream_source;
+        let mut fps = self.stream_fps.max(1);
+        let mut bitrate_kbps = self.stream_bitrate_kbps;
+        let mut source_native = self.stream_source;
         let preview_out = self.out.clone();
+        let live_fps = self.stream_live_fps.clone();
+        let live_bitrate = self.stream_live_bitrate.clone();
+        let live_w = self.stream_live_w.clone();
+        let live_h = self.stream_live_h.clone();
+        let live_source = self.stream_live_source.clone();
+        let live_version = self.stream_params_version.clone();
         // Out-of-process media helper first (Phoenix §3.9); any failure
         // falls back to the in-process capture+encode thread below.
         let source_json = match &source {
@@ -1380,27 +1503,10 @@ impl VoiceService {
         // Capture -> NV12 -> MediaFoundation H.264 on a blocking thread.
         std::thread::spawn(move || {
             let mut encoder: Option<crate::services::screen::H264Encoder> = None;
-            if !source_native {
-                encoder = match crate::services::screen::H264Encoder::new_with_preference(
-                    out_w,
-                    out_h,
-                    fps,
-                    bitrate_kbps,
-                    &encoder_preference,
-                ) {
-                    Ok(e) => Some(e),
-                    Err(e) => {
-                        crate::services::screen::screen_log(&format!(
-                            "screen encoder create failed: {e}"
-                        ));
-                        return;
-                    }
-                };
-            }
+            let mut seen_version: u32 = u32::MAX;
             let started = Instant::now();
             let mut last_preview = Instant::now() - Duration::from_secs(1);
             let mut last_frame = Instant::now() - Duration::from_secs(1);
-            let min_interval = Duration::from_micros(1_000_000 / fps as u64);
             let mut encode_errors = 0u32;
             let mut frames_encoded: u64 = 0;
             let mut encode_ms_total: f64 = 0.0;
@@ -1412,14 +1518,33 @@ impl VoiceService {
                         while let Ok(next) = frame_rx.try_recv() {
                             frame = next;
                         }
+                        // Mid-stream param changes: recreate encoder lazily.
+                        let v = live_version.load(Ordering::Relaxed);
+                        if v != seen_version {
+                            seen_version = v;
+                            fps = live_fps.load(Ordering::Relaxed).max(1);
+                            bitrate_kbps = live_bitrate.load(Ordering::Relaxed);
+                            source_native = live_source.load(Ordering::Relaxed);
+                            if !source_native {
+                                out_w = live_w.load(Ordering::Relaxed).max(16);
+                                out_h = live_h.load(Ordering::Relaxed).max(16);
+                            }
+                            encoder = None;
+                            crate::services::screen::screen_log(
+                                "stream params changed mid-share: encoder will be recreated",
+                            );
+                        }
+                        let min_interval =
+                            Duration::from_micros(1_000_000 / fps.max(1) as u64);
                         if last_frame.elapsed() < min_interval {
                             continue;
                         }
                         last_frame = Instant::now();
-                        if source_native && encoder.is_none() {
-                            // Encoder sized to the first captured frame.
-                            out_w = (frame.width & !1).max(16);
-                            out_h = (frame.height & !1).max(16);
+                        if encoder.is_none() {
+                            if source_native {
+                                out_w = (frame.width & !1).max(16);
+                                out_h = (frame.height & !1).max(16);
+                            }
                             encoder = match crate::services::screen::H264Encoder::new_with_preference(
                                 out_w,
                                 out_h,
@@ -1541,7 +1666,7 @@ impl VoiceService {
         let recorder_tx = self.recorder_tx.clone();
         let relay_watchers = self.relay_watchers.clone();
         let relay_out = self.out.clone();
-        let sample_us = Duration::from_micros(1_000_000 / fps.max(1) as u64);
+        let live_fps_writer = self.stream_live_fps.clone();
         let handle = tokio::spawn(async move {
             let mut first_write = true;
             let mut relay_seq: u32 = 0;
@@ -1588,6 +1713,9 @@ impl VoiceService {
                 if next_ts < now - Duration::from_millis(250) {
                     next_ts = now;
                 }
+                let sample_us = Duration::from_micros(
+                    1_000_000 / live_fps_writer.load(Ordering::Relaxed).max(1) as u64,
+                );
                 let mut sample = Sample::new(next_ts);
                 next_ts += sample_us;
                 sample.data = bytes::Bytes::from(data);
@@ -1625,81 +1753,8 @@ impl VoiceService {
         });
         self.screen_pump_handle = Some(handle.abort_handle());
 
-        // System audio (WASAPI loopback -> Opus -> per-watcher audio tracks).
         if system_audio {
-            self.sysaudio_stop.store(false, Ordering::Relaxed);
-            let rx =
-                crate::services::screen::start_loopback_capture(self.sysaudio_stop.clone());
-            let (frame_tx, mut frame_rx) = mpsc::unbounded_channel::<Vec<f32>>();
-            std::thread::spawn(move || {
-                while let Ok(chunk) = rx.recv() {
-                    if frame_tx.send(chunk).is_err() {
-                        break;
-                    }
-                }
-            });
-            let audio_writers = self.screen_audio_writers.clone();
-            let relay_watchers = self.relay_watchers.clone();
-            let relay_out = self.out.clone();
-            let handle = tokio::spawn(async move {
-                let mut encoder =
-                    match opus::Encoder::new(48_000, opus::Channels::Stereo, opus::Application::Voip) {
-                        Ok(e) => e,
-                        Err(e) => {
-                            voice_log(&format!("sysaudio opus encoder failed: {e:?}"));
-                            return;
-                        }
-                    };
-                let _ = encoder.set_bitrate(opus::Bitrate::Bits(64_000));
-                let _ = encoder.set_inband_fec(true);
-                let mut frames_sent: u64 = 0;
-                let mut write_errors: u32 = 0;
-                while let Some(pcm) = frame_rx.recv().await {
-                    let mut encoded = vec![0u8; 4096];
-                    let n = match encoder.encode_float(&pcm, &mut encoded) {
-                        Ok(n) => n,
-                        Err(_) => continue,
-                    };
-                    encoded.truncate(n);
-                    frames_sent += 1;
-                    if frames_sent == 1 {
-                        voice_log(&format!("sysaudio first frame encoded bytes={n}"));
-                    }
-                    // Relay fan-out for watchers without a direct connection.
-                    {
-                        let watchers: Vec<String> = {
-                            let set = relay_watchers.lock().unwrap();
-                            set.iter().cloned().collect()
-                        };
-                        for watcher in watchers {
-                            let _ = relay_out.send(VoiceEvent::RelayScreenAudioOut {
-                                to_user_id: watcher,
-                                data: encoded.clone(),
-                                sample_rate: 48_000,
-                                channels: 2,
-                            });
-                        }
-                    }
-                    let mut sample = Sample::new(Instant::now());
-                    sample.data = bytes::Bytes::copy_from_slice(&encoded);
-                    sample.duration = Duration::from_millis(20);
-                    let targets: Vec<TrackWriter> = {
-                        let map = audio_writers.lock().unwrap();
-                        map.values().cloned().collect()
-                    };
-                    for w in targets {
-                        let pt = w.payload_type.lock().unwrap().unwrap_or(111);
-                        if let Err(e) = w.track.write_sample(w.ssrc, pt, &sample, &[]).await {
-                            if write_errors < 5 {
-                                write_errors += 1;
-                                voice_log(&format!("sysaudio write_sample failed (pt={pt}): {e}"));
-                            }
-                        }
-                    }
-                }
-                voice_log("sysaudio pump stopped");
-            });
-            self.sysaudio_handle = Some(handle.abort_handle());
+            self.start_sysaudio();
         }
         // Existing watchers get a video peer now that capture is running;
         // later watchers arrive via ScreenWatcherJoined.
@@ -1971,10 +2026,7 @@ impl VoiceService {
         }
         self.screen_writers.lock().unwrap().clear();
         self.screen_audio_writers.lock().unwrap().clear();
-        self.sysaudio_stop.store(true, Ordering::Relaxed);
-        if let Some(handle) = self.sysaudio_handle.take() {
-            handle.abort();
-        }
+        self.stop_sysaudio();
         voice_log("screen share stopped");
     }
 
@@ -3369,6 +3421,55 @@ async fn run_loop(
                     service.stream_bitrate_kbps,
                     source
                 ));
+                // Live mid-stream application: bump version (encode thread
+                // recreates its encoder) and restart helper capture if any.
+                service
+                    .stream_live_w
+                    .store(service.stream_width, Ordering::Relaxed);
+                service
+                    .stream_live_h
+                    .store(service.stream_height, Ordering::Relaxed);
+                service
+                    .stream_live_fps
+                    .store(service.stream_fps, Ordering::Relaxed);
+                service
+                    .stream_live_bitrate
+                    .store(service.stream_bitrate_kbps, Ordering::Relaxed);
+                service.stream_live_source.store(source, Ordering::Relaxed);
+                service
+                    .stream_params_version
+                    .fetch_add(1, Ordering::Relaxed);
+                if service.screen_sharing {
+                    if let Some(client) = service.media_client.as_ref() {
+                        let src_json = match &service.share_source {
+                            Some(crate::services::screen::CaptureSource::Display(i)) => {
+                                json!({ "kind": "display", "index": i })
+                            }
+                            Some(crate::services::screen::CaptureSource::Window(t)) => {
+                                json!({ "kind": "window", "title": t })
+                            }
+                            None => Value::Null,
+                        };
+                        let _ = client.restart_capture(
+                            src_json,
+                            service.stream_width,
+                            service.stream_height,
+                            service.stream_fps,
+                            service.stream_bitrate_kbps,
+                            &service.encoder_preference.lock().unwrap().clone(),
+                        );
+                    }
+                }
+            }
+            VoiceCommand::SetSystemAudio(enabled) => {
+                service.system_audio_on.store(enabled, Ordering::Relaxed);
+                if service.screen_sharing {
+                    if enabled {
+                        service.start_sysaudio();
+                    } else {
+                        service.stop_sysaudio();
+                    }
+                }
             }
             VoiceCommand::StartScreenShare {
                 source,

@@ -267,6 +267,7 @@ pub struct RootView {
     golive_monitors: Vec<(usize, String, u32, u32)>,
     golive_thumbnails: HashMap<String, Arc<gpui::RenderImage>>,
     golive_source: Option<crate::services::screen::CaptureSource>,
+    golive_system_audio: bool,
     encoder_probe_running: bool,
     unread_counts: HashMap<String, u32>,
     last_read_ids: HashMap<String, String>,
@@ -1265,6 +1266,7 @@ impl RootView {
             golive_monitors: Vec::new(),
             golive_thumbnails: HashMap::new(),
             golive_source: None,
+            golive_system_audio: true,
             encoder_probe_running: false,
             unread_counts: HashMap::new(),
             last_read_ids: HashMap::new(),
@@ -4751,6 +4753,23 @@ impl RootView {
             == Some("audience")
     }
 
+    /// Broadcast current stream quality settings to watchers
+    /// (`stream:update` → server `stream:updated`).
+    fn send_stream_update(&mut self) {
+        self.send_ws(
+            "stream:update",
+            json!({
+                "resolution": self.local_settings.stream_resolution,
+                "fps": self.local_settings.stream_fps,
+                "maxBitrateKbps": self.local_settings.stream_bitrate_kbps,
+                "codec": "H264",
+                "degradationPreference": "maintain-framerate",
+                "includeSystemAudio": self.local_settings.system_audio,
+            }),
+            None,
+        );
+    }
+
     fn toggle_share_screen(&mut self, cx: &mut Context<Self>) {
         if self.sharing_screen {
             self.send_ws("stream:stop", Value::Null, None);
@@ -4785,6 +4804,7 @@ impl RootView {
                 .golive_monitors
                 .first()
                 .map(|(i, _, _, _)| crate::services::screen::CaptureSource::Display(*i));
+            self.golive_system_audio = self.local_settings.system_audio;
             // Best-effort picker thumbnails, captured off-thread.
             self.golive_thumbnails.clear();
             let thumb_sources: Vec<(String, crate::services::screen::CaptureSource)> = self
@@ -4851,7 +4871,7 @@ impl RootView {
                 "maxBitrateKbps": self.local_settings.stream_bitrate_kbps,
                 "codec": "H264",
                 "degradationPreference": "maintain-framerate",
-                "includeSystemAudio": self.local_settings.system_audio,
+                "includeSystemAudio": self.golive_system_audio,
                 "sourceName": match &self.golive_source {
                     Some(crate::services::screen::CaptureSource::Window(t)) => t.clone(),
                     Some(crate::services::screen::CaptureSource::Display(i)) => self
@@ -4868,7 +4888,7 @@ impl RootView {
         if let Some(tx) = &self.voice_tx {
             let _ = tx.send(VoiceCommand::StartScreenShare {
                 source: self.golive_source.clone(),
-                system_audio: self.local_settings.system_audio,
+                system_audio: self.golive_system_audio,
             });
         }
         self.sharing_screen = true;
@@ -7919,6 +7939,7 @@ impl RootView {
                                             .map(|c| format!("#{}", c.name))
                                     })
                                     .unwrap_or_default();
+                                let author_profile = r.author.clone();
                                 div()
                                     .id(format!("result-{}", r.id))
                                     .flex()
@@ -7935,6 +7956,12 @@ impl RootView {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.open_search_result(msg.clone(), cx);
                                     }))
+                                    .on_mouse_down(gpui::MouseButton::Right, {
+                                        let u2 = author_profile.clone();
+                                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                            this.open_user_menu(u2.clone(), event.position, cx);
+                                        })
+                                    })
                                     .child(
                                         div()
                                             .flex()
@@ -8519,11 +8546,33 @@ impl RootView {
                                 }),
                             ),
                     )
+                    .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::text_faint())).child("SOUND"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .children([(true, "On — share system audio"), (false, "Off")].iter().map(|(on, text)| {
+                                let on = *on;
+                                self.settings_chip(
+                                    cx,
+                                    format!("golive-sound-{on}"),
+                                    text.to_string(),
+                                    self.golive_system_audio == on,
+                                    move |this, cx| {
+                                        this.golive_system_audio = on;
+                                        this.local_settings.system_audio = on;
+                                        this.persist_local_settings();
+                                        cx.notify();
+                                    },
+                                )
+                            })),
+                    )
                     .child(
                         div()
                             .text_xs()
                             .text_color(rgb(theme::text_faint()))
-                            .child("Codec: H.264 via MediaFoundation. System audio is captured from your default output device (direct watchers hear it; relay watchers get video only)."),
+                            .child("Codec: H.264 via MediaFoundation. When sound is on, audio is captured from your default output device and sent to watchers. You can toggle quality, FPS and sound mid-stream from the voice stage header."),
                     )
                     .child(
                         div()
@@ -9405,6 +9454,152 @@ impl RootView {
                         )
                     })
                     .child(div().flex_1())
+                    .when(self.sharing_screen, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .id("arena-quality")
+                                        .rounded_md()
+                                        .px_2()
+                                        .py_1()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .cursor_pointer()
+                                        .bg(rgb(theme::bg_main()))
+                                        .text_color(rgb(theme::text_body()))
+                                        .hover(|s| s.bg(rgb(theme::bg_hover())))
+                                        .tooltip(|_, cx| {
+                                            cx.new(|_| TextTip {
+                                                label: "Stream quality — click to change".to_string(),
+                                            })
+                                            .into()
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let options =
+                                                ["source", "2160p", "1440p", "1080p", "720p"];
+                                            let cur = options
+                                                .iter()
+                                                .position(|r| {
+                                                    *r == this.local_settings.stream_resolution
+                                                })
+                                                .unwrap_or(0);
+                                            this.local_settings.stream_resolution =
+                                                options[(cur + 1) % options.len()].to_string();
+                                            this.persist_local_settings();
+                                            this.apply_voice_settings();
+                                            this.send_stream_update();
+                                            this.status = format!(
+                                                "Stream quality: {}",
+                                                this.local_settings.stream_resolution
+                                            )
+                                            .into();
+                                            cx.notify();
+                                        }))
+                                        .child(format!(
+                                            "Quality {}",
+                                            match self.local_settings.stream_resolution.as_str() {
+                                                "source" => "Source",
+                                                other => other,
+                                            }
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .id("arena-fps")
+                                        .rounded_md()
+                                        .px_2()
+                                        .py_1()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .cursor_pointer()
+                                        .bg(rgb(theme::bg_main()))
+                                        .text_color(rgb(theme::text_body()))
+                                        .hover(|s| s.bg(rgb(theme::bg_hover())))
+                                        .tooltip(|_, cx| {
+                                            cx.new(|_| TextTip {
+                                                label: "Frames per second — click to toggle 30/60"
+                                                    .to_string(),
+                                            })
+                                            .into()
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.local_settings.stream_fps =
+                                                if this.local_settings.stream_fps == 60 {
+                                                    30
+                                                } else {
+                                                    60
+                                                };
+                                            this.persist_local_settings();
+                                            this.apply_voice_settings();
+                                            this.send_stream_update();
+                                            this.status = format!(
+                                                "Stream FPS: {}",
+                                                this.local_settings.stream_fps
+                                            )
+                                            .into();
+                                            cx.notify();
+                                        }))
+                                        .child(format!(
+                                            "{} FPS",
+                                            self.local_settings.stream_fps
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .id("arena-sound")
+                                        .rounded_md()
+                                        .px_2()
+                                        .py_1()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .cursor_pointer()
+                                        .when(self.local_settings.system_audio, |b| {
+                                            b.bg(rgb(theme::accent()))
+                                                .text_color(gpui::white())
+                                        })
+                                        .when(!self.local_settings.system_audio, |b| {
+                                            b.bg(rgb(theme::bg_main()))
+                                                .text_color(rgb(theme::text_faint()))
+                                                .hover(|s| s.bg(rgb(theme::bg_hover())))
+                                        })
+                                        .tooltip(|_, cx| {
+                                            cx.new(|_| TextTip {
+                                                label: "System audio — click to toggle".to_string(),
+                                            })
+                                            .into()
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let on = !this.local_settings.system_audio;
+                                            this.local_settings.system_audio = on;
+                                            this.golive_system_audio = on;
+                                            this.persist_local_settings();
+                                            if let Some(tx) = &this.voice_tx {
+                                                let _ = tx.send(
+                                                    crate::services::voice::VoiceCommand::SetSystemAudio(on),
+                                                );
+                                            }
+                                            this.send_stream_update();
+                                            this.status =
+                                                if on {
+                                                    "Sharing system audio"
+                                                } else {
+                                                    "System audio off"
+                                                }
+                                                .into();
+                                            cx.notify();
+                                        }))
+                                        .child(if self.local_settings.system_audio {
+                                            "🔊 Sound"
+                                        } else {
+                                            "🔇 Sound"
+                                        }),
+                                ),
+                        )
+                    })
                     .child(
                         div()
                             .id("arena-hud-toggle")
@@ -9782,6 +9977,7 @@ impl RootView {
                 let res = self
                     .screen_images
                     .get(&p.user_id)
+                    .or_else(|| self.camera_images.get(&p.user_id))
                     .map(|img| format!("{}x{}", img.size(0).width.0, img.size(0).height.0))
                     .unwrap_or_else(|| "…".to_string());
                 let fps_now = self
@@ -9792,7 +9988,11 @@ impl RootView {
                         stamps.iter().filter(|t| now - **t <= 1_000).count()
                     })
                     .unwrap_or(0);
-                let stats_line = {
+                let is_camera = self.camera_images.contains_key(&p.user_id);
+                let stats_line = if is_camera {
+                    // Camera publishes at a fixed 30 FPS (never the screen FPS).
+                    format!("📷 Camera • {res} • 30 FPS")
+                } else {
                     let mut parts = vec![format!("🔴 LIVE • {res}")];
                     if fps_now > 0 {
                         parts.push(format!("{fps_now} FPS"));
@@ -9831,6 +10031,12 @@ impl RootView {
                                     cx,
                                 );
                             }
+                        })
+                    })
+                    .on_mouse_down(gpui::MouseButton::Right, {
+                        let u2 = profile.clone();
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            this.open_user_menu(u2.clone(), event.position, cx);
                         })
                     })
                     .p_2()
@@ -10073,7 +10279,11 @@ impl RootView {
                                             .count()
                                     })
                                     .unwrap_or(0);
-                                let status_line = if p.streaming {
+                                let status_line = if self.camera_images.contains_key(&p.user_id) {
+                                    // Camera publishes at a fixed 30 FPS; never
+                                    // fall through to the screen-share FPS.
+                                    "Camera • 30 FPS".to_string()
+                                } else if p.streaming {
                                     let fps = if stream_fps_now > 0 {
                                         stream_fps_now
                                     } else if is_self {
@@ -10114,6 +10324,12 @@ impl RootView {
                                             cx.new(|_| DragPreview { name })
                                         },
                                     )
+                                    .on_mouse_down(gpui::MouseButton::Right, {
+                                        let u2 = profile.clone();
+                                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                            this.open_user_menu(u2.clone(), event.position, cx);
+                                        })
+                                    })
                                     .w(px(196.0))
                                     .flex_none()
                                     .rounded_xl()
@@ -11291,6 +11507,7 @@ impl RootView {
                                             let cid = t.channel_id.clone();
                                             let pid = t.peer.id.clone();
                                             let pname = t.peer.display_name.clone();
+                                            let peer_profile = t.peer.clone();
                                             let thread_unread =
                                                 self.unread_counts.get(&cid).copied().unwrap_or(0);
                                             let is_active = self
@@ -11317,6 +11534,12 @@ impl RootView {
                                                         cx,
                                                     );
                                                 }))
+                                                .on_mouse_down(gpui::MouseButton::Right, {
+                                                    let u2 = peer_profile.clone();
+                                                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                        this.open_user_menu(u2.clone(), event.position, cx);
+                                                    })
+                                                })
                                                 .child(
                                                     div()
                                                         .size(px(32.0))
@@ -11741,6 +11964,12 @@ impl RootView {
                                                                             cx.new(|_| DragPreview { name })
                                                                         },
                                                                     )
+                                                                    .on_mouse_down(gpui::MouseButton::Right, {
+                                                                        let u2 = vp_profile.clone();
+                                                                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                                            this.open_user_menu(u2.clone(), event.position, cx);
+                                                                        })
+                                                                    })
                                                                     .text_xs()
                                                                     .child(
                                                                         div()
@@ -12011,8 +12240,8 @@ impl RootView {
                                                 .flex_none()
                                                 .rounded_md()
                                                 .px_1()
-                                                .py_1()
-                                                .text_base()
+                                                .py_2()
+                                                .text_lg()
                                                 .text_color(rgb(theme::red()))
                                                 .cursor_pointer()
                                                 .hover(|s| {
@@ -12053,8 +12282,8 @@ impl RootView {
                                         .justify_center()
                                         .rounded_md()
                                         .px_1()
-                                        .py_1()
-                                        .text_base()
+                                        .py_2()
+                                        .text_lg()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .cursor_pointer()
                                         .when(my_stage_audience, |b| {
@@ -12093,8 +12322,8 @@ impl RootView {
                                         .justify_center()
                                         .rounded_md()
                                         .px_1()
-                                        .py_1()
-                                        .text_base()
+                                        .py_2()
+                                        .text_lg()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .bg(rgb(theme::bg_main()))
                                         .text_color(if self.voice_deafened {
@@ -12126,8 +12355,8 @@ impl RootView {
                                         .justify_center()
                                         .rounded_md()
                                         .px_1()
-                                        .py_1()
-                                        .text_base()
+                                        .py_2()
+                                        .text_lg()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .cursor_pointer()
                                         .when(self.sharing_screen, |b| {
@@ -12156,8 +12385,8 @@ impl RootView {
                                         .justify_center()
                                         .rounded_md()
                                         .px_1()
-                                        .py_1()
-                                        .text_base()
+                                        .py_2()
+                                        .text_lg()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .cursor_pointer()
                                         .when(self.sharing_camera, |b| {
@@ -12186,8 +12415,8 @@ impl RootView {
                                         .justify_center()
                                         .rounded_md()
                                         .px_1()
-                                        .py_1()
-                                        .text_base()
+                                        .py_2()
+                                        .text_lg()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .cursor_pointer()
                                         .when(self.arena_open, |b| {
@@ -12217,8 +12446,8 @@ impl RootView {
                                         .justify_center()
                                         .rounded_md()
                                         .px_1()
-                                        .py_1()
-                                        .text_base()
+                                        .py_2()
+                                        .text_lg()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(theme::red()))
                                         .cursor_pointer()
@@ -12315,9 +12544,9 @@ impl RootView {
                                         .into()
                                     })
                                     .rounded_md()
-                                    .px_1()
+                                    .px_2()
                                     .py_1()
-                                    .text_sm()
+                                    .text_base()
                                     .cursor_pointer()
                                     .when(self.voice_muted, |b| {
                                         b.bg(rgb(theme::red())).text_color(gpui::white())
@@ -12341,9 +12570,9 @@ impl RootView {
                                         .into()
                                     })
                                     .rounded_md()
-                                    .px_1()
+                                    .px_2()
                                     .py_1()
-                                    .text_sm()
+                                    .text_base()
                                     .cursor_pointer()
                                     .when(self.voice_deafened, |b| {
                                         b.bg(rgb(theme::red())).text_color(gpui::white())
@@ -12367,9 +12596,9 @@ impl RootView {
                                         .into()
                                     })
                                     .rounded_md()
-                                    .px_1()
+                                    .px_2()
                                     .py_1()
-                                    .text_sm()
+                                    .text_base()
                                     .cursor_pointer()
                                     .text_color(rgb(theme::text_muted()))
                                     .hover(|s| s.bg(rgb(theme::bg_hover())).text_color(rgb(theme::text_body())))
@@ -12774,12 +13003,19 @@ impl RootView {
                                                                 let fid = f.id.clone();
                                                                 let fid_accept = fid.clone();
                                                                 let fid_decline = fid.clone();
+                                                                let in_profile = f.user.clone();
                                                                 div()
                                                                     .id(format!("friend-in-{}", f.user.id))
                                                                     .flex()
                                                                     .flex_row()
                                                                     .items_center()
                                                                     .gap_3()
+                                                                    .on_mouse_down(gpui::MouseButton::Right, {
+                                                                        let u2 = in_profile.clone();
+                                                                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                                            this.open_user_menu(u2.clone(), event.position, cx);
+                                                                        })
+                                                                    })
                                                                     .child(
                                                                         div()
                                                                             .size(px(36.0))
@@ -12862,12 +13098,19 @@ impl RootView {
                                                             .filter(|f| f.status == "pending_outgoing")
                                                             .map(|f| {
                                                                 let pid = f.user.id.clone();
+                                                                let out_profile = f.user.clone();
                                                                 div()
                                                                     .id(format!("friend-out-{}", f.user.id))
                                                                     .flex()
                                                                     .flex_row()
                                                                     .items_center()
                                                                     .gap_3()
+                                                                    .on_mouse_down(gpui::MouseButton::Right, {
+                                                                        let u2 = out_profile.clone();
+                                                                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                                            this.open_user_menu(u2.clone(), event.position, cx);
+                                                                        })
+                                                                    })
                                                                     .child(
                                                                         div()
                                                                             .size(px(36.0))
@@ -12942,8 +13185,15 @@ impl RootView {
                                                                 let pid_msg = pid.clone();
                                                                 let pid_remove = pid.clone();
                                                                 let pid_block = pid.clone();
+                                                                let ok_profile = f.user.clone();
                                                                 div()
                                                                     .id(format!("friend-ok-{}", f.user.id))
+                                                                    .on_mouse_down(gpui::MouseButton::Right, {
+                                                                        let u2 = ok_profile.clone();
+                                                                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                                            this.open_user_menu(u2.clone(), event.position, cx);
+                                                                        })
+                                                                    })
                                                                     .w_full()
                                                                     .flex()
                                                                     .flex_row()

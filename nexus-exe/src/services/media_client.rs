@@ -275,6 +275,34 @@ impl MediaClient {
         })
     }
 
+    /// Restart capture inside the same helper process with new params
+    /// (stop + start_capture frames; reader thread keeps running).
+    pub fn restart_capture(
+        &self,
+        source_json: Value,
+        width: u32,
+        height: u32,
+        fps: u32,
+        bitrate_kbps: u32,
+        preference: &str,
+    ) -> Result<(), String> {
+        let mut w = self.writer.lock().unwrap();
+        write_frame(&mut *w, &json!({ "type": "stop" }), &[])?;
+        write_frame(
+            &mut *w,
+            &json!({
+                "type": "start_capture",
+                "source": source_json,
+                "width": width,
+                "height": height,
+                "fps": fps,
+                "bitrate_kbps": bitrate_kbps,
+                "preference": preference,
+            }),
+            &[],
+        )
+    }
+
     pub fn stop(&mut self) {
         self.stop_flag.store(true, Ordering::Relaxed);
         if let Ok(mut w) = self.writer.lock() {
