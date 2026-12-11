@@ -214,14 +214,16 @@ export const useAppStore = create<AppState>((set, get) => {
     DEFAULT_STREAM_QUALITY,
     'nexus_stream_defaults'
   );
-  // One-time migration: quality-first degradation. Chrome's ladder drops
-  // resolution aggressively under 'maintain-framerate' (720p-looking
-  // streams); 'maintain-resolution' holds pixels and floats fps instead.
+  // One-time migration (v3): back to framerate-first degradation. The
+  // v2 resolution-first flip cratered FPS to single digits on senders
+  // whose encoder can't sustain capture res (Chrome software encode +
+  // a game running on the same GPU); the ladder's 720p@~40 is far more
+  // watchable there. Users can still pick Sharp in Go Live per share.
   let streamDefaultsMigrated = true;
   try {
-    streamDefaultsMigrated = localStorage.getItem('unicorn_stream_defaults_v2') === '1';
+    streamDefaultsMigrated = localStorage.getItem('unicorn_stream_defaults_v3') === '1';
     if (!streamDefaultsMigrated) {
-      localStorage.setItem('unicorn_stream_defaults_v2', '1');
+      localStorage.setItem('unicorn_stream_defaults_v3', '1');
     }
   } catch {
     // storage unavailable — migration state unknown, treat as done
@@ -230,8 +232,8 @@ export const useAppStore = create<AppState>((set, get) => {
     ...rawStreamDefaults,
     fps: rawStreamDefaults.fps === 30 ? 30 : 60,
     degradationPreference:
-      !streamDefaultsMigrated && rawStreamDefaults.degradationPreference === 'maintain-framerate'
-        ? 'maintain-resolution'
+      !streamDefaultsMigrated && rawStreamDefaults.degradationPreference === 'maintain-resolution'
+        ? 'maintain-framerate'
         : rawStreamDefaults.degradationPreference,
     maxBitrateKbps: Math.min(50000, Math.max(8000, rawStreamDefaults.maxBitrateKbps || 25000))
   };
