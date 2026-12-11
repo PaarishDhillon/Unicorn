@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Compass, MessageSquare, Plus } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 
@@ -17,6 +19,17 @@ export function ServerRail() {
 
   const incomingCount = friends.filter((f) => f.status === 'pending_incoming').length;
 
+  // Instant Discord-style rail tooltips (portal escapes the rail's
+  // scroll clipping; native `title` tooltips are too slow/delayed).
+  const [tip, setTip] = useState<{ label: string; top: number } | null>(null);
+  const tipHandlers = (label: string) => ({
+    onMouseEnter: (e: React.MouseEvent<HTMLElement>) => {
+      const r = e.currentTarget.getBoundingClientRect();
+      setTip({ label, top: r.top + r.height / 2 });
+    },
+    onMouseLeave: () => setTip(null)
+  });
+
   return (
     <nav className="flex h-full w-[72px] shrink-0 flex-col items-center gap-2 bg-[var(--nx-bg-rail)] py-3 select-none overflow-y-auto">
       {/* Home / DMs button */}
@@ -27,7 +40,8 @@ export function ServerRail() {
         <button
           type="button"
           onClick={setViewHome}
-          title="Direct Messages & Friends"
+          aria-label="Direct Messages & Friends"
+          {...tipHandlers('Direct Messages & Friends')}
           className={`relative flex h-12 w-12 items-center justify-center transition-all cursor-pointer ${
             viewMode === 'home'
               ? 'rounded-2xl bg-[var(--nx-accent)] text-white'
@@ -68,7 +82,8 @@ export function ServerRail() {
             <button
               type="button"
               onClick={() => selectServer(server.id)}
-              title={server.name}
+              aria-label={server.name}
+              {...tipHandlers(server.name)}
               style={{ backgroundColor: isActive ? server.iconColor : undefined }}
               className={`relative flex h-12 w-12 items-center justify-center text-sm font-bold text-white transition-all cursor-pointer ${
                 isActive
@@ -99,7 +114,8 @@ export function ServerRail() {
       <button
         type="button"
         onClick={() => setActiveModal('createServer')}
-        title="Create a Server"
+        aria-label="Create a Server"
+        {...tipHandlers('Create a Server')}
         className="flex h-12 w-12 items-center justify-center rounded-[24px] bg-[var(--nx-bg-main)] text-[var(--nx-green)] transition-all hover:rounded-2xl hover:bg-[var(--nx-green)] hover:text-white cursor-pointer"
       >
         <Plus className="h-5 w-5" />
@@ -108,11 +124,23 @@ export function ServerRail() {
       <button
         type="button"
         onClick={() => setActiveModal('joinServer')}
-        title="Join Server via Invite Code"
+        aria-label="Join Server via Invite Code"
+        {...tipHandlers('Join Server via Invite Code')}
         className="flex h-12 w-12 items-center justify-center rounded-[24px] bg-[var(--nx-bg-main)] text-[var(--nx-green)] transition-all hover:rounded-2xl hover:bg-[var(--nx-green)] hover:text-white cursor-pointer"
       >
         <Compass className="h-5 w-5" />
       </button>
+
+      {tip &&
+        createPortal(
+          <div
+            className="pointer-events-none fixed left-[84px] z-[100] -translate-y-1/2 rounded-md bg-black px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap text-white shadow-xl"
+            style={{ top: tip.top }}
+          >
+            {tip.label}
+          </div>,
+          document.body
+        )}
     </nav>
   );
 }

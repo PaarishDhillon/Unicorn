@@ -882,14 +882,26 @@ export function ChatArea() {
 
       {/* Composer */}
       <div className="shrink-0 px-4 pb-4">
-        {typingUsers.length > 0 && (
-          <div className="mb-1 px-1 text-xs text-[var(--nx-text-muted)]">
-            <span className="font-semibold">
-              {typingUsers.map((t) => t.displayName).join(', ')}
-            </span>{' '}
-            {typingUsers.length === 1 ? 'is' : 'are'} typing...
-          </div>
-        )}
+        <div className="mb-1 flex h-5 items-center gap-1.5 px-1 text-xs text-[var(--nx-text-muted)]">
+          {typingUsers.length > 0 && (
+            <>
+              <span className="flex gap-1" aria-hidden="true">
+                {[0, 1, 2].map((i) => (
+                  <span
+                    key={i}
+                    className="typing-dot inline-block h-1.5 w-1.5 rounded-full bg-[var(--nx-text-muted)]"
+                  />
+                ))}
+              </span>
+              <span>
+                <span className="font-semibold text-white">
+                  {typingUsers.map((t) => t.displayName).join(', ')}
+                </span>{' '}
+                {typingUsers.length === 1 ? 'is' : 'are'} typing…
+              </span>
+            </>
+          )}
+        </div>
 
         {replyingTo && (
           <div className="flex items-center justify-between rounded-t-xl bg-[var(--nx-bg-sidebar)] px-3.5 py-2 text-xs text-[var(--nx-text-muted)]">

@@ -243,17 +243,52 @@ body,
   background: transparent;
 }
 
+html {
+  scrollbar-width: thin;
+  scrollbar-color: var(--nx-bg-hover) transparent;
+}
+
 ::-webkit-scrollbar-thumb {
-  background: #1a1b1e;
+  background: var(--nx-bg-hover);
   border-radius: 9999px;
   border: 2px solid transparent;
   background-clip: padding-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--nx-bg-deep);
+  background: var(--nx-text-faint);
   border: 2px solid transparent;
   background-clip: padding-box;
+}
+
+:focus-visible {
+  outline: 2px solid var(--nx-accent);
+  outline-offset: 1px;
+}
+
+@keyframes nx-typing-bounce {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.4;
+  }
+  30% {
+    transform: translateY(-3px);
+    opacity: 1;
+  }
+}
+
+.typing-dot {
+  animation: nx-typing-bounce 1.2s infinite;
+}
+
+.typing-dot:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.typing-dot:nth-child(3) {
+  animation-delay: 0.3s;
 }
 
 /* Stream theater fullscreen: fill the screen; video takes the height
