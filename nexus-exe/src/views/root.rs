@@ -103,6 +103,9 @@ pub struct RootView {
     watching_user: Option<String>,
     watching_name: String,
     emoji_open: bool,
+    create_icon_color: String,
+    slowmode_input: Entity<TextField>,
+    editing_channel: Option<String>,
     screen_image: Option<Arc<gpui::RenderImage>>,
     new_channel_kind: String,
     user_volumes: HashMap<String, f32>,
@@ -287,6 +290,8 @@ impl RootView {
             cx.new(|cx| TextField::new(cx, "settings-banner", "", "Banner URL (leave empty to clear)", false));
         let settings_avatar_input =
             cx.new(|cx| TextField::new(cx, "settings-avatar", "", "Avatar URL (leave empty for initial)", false));
+        let slowmode_input =
+            cx.new(|cx| TextField::new(cx, "slowmode", "", "Slowmode seconds (0 = off)", false));
         let search_input =
             cx.new(|cx| TextField::new(cx, "search-query", "", "Search messages…", false));
         let search_subscription = cx.subscribe(
@@ -354,6 +359,9 @@ impl RootView {
             watching_user: None,
             watching_name: String::new(),
             emoji_open: false,
+            create_icon_color: "#5865F2".to_string(),
+            slowmode_input,
+            editing_channel: None,
             screen_image: None,
             new_channel_kind: "text".to_string(),
             user_volumes: load_volumes(),
@@ -1266,6 +1274,7 @@ impl RootView {
 
     fn open_create_server(&mut self, cx: &mut Context<Self>) {
         self.server_name_input.update(cx, |field, cx| field.clear(cx));
+        self.create_icon_color = "#5865F2".to_string();
         self.modal = Modal::CreateServer;
         cx.notify();
     }
@@ -1277,8 +1286,26 @@ impl RootView {
     }
 
     fn open_create_channel(&mut self, cx: &mut Context<Self>) {
+        self.editing_channel = None;
         self.channel_name_input.update(cx, |field, cx| field.clear(cx));
+        self.slowmode_input.update(cx, |field, cx| field.set_text(cx, "0"));
         self.new_channel_kind = "text".to_string();
+        self.modal = Modal::CreateChannel;
+        cx.notify();
+    }
+
+    fn open_rename_channel(
+        &mut self,
+        channel_id: String,
+        name: String,
+        slowmode_seconds: i64,
+        cx: &mut Context<Self>,
+    ) {
+        self.editing_channel = Some(channel_id);
+        self.channel_name_input
+            .update(cx, |field, cx| field.set_text(cx, &name));
+        self.slowmode_input
+            .update(cx, |field, cx| field.set_text(cx, &slowmode_seconds.to_string()));
         self.modal = Modal::CreateChannel;
         cx.notify();
     }
@@ -1355,9 +1382,10 @@ impl RootView {
             cx.notify();
             return;
         }
+        let icon_color = self.create_icon_color.clone();
         self.mutation_task(
             cx,
-            move |client| client.create_server(&name).map(|_| ()),
+            move |client| client.create_server(&name, &icon_color).map(|_| ()),
             |view, cx| {
                 view.modal = Modal::None;
                 view.status = "Server created".into();
@@ -1391,6 +1419,31 @@ impl RootView {
             cx.notify();
             return;
         }
+        let slowmode: i64 = self
+            .slowmode_input
+            .read(cx)
+            .text()
+            .trim()
+            .parse::<i64>()
+            .unwrap_or(0)
+            .clamp(0, 21_600);
+        if let Some(channel_id) = self.editing_channel.clone() {
+            self.mutation_task(
+                cx,
+                move |client| {
+                    client
+                        .update_channel(&channel_id, Some(&name), Some(slowmode))
+                        .map(|_| ())
+                },
+                |view, cx| {
+                    view.modal = Modal::None;
+                    view.editing_channel = None;
+                    view.status = "Channel updated".into();
+                    view.load_servers(cx);
+                },
+            );
+            return;
+        }
         let Some(server_id) = self.active_server_id() else {
             self.status = "Select a server first".into();
             cx.notify();
@@ -1399,7 +1452,11 @@ impl RootView {
         let kind = self.new_channel_kind.clone();
         self.mutation_task(
             cx,
-            move |client| client.create_channel(&server_id, &name, &kind).map(|_| ()),
+            move |client| {
+                client
+                    .create_channel(&server_id, &name, &kind, slowmode)
+                    .map(|_| ())
+            },
             |view, cx| {
                 view.modal = Modal::None;
                 view.status = "Channel created".into();
@@ -1843,6 +1900,43 @@ impl RootView {
                     .child(self.server_name_input.clone())
                     .child(
                         div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(theme::TEXT_FAINT))
+                            .child("ICON COLOR"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .children(
+                                ["#5865F2", "#EB459E", "#FEE75C", "#57F287", "#ED4245", "#FAA61A", "#9B59B6", "#1ABC9C"]
+                                    .iter()
+                                    .map(|c| {
+                                        let c = *c;
+                                        let selected = self.create_icon_color == c;
+                                        div()
+                                            .id(format!("srv-swatch-{c}"))
+                                            .size(px(28.0))
+                                            .rounded_full()
+                                            .cursor_pointer()
+                                            .bg(rgb(parse_hex_color(c)))
+                                            .when(selected, |b| {
+                                                b.border_3().border_color(gpui::white())
+                                            })
+                                            .when(!selected, |b| {
+                                                b.border_3().border_color(rgb(theme::BG_ELEVATED))
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.create_icon_color = c.to_string();
+                                                cx.notify();
+                                            }))
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
                             .flex()
                             .flex_row()
                             .justify_end()
@@ -1881,13 +1975,18 @@ impl RootView {
                     ),
             ),
             Modal::CreateChannel => (
-                "New channel",
+                if self.editing_channel.is_some() {
+                    "Rename channel"
+                } else {
+                    "New channel"
+                },
                 div()
                     .flex()
                     .flex_col()
                     .gap_3()
                     .child(self.channel_name_input.clone())
-                    .child(
+                    .when(self.editing_channel.is_none(), |d| {
+                        d.child(
                         div()
                             .flex()
                             .flex_row()
@@ -1932,7 +2031,16 @@ impl RootView {
                                     }))
                                     .child("🔊 Voice"),
                             ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(theme::TEXT_FAINT))
+                            .child("SLOWMODE"),
                     )
+                    .child(self.slowmode_input.clone())
                     .child(
                         div()
                             .flex()
@@ -1943,7 +2051,11 @@ impl RootView {
                             .child(self.modal_cancel_button(cx))
                             .child(self.modal_primary_button(
                                 "modal-create-channel-confirm",
-                                "Create Channel",
+                                if self.editing_channel.is_some() {
+                                    "Save"
+                                } else {
+                                    "Create Channel"
+                                },
                                 cx,
                                 Self::submit_create_channel,
                             )),
@@ -2657,6 +2769,193 @@ impl RootView {
             .and_then(|p| p.stage_role.as_deref())
             == Some("audience");
 
+                                    let text_channel_rows: Vec<gpui::Stateful<gpui::Div>> = sidebar_server.map(|s| {
+                                        let mut sorted_refs: Vec<&ChannelDto> = s
+                                            .channels
+                                            .iter()
+                                            .filter(|c| c.kind == "text")
+                                            .collect();
+                                        sorted_refs.sort_by_key(|c| {
+                                            c.category_id
+                                                .as_ref()
+                                                .and_then(|cid| {
+                                                    s.categories.iter().position(|cat| &cat.id == cid)
+                                                })
+                                                .unwrap_or(usize::MAX)
+                                        });
+                                        let grouped: Vec<(Option<(String, String)>, ChannelDto)> =
+                                            sorted_refs
+                                                .iter()
+                                                .enumerate()
+                                                .map(|(ix, c)| {
+                                                    let header =
+                                                        if ix == 0
+                                                            || sorted_refs[ix - 1].category_id
+                                                                != c.category_id
+                                                        {
+                                                            c.category_id
+                                                                .as_ref()
+                                                                .and_then(|cid| {
+                                                                    s.categories.iter().find(
+                                                                        |cat| &cat.id == cid,
+                                                                    )
+                                                                })
+                                                                .map(|cat| {
+                                                                    (
+                                                                        cat.id.clone(),
+                                                                        cat.name.to_uppercase(),
+                                                                    )
+                                                                })
+                                                        } else {
+                                                            None
+                                                        };
+                                                    (header, (*c).clone())
+                                                })
+                                                .collect();
+                                        grouped.into_iter().flat_map(|(header, c)| {
+                                            let mut out: Vec<gpui::Stateful<gpui::Div>> = Vec::new();
+                                            if let Some((cat_id, label)) = header {
+                                                out.push(
+                                                    div()
+                                                        .id(format!("cat-{cat_id}"))
+                                                        .px_2()
+                                                        .pt_2()
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::BOLD)
+                                                        .text_color(rgb(theme::TEXT_FAINT))
+                                                        .child(label),
+                                                );
+                                            }
+                                                let cid = c.id.clone();
+                                                let is_active = self.active_channel.as_deref() == Some(cid.as_str());
+                                                let unread = self.unread_counts.get(&cid).copied().unwrap_or(0);
+                                                let is_owner_row = self
+                                                    .active_server
+                                                    .and_then(|i| self.servers.get(i))
+                                                    .map(|s| {
+                                                        self.user
+                                                            .as_ref()
+                                                            .map(|u| s.server.owner_id == u.id)
+                                                            .unwrap_or(false)
+                                                    })
+                                                    .unwrap_or(false);
+                                                let del_cid = cid.clone();
+                                                let lock_cid = cid.clone();
+                                                let rename_cid = cid.clone();
+                                                let row = div()
+                                                    .id(format!("channel-{cid}"))
+                                                    .relative()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .rounded_md()
+                                                    .px_2()
+                                                    .py_1()
+                                                    .text_sm()
+                                                    .cursor_pointer()
+                                                    .when(is_active, |d| {
+                                                        d.bg(rgb(theme::BG_ACTIVE))
+                                                            .text_color(rgb(theme::TEXT_PRIMARY))
+                                                    })
+                                                    .when(!is_active && unread == 0, |d| {
+                                                        d.text_color(rgb(theme::TEXT_MUTED))
+                                                    })
+                                                    .when(!is_active && unread > 0, |d| {
+                                                        d.text_color(rgb(theme::TEXT_PRIMARY))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                    })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.select_channel(cid.clone(), cx);
+                                                    }))
+                                                    .when(is_active, |d| {
+                                                        d.child(
+                                                            div()
+                                                                .absolute()
+                                                                .left_0()
+                                                                .top(px(6.0))
+                                                                .w(px(3.0))
+                                                                .h(px(20.0))
+                                                                .rounded_full()
+                                                                .bg(rgb(theme::ACCENT)),
+                                                        )
+                                                    })
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .child(format!("# {}", c.name)),
+                                                    )
+                                                    .when(unread > 0, |d| {
+                                                        d.child(
+                                                            div()
+                                                                .flex_none()
+                                                                .rounded_full()
+                                                                .px_2()
+                                                                .py_0()
+                                                                .bg(rgb(theme::RED))
+                                                                .text_color(gpui::white())
+                                                                .text_xs()
+                                                                .font_weight(FontWeight::BOLD)
+                                                                .child(format!("{unread}")),
+                                                        )
+                                                    })
+                                                    .when(is_owner_row, |d| {
+                                                        d.child(
+                                                            div()
+                                                                .id(format!("del-{del_cid}"))
+                                                                .flex_none()
+                                                                .text_xs()
+                                                                .cursor_pointer()
+                                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                                .hover(|s| s.text_color(rgb(theme::RED)))
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    this.delete_channel(del_cid.clone(), cx);
+                                                                }))
+                                                                .child("✕"),
+                                                        )
+                                                    })
+                                                    .when(is_owner_row, |d| {
+                                                        d.child(
+                                                            div()
+                                                                .id(format!("lock-{lock_cid}"))
+                                                                .flex_none()
+                                                                .text_xs()
+                                                                .cursor_pointer()
+                                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                                .hover(|s| s.text_color(rgb(theme::TEXT_PRIMARY)))
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    this.toggle_channel_lock(lock_cid.clone(), !c.is_locked, cx);
+                                                                }))
+                                                                .child(if c.is_locked { "🔒" } else { "🔓" }),
+                                                        )
+                                                    })
+                                                    .when(is_owner_row, |d| {
+                                                        d.child(
+                                                            div()
+                                                                .id(format!("rename-{rename_cid}"))
+                                                                .flex_none()
+                                                                .text_xs()
+                                                                .cursor_pointer()
+                                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                                .hover(|s| s.text_color(rgb(theme::TEXT_PRIMARY)))
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    this.open_rename_channel(
+                                                                        rename_cid.clone(),
+                                                                        c.name.clone(),
+                                                                        c.slowmode_seconds,
+                                                                        cx,
+                                                                    );
+                                                                }))
+                                                                .child("✏️"),
+                                                        )
+                                                    });
+                                            out.push(row);
+                                            out
+                                        }).collect::<Vec<_>>()
+                                    }).unwrap_or_default();
+
         div()
             .id("workspace")
             .size_full()
@@ -3128,171 +3427,7 @@ impl RootView {
                                                 },
                                             ),
                                     )
-                                    .children(sidebar_server.map(|s| {
-                                        let mut sorted_refs: Vec<&ChannelDto> = s
-                                            .channels
-                                            .iter()
-                                            .filter(|c| c.kind == "text")
-                                            .collect();
-                                        sorted_refs.sort_by_key(|c| {
-                                            c.category_id
-                                                .as_ref()
-                                                .and_then(|cid| {
-                                                    s.categories.iter().position(|cat| &cat.id == cid)
-                                                })
-                                                .unwrap_or(usize::MAX)
-                                        });
-                                        let grouped: Vec<(Option<(String, String)>, ChannelDto)> =
-                                            sorted_refs
-                                                .iter()
-                                                .enumerate()
-                                                .map(|(ix, c)| {
-                                                    let header =
-                                                        if ix == 0
-                                                            || sorted_refs[ix - 1].category_id
-                                                                != c.category_id
-                                                        {
-                                                            c.category_id
-                                                                .as_ref()
-                                                                .and_then(|cid| {
-                                                                    s.categories.iter().find(
-                                                                        |cat| &cat.id == cid,
-                                                                    )
-                                                                })
-                                                                .map(|cat| {
-                                                                    (
-                                                                        cat.id.clone(),
-                                                                        cat.name.to_uppercase(),
-                                                                    )
-                                                                })
-                                                        } else {
-                                                            None
-                                                        };
-                                                    (header, (*c).clone())
-                                                })
-                                                .collect();
-                                        grouped.into_iter().flat_map(|(header, c)| {
-                                            let mut out: Vec<gpui::Stateful<gpui::Div>> = Vec::new();
-                                            if let Some((cat_id, label)) = header {
-                                                out.push(
-                                                    div()
-                                                        .id(format!("cat-{cat_id}"))
-                                                        .px_2()
-                                                        .pt_2()
-                                                        .text_xs()
-                                                        .font_weight(FontWeight::BOLD)
-                                                        .text_color(rgb(theme::TEXT_FAINT))
-                                                        .child(label),
-                                                );
-                                            }
-                                                let cid = c.id.clone();
-                                                let is_active = self.active_channel.as_deref() == Some(cid.as_str());
-                                                let unread = self.unread_counts.get(&cid).copied().unwrap_or(0);
-                                                let is_owner_row = self
-                                                    .active_server
-                                                    .and_then(|i| self.servers.get(i))
-                                                    .map(|s| {
-                                                        self.user
-                                                            .as_ref()
-                                                            .map(|u| s.server.owner_id == u.id)
-                                                            .unwrap_or(false)
-                                                    })
-                                                    .unwrap_or(false);
-                                                let del_cid = cid.clone();
-                                                let lock_cid = cid.clone();
-                                                let row = div()
-                                                    .id(format!("channel-{cid}"))
-                                                    .relative()
-                                                    .flex()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .gap_1()
-                                                    .rounded_md()
-                                                    .px_2()
-                                                    .py_1()
-                                                    .text_sm()
-                                                    .cursor_pointer()
-                                                    .when(is_active, |d| {
-                                                        d.bg(rgb(theme::BG_ACTIVE))
-                                                            .text_color(rgb(theme::TEXT_PRIMARY))
-                                                    })
-                                                    .when(!is_active && unread == 0, |d| {
-                                                        d.text_color(rgb(theme::TEXT_MUTED))
-                                                    })
-                                                    .when(!is_active && unread > 0, |d| {
-                                                        d.text_color(rgb(theme::TEXT_PRIMARY))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                    })
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.select_channel(cid.clone(), cx);
-                                                    }))
-                                                    .when(is_active, |d| {
-                                                        d.child(
-                                                            div()
-                                                                .absolute()
-                                                                .left_0()
-                                                                .top(px(6.0))
-                                                                .w(px(3.0))
-                                                                .h(px(20.0))
-                                                                .rounded_full()
-                                                                .bg(rgb(theme::ACCENT)),
-                                                        )
-                                                    })
-                                                    .child(
-                                                        div()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .truncate()
-                                                            .child(format!("# {}", c.name)),
-                                                    )
-                                                    .when(unread > 0, |d| {
-                                                        d.child(
-                                                            div()
-                                                                .flex_none()
-                                                                .rounded_full()
-                                                                .px_2()
-                                                                .py_0()
-                                                                .bg(rgb(theme::RED))
-                                                                .text_color(gpui::white())
-                                                                .text_xs()
-                                                                .font_weight(FontWeight::BOLD)
-                                                                .child(format!("{unread}")),
-                                                        )
-                                                    })
-                                                    .when(is_owner_row, |d| {
-                                                        d.child(
-                                                            div()
-                                                                .id(format!("del-{del_cid}"))
-                                                                .flex_none()
-                                                                .text_xs()
-                                                                .cursor_pointer()
-                                                                .text_color(rgb(theme::TEXT_FAINT))
-                                                                .hover(|s| s.text_color(rgb(theme::RED)))
-                                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                                    this.delete_channel(del_cid.clone(), cx);
-                                                                }))
-                                                                .child("✕"),
-                                                        )
-                                                    })
-                                                    .when(is_owner_row, |d| {
-                                                        d.child(
-                                                            div()
-                                                                .id(format!("lock-{lock_cid}"))
-                                                                .flex_none()
-                                                                .text_xs()
-                                                                .cursor_pointer()
-                                                                .text_color(rgb(theme::TEXT_FAINT))
-                                                                .hover(|s| s.text_color(rgb(theme::TEXT_PRIMARY)))
-                                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                                    this.toggle_channel_lock(lock_cid.clone(), !c.is_locked, cx);
-                                                                }))
-                                                                .child(if c.is_locked { "🔒" } else { "🔓" }),
-                                                        )
-                                                    });
-                                            out.push(row);
-                                            out
-                                        }).collect::<Vec<_>>()
-                                    }).unwrap_or_default()),
+                                    .children(text_channel_rows)
                             )
                             .child(
                                 div()
@@ -3321,6 +3456,8 @@ impl RootView {
                                                     self.voice_channel_id.as_deref() == Some(cid.as_str());
                                                 let occupants =
                                                     self.voice_counts.get(&cid).copied().unwrap_or(0);
+                                                let lock_cid = cid.clone();
+                                                let lock_now = c.is_locked;
                                                 let is_owner_row = self
                                                     .active_server
                                                     .and_then(|i| self.servers.get(i))
@@ -3404,6 +3541,21 @@ impl RootView {
                                                                             this.delete_channel(del_cid.clone(), cx);
                                                                         }))
                                                                         .child("✕"),
+                                                                )
+                                                            })
+                                                            .when(is_owner_row, |d| {
+                                                                d.child(
+                                                                    div()
+                                                                        .id(format!("lockv-{lock_cid}"))
+                                                                        .flex_none()
+                                                                        .text_xs()
+                                                                        .cursor_pointer()
+                                                                        .text_color(rgb(theme::TEXT_FAINT))
+                                                                        .hover(|s| s.text_color(rgb(theme::TEXT_PRIMARY)))
+                                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                                            this.toggle_channel_lock(lock_cid.clone(), !lock_now, cx);
+                                                                        }))
+                                                                        .child(if c.is_locked { "🔒" } else { "🔓" }),
                                                                 )
                                                             }),
                                                     );

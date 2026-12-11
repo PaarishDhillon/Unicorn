@@ -381,11 +381,11 @@ impl ApiClient {
         Ok(())
     }
 
-    pub fn create_server(&self, name: &str) -> Result<ServerDetailDto, String> {
+    pub fn create_server(&self, name: &str, icon_color: &str) -> Result<ServerDetailDto, String> {
         let v = self.request(
             reqwest::Method::POST,
             "/api/servers",
-            Some(serde_json::json!({ "name": name })),
+            Some(serde_json::json!({ "name": name, "iconColor": icon_color })),
         )?;
         serde_json::from_value(v.get("detail").cloned().unwrap_or(Value::Null))
             .map_err(|e| format!("Invalid create-server response: {e}"))
@@ -406,11 +406,12 @@ impl ApiClient {
         server_id: &str,
         name: &str,
         kind: &str,
+        slowmode_seconds: i64,
     ) -> Result<ChannelDto, String> {
         let v = self.request(
             reqwest::Method::POST,
             &format!("/api/servers/{server_id}/channels"),
-            Some(serde_json::json!({ "name": name, "type": kind })),
+            Some(serde_json::json!({ "name": name, "type": kind, "slowmodeSeconds": slowmode_seconds })),
         )?;
         serde_json::from_value(v.get("channel").cloned().unwrap_or(Value::Null))
             .map_err(|e| format!("Invalid create-channel response: {e}"))
@@ -439,6 +440,30 @@ impl ApiClient {
         )?;
         serde_json::from_value(v.get("user").cloned().unwrap_or(Value::Null))
             .map_err(|e| format!("Invalid profile response: {e}"))
+    }
+
+    pub fn update_channel(
+        &self,
+        channel_id: &str,
+        name: Option<&str>,
+        slowmode_seconds: Option<i64>,
+    ) -> Result<(), String> {
+        let mut body = serde_json::Map::new();
+        if let Some(name) = name {
+            body.insert("name".to_string(), Value::String(name.to_string()));
+        }
+        if let Some(slow) = slowmode_seconds {
+            body.insert(
+                "slowmodeSeconds".to_string(),
+                Value::from(slow),
+            );
+        }
+        self.request(
+            reqwest::Method::PATCH,
+            &format!("/api/channels/{channel_id}"),
+            Some(Value::Object(body)),
+        )?;
+        Ok(())
     }
 
     pub fn update_channel_lock(&self, channel_id: &str, locked: bool) -> Result<(), String> {
