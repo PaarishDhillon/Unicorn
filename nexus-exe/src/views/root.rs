@@ -2163,6 +2163,10 @@ impl RootView {
                 let is_self = payload.get("userId").and_then(|v| v.as_str())
                     == self.user.as_ref().map(|u| u.id.as_str());
                 if !is_self {
+                    // A (re)started stream gets a fresh relay-request slot.
+                    if let Some(uid) = payload.get("userId").and_then(|v| v.as_str()) {
+                        self.relay_requested.remove(uid);
+                    }
                     let streamer_name = payload
                         .get("userId")
                         .and_then(|v| v.as_str())
