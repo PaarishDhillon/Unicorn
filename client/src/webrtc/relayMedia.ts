@@ -575,11 +575,15 @@ interface SelectedRelayCodec {
 
 const CODEC_PROBE_TABLE: Record<StreamCodec, Array<{ codec: string; label: string; avcFormat?: 'annexb' }>> = {
   auto: [
+    // H264 first: hardware encode is ubiquitous, while VP9/AV1 often fall
+    // back to software at high resolutions (~200ms+/frame at 1600p), which
+    // starved the relay to ~1 FPS. isConfigSupported cannot distinguish
+    // hardware from software fallback for 'prefer-hardware'.
+    { codec: 'avc1.640033', label: 'H264', avcFormat: 'annexb' },
+    { codec: 'avc1.4d002a', label: 'H264', avcFormat: 'annexb' },
     { codec: 'vp09.00.50.08', label: 'VP9' },
     { codec: 'vp09.00.41.08', label: 'VP9' },
     { codec: 'av01.0.13M.08', label: 'AV1' },
-    { codec: 'avc1.640033', label: 'H264', avcFormat: 'annexb' },
-    { codec: 'avc1.4d002a', label: 'H264', avcFormat: 'annexb' },
     { codec: 'vp8', label: 'VP8' }
   ],
   VP9: [
@@ -844,7 +848,7 @@ export class RelayScreenSender {
     }
 
     // Backpressure & congestion adaptation BEFORE encoding so reference delta chain is never broken
-    const congested = !this.canSendFrame() || (this.encoder ? this.encoder.encodeQueueSize > 1 : false);
+    const congested = !this.canSendFrame() || (this.encoder ? this.encoder.encodeQueueSize > 4 : false);
     if (now - this.lastAimdAt >= 450) {
       this.lastAimdAt = now;
       const ceiling = Math.min(18_000_000, this.config.maxBitrateKbps * 1000);
@@ -873,7 +877,13 @@ export class RelayScreenSender {
 
     const rawW = srcFrame.displayWidth || srcFrame.codedWidth || 1920;
     const rawH = srcFrame.displayHeight || srcFrame.codedHeight || 1080;
-    const { width, height, scaled } = getTargetDimensions(rawW, rawH, this.config.resolution);
+    const target = getTargetDimensions(rawW, rawH, this.config.resolution);
+    // Relay is the NAT fallback path: cap encode size at 1080p so software
+    // encoders can keep up (a 1600p source otherwise collapses to ~1 FPS).
+    const relayScale = Math.min(1, 1920 / target.width, 1080 / target.height);
+    const width = Math.max(2, Math.floor((target.width * relayScale) / 2) * 2);
+    const height = Math.max(2, Math.floor((target.height * relayScale) / 2) * 2);
+    const scaled = target.scaled || relayScale < 0.995;
     const configKey = `${this.config.codec}:${width}x${height}:${relayFps}`;
 
     if (!this.encoder || this.configuredKey !== configKey) {
