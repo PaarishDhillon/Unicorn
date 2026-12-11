@@ -101,6 +101,40 @@ pub struct ServerDetailDto {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ServerUrlDto {
+    pub label: String,
+    pub url: String,
+    #[serde(default)]
+    pub kind: String,
+}
+
+fn mime_guess(filename: &str) -> &'static str {
+    let lower = filename.to_ascii_lowercase();
+    if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".gif") {
+        "image/gif"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else if lower.ends_with(".mp4") {
+        "video/mp4"
+    } else if lower.ends_with(".mov") {
+        "video/quicktime"
+    } else if lower.ends_with(".webm") {
+        "video/webm"
+    } else if lower.ends_with(".mp3") {
+        "audio/mpeg"
+    } else if lower.ends_with(".wav") {
+        "audio/wav"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AttachmentDto {
     pub id: String,
     pub filename: String,
@@ -452,6 +486,47 @@ impl ApiClient {
         )?;
         serde_json::from_value(v.get("user").cloned().unwrap_or(Value::Null))
             .map_err(|e| format!("Invalid profile response: {e}"))
+    }
+
+    /// Upload a local file to POST /api/upload; returns the attachment.
+    pub fn upload_file(&self, path: &std::path::Path) -> Result<AttachmentDto, String> {
+        let filename = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "upload".to_string());
+        let bytes = std::fs::read(path).map_err(|e| format!("Cannot read file: {e}"))?;
+        let mime = mime_guess(&filename);
+        let part = reqwest::blocking::multipart::Part::bytes(bytes)
+            .file_name(filename)
+            .mime_str(mime)
+            .map_err(|e| e.to_string())?;
+        let form = reqwest::blocking::multipart::Form::new().part("file", part);
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(60))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let mut req = client.post(self.url("/api/upload")).multipart(form);
+        if let Some(token) = &self.token {
+            req = req.bearer_auth(token);
+        }
+        let resp = req
+            .send()
+            .map_err(|e| format!("Cannot reach server at {}: {e}", self.base_url))?;
+        let status = resp.status();
+        if status.is_success() {
+            let v: Value = resp.json().map_err(|e| e.to_string())?;
+            serde_json::from_value(v.get("attachment").cloned().unwrap_or(Value::Null))
+                .map_err(|e| format!("Invalid upload response: {e}"))
+        } else {
+            Err(format!("HTTP {status}"))
+        }
+    }
+
+    /// GET /api/server-info → shareable addresses for this host.
+    pub fn server_info(&self) -> Result<Vec<ServerUrlDto>, String> {
+        let v = self.request(reqwest::Method::GET, "/api/server-info", None)?;
+        let list = v.get("urls").cloned().unwrap_or(Value::Null);
+        serde_json::from_value(list).map_err(|e| format!("Invalid server-info response: {e}"))
     }
 
     pub fn update_channel(

@@ -12,9 +12,11 @@ use serde_json::{Value, json};
 use crate::components::text_field::{TextField, TextFieldEvent};
 use crate::services::api::{
     ApiClient, ChannelDto, DmThreadDto, FriendEntryDto, MessageDto, RoleDto, ServerDetailDto,
-    UserDto, VoiceParticipantDto, run_blocking,
+    ServerUrlDto, UserDto, VoiceParticipantDto, run_blocking,
 };
-use crate::services::voice::{VoiceCommand, VoiceEvent, connect_voice};
+use crate::services::voice::{
+    VoiceCommand, VoiceEvent, build_ice_servers, connect_voice, list_audio_devices,
+};
 use crate::services::ws::{WsCommand, connect_ws};
 use crate::theme;
 
@@ -31,6 +33,16 @@ fn now_ms() -> i64 {
 enum Screen {
     Connect,
     Workspace,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum PrefToggle {
+    EchoCancellation,
+    NoiseSuppression,
+    AutoGain,
+    SoundEffects,
+    Notifications,
+    PublicStun,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -90,8 +102,20 @@ pub struct RootView {
     settings_status_input: Entity<TextField>,
     settings_banner_input: Entity<TextField>,
     settings_avatar_input: Entity<TextField>,
+    settings_turn_url_input: Entity<TextField>,
+    settings_turn_user_input: Entity<TextField>,
+    settings_turn_cred_input: Entity<TextField>,
+    settings_custom_stun_input: Entity<TextField>,
     settings_presence: String,
     settings_avatar_color: String,
+    local_settings: LocalSettings,
+    settings_tab: String,
+    audio_inputs: Vec<String>,
+    audio_outputs: Vec<String>,
+    mic_level: f32,
+    ptt_capturing: bool,
+    server_urls: Vec<ServerUrlDto>,
+    copied_url: Option<String>,
     replying_to: Option<(String, String, String)>,
     local_speaking: bool,
     search_input: Entity<TextField>,
@@ -173,6 +197,163 @@ fn save_volumes(volumes: &HashMap<String, f32>) {
     }
     let map: HashMap<String, f32> = volumes.clone();
     if let Ok(text) = serde_json::to_string(&map) {
+        let _ = std::fs::write(&path, text);
+    }
+}
+
+/// Local (per-install) preferences mirrored from the web client's
+/// SettingsModal tabs, persisted to %APPDATA%\Unicorn\settings.json.
+#[derive(Clone, Debug)]
+struct LocalSettings {
+    input_device: String,
+    output_device: String,
+    /// Noise gate as a percentage (web scale 2..60); RMS = pct * 0.002.
+    vad_percent: f32,
+    ptt_enabled: bool,
+    ptt_key: String,
+    echo_cancellation: bool,
+    noise_suppression: bool,
+    auto_gain: bool,
+    sound_effects: bool,
+    stream_resolution: String,
+    stream_fps: u32,
+    stream_bitrate_kbps: u32,
+    use_public_stun: bool,
+    turn_url: String,
+    turn_username: String,
+    turn_credential: String,
+    custom_stun: String,
+    notifications_enabled: bool,
+}
+
+impl Default for LocalSettings {
+    fn default() -> Self {
+        Self {
+            input_device: String::new(),
+            output_device: String::new(),
+            vad_percent: 10.0,
+            ptt_enabled: false,
+            ptt_key: "v".to_string(),
+            echo_cancellation: true,
+            noise_suppression: true,
+            auto_gain: true,
+            sound_effects: true,
+            stream_resolution: "720p".to_string(),
+            stream_fps: 30,
+            stream_bitrate_kbps: 2500,
+            use_public_stun: true,
+            turn_url: String::new(),
+            turn_username: String::new(),
+            turn_credential: String::new(),
+            custom_stun: String::new(),
+            notifications_enabled: true,
+        }
+    }
+}
+
+impl LocalSettings {
+    fn vad_rms(&self) -> f32 {
+        (self.vad_percent * 0.002).clamp(0.001, 0.5)
+    }
+
+    fn stream_dims(&self) -> (u32, u32, bool) {
+        match self.stream_resolution.as_str() {
+            "source" => (1280, 720, true),
+            "2160p" => (3840, 2160, false),
+            "1440p" => (2560, 1440, false),
+            "1080p" => (1920, 1080, false),
+            _ => (1280, 720, false),
+        }
+    }
+
+    fn ice_servers(&self) -> Vec<crate::services::voice::RTCIceServer> {
+        build_ice_servers(
+            self.use_public_stun,
+            &self.turn_url,
+            &self.turn_username,
+            &self.turn_credential,
+            &self.custom_stun,
+        )
+    }
+}
+
+fn settings_path() -> std::path::PathBuf {
+    std::env::var_os("APPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("Unicorn")
+        .join("settings.json")
+}
+
+fn load_settings() -> LocalSettings {
+    let mut s = LocalSettings::default();
+    let Ok(text) = std::fs::read_to_string(settings_path()) else {
+        return s;
+    };
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&text) else {
+        return s;
+    };
+    let get_str = |k: &str| map.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let get_bool = |k: &str, d: bool| map.get(k).and_then(|v| v.as_bool()).unwrap_or(d);
+    s.input_device = get_str("inputDevice");
+    s.output_device = get_str("outputDevice");
+    if let Some(f) = map.get("vadPercent").and_then(|v| v.as_f64()) {
+        s.vad_percent = (f as f32).clamp(0.0, 100.0);
+    }
+    s.ptt_enabled = get_bool("pttEnabled", false);
+    let key = get_str("pttKey");
+    if !key.is_empty() {
+        s.ptt_key = key;
+    }
+    s.echo_cancellation = get_bool("echoCancellation", true);
+    s.noise_suppression = get_bool("noiseSuppression", true);
+    s.auto_gain = get_bool("autoGain", true);
+    s.sound_effects = get_bool("soundEffects", true);
+    let res = get_str("streamResolution");
+    if !res.is_empty() {
+        s.stream_resolution = res;
+    }
+    if let Some(n) = map.get("streamFps").and_then(|v| v.as_u64()) {
+        s.stream_fps = (n as u32).clamp(1, 120);
+    }
+    if let Some(n) = map.get("streamBitrateKbps").and_then(|v| v.as_u64()) {
+        s.stream_bitrate_kbps = n as u32;
+    }
+    s.use_public_stun = get_bool("usePublicStun", true);
+    s.turn_url = get_str("turnUrl");
+    s.turn_username = get_str("turnUsername");
+    s.turn_credential = get_str("turnCredential");
+    s.custom_stun = get_str("customStun");
+    s.notifications_enabled = get_bool("notificationsEnabled", true);
+    s
+}
+
+fn save_settings(s: &LocalSettings) {
+    let path = settings_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let text = json!({
+        "inputDevice": s.input_device,
+        "outputDevice": s.output_device,
+        "vadPercent": s.vad_percent,
+        "pttEnabled": s.ptt_enabled,
+        "pttKey": s.ptt_key,
+        "echoCancellation": s.echo_cancellation,
+        "noiseSuppression": s.noise_suppression,
+        "autoGain": s.auto_gain,
+        "soundEffects": s.sound_effects,
+        "streamResolution": s.stream_resolution,
+        "streamFps": s.stream_fps,
+        "streamBitrateKbps": s.stream_bitrate_kbps,
+        "usePublicStun": s.use_public_stun,
+        "turnUrl": s.turn_url,
+        "turnUsername": s.turn_username,
+        "turnCredential": s.turn_credential,
+        "customStun": s.custom_stun,
+        "notificationsEnabled": s.notifications_enabled,
+    });
+    if let Ok(text) = serde_json::to_string(&text) {
         let _ = std::fs::write(&path, text);
     }
 }
@@ -300,6 +481,14 @@ impl RootView {
             cx.new(|cx| TextField::new(cx, "settings-banner", "", "Banner URL (leave empty to clear)", false));
         let settings_avatar_input =
             cx.new(|cx| TextField::new(cx, "settings-avatar", "", "Avatar URL (leave empty for initial)", false));
+        let settings_turn_url_input =
+            cx.new(|cx| TextField::new(cx, "settings-turn-url", "", "turn:your-turn-server.com:3478", false));
+        let settings_turn_user_input =
+            cx.new(|cx| TextField::new(cx, "settings-turn-user", "", "TURN username", false));
+        let settings_turn_cred_input =
+            cx.new(|cx| TextField::new(cx, "settings-turn-cred", "", "TURN password / credential", true));
+        let settings_custom_stun_input =
+            cx.new(|cx| TextField::new(cx, "settings-custom-stun", "", "stun:stun.example.com:3478", false));
         let slowmode_input =
             cx.new(|cx| TextField::new(cx, "slowmode", "", "Slowmode seconds (0 = off)", false));
         let role_name_input =
@@ -324,6 +513,7 @@ impl RootView {
                 }
             },
         );
+        let local_settings = load_settings();
         let mut view = Self {
             connect,
             screen: Screen::Connect,
@@ -366,14 +556,26 @@ impl RootView {
             settings_status_input,
             settings_banner_input,
             settings_avatar_input,
+            settings_turn_url_input,
+            settings_turn_user_input,
+            settings_turn_cred_input,
+            settings_custom_stun_input,
             settings_presence: "online".to_string(),
             settings_avatar_color: "#5865F2".to_string(),
+            local_settings: local_settings.clone(),
+            settings_tab: "profile".to_string(),
+            audio_inputs: Vec::new(),
+            audio_outputs: Vec::new(),
+            mic_level: 0.0,
+            ptt_capturing: false,
+            server_urls: Vec::new(),
+            copied_url: None,
             replying_to: None,
             local_speaking: false,
             search_input,
             _search_subscription: search_subscription,
             search_results: Vec::new(),
-            notifications_enabled: true,
+            notifications_enabled: local_settings.notifications_enabled,
             members_online_only: false,
             show_members: true,
             window_title_cache: String::new(),
@@ -1050,6 +1252,7 @@ impl RootView {
             let _ = tx.send(VoiceCommand::SetUserVolume(uid, vol));
         }
         self.voice_tx = Some(tx);
+        self.apply_voice_settings();
         self.voice_channel_id = Some(channel_id);
         self.voice_participants = participants;
         self.sync_stage_mute();
@@ -1066,6 +1269,12 @@ impl RootView {
         match event {
             VoiceEvent::SignalOut { event, payload } => {
                 self.send_ws(&event, payload, None);
+            }
+            VoiceEvent::LocalLevel(level) => {
+                self.mic_level = level;
+                if self.modal == Modal::Settings && self.settings_tab == "voice" {
+                    cx.notify();
+                }
             }
             VoiceEvent::LocalSpeaking(speaking) => {
                 self.local_speaking = speaking;
@@ -1312,7 +1521,7 @@ impl RootView {
         let is_message_toast = channel_id.is_some();
         self.notifications
             .push((title.to_string(), body, now + 6_000, channel_id));
-        if is_message_toast {
+        if is_message_toast && self.local_settings.sound_effects {
             std::thread::spawn(|| unsafe {
                 let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(
                     windows::Win32::UI::WindowsAndMessaging::MB_OK,
@@ -1369,6 +1578,395 @@ impl RootView {
         cx.notify();
     }
 
+    fn persist_local_settings(&mut self) {
+        self.local_settings.notifications_enabled = self.notifications_enabled;
+        save_settings(&self.local_settings);
+    }
+
+    /// Push the persisted local settings into the voice service (ICE list,
+    /// VAD threshold, devices, stream defaults, PTT gate). No-op when not
+    /// connected to voice; values also apply on the next join.
+    fn apply_voice_settings(&self) {
+        if let Some(tx) = &self.voice_tx {
+            let _ = tx.send(VoiceCommand::SetIceServers(
+                self.local_settings.ice_servers(),
+            ));
+            let _ = tx.send(VoiceCommand::SetVadThreshold(self.local_settings.vad_rms()));
+            let _ = tx.send(VoiceCommand::SetDevices {
+                input: self.local_settings.input_device.clone(),
+                output: self.local_settings.output_device.clone(),
+            });
+            let (w, h, source) = self.local_settings.stream_dims();
+            let _ = tx.send(VoiceCommand::SetStreamSettings {
+                width: w,
+                height: h,
+                fps: self.local_settings.stream_fps,
+                bitrate_kbps: self.local_settings.stream_bitrate_kbps,
+                source,
+            });
+            let _ = tx.send(VoiceCommand::SetPttBlocked(
+                self.local_settings.ptt_enabled,
+            ));
+        }
+    }
+
+    fn settings_toggle_row(
+        &self,
+        cx: &Context<Self>,
+        id: &'static str,
+        title: &str,
+        desc: &str,
+        kind: PrefToggle,
+    ) -> impl IntoElement {
+        let on = match kind {
+            PrefToggle::EchoCancellation => self.local_settings.echo_cancellation,
+            PrefToggle::NoiseSuppression => self.local_settings.noise_suppression,
+            PrefToggle::AutoGain => self.local_settings.auto_gain,
+            PrefToggle::SoundEffects => self.local_settings.sound_effects,
+            PrefToggle::Notifications => self.notifications_enabled,
+            PrefToggle::PublicStun => self.local_settings.use_public_stun,
+        };
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .rounded_lg()
+            .bg(rgb(theme::BG_SIDEBAR))
+            .px_3()
+            .py_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme::TEXT_BODY))
+                            .child(title.to_string()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_FAINT))
+                            .child(desc.to_string()),
+                    ),
+            )
+            .child(
+                div()
+                    .id(id)
+                    .rounded_md()
+                    .px_3()
+                    .py_1()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .cursor_pointer()
+                    .when(on, |b| b.bg(rgb(theme::ACCENT)).text_color(gpui::white()))
+                    .when(!on, |b| {
+                        b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_MUTED))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        match kind {
+                            PrefToggle::EchoCancellation => {
+                                this.local_settings.echo_cancellation =
+                                    !this.local_settings.echo_cancellation;
+                            }
+                            PrefToggle::NoiseSuppression => {
+                                this.local_settings.noise_suppression =
+                                    !this.local_settings.noise_suppression;
+                            }
+                            PrefToggle::AutoGain => {
+                                this.local_settings.auto_gain = !this.local_settings.auto_gain;
+                            }
+                            PrefToggle::SoundEffects => {
+                                this.local_settings.sound_effects =
+                                    !this.local_settings.sound_effects;
+                            }
+                            PrefToggle::Notifications => {
+                                this.notifications_enabled = !this.notifications_enabled;
+                            }
+                            PrefToggle::PublicStun => {
+                                this.local_settings.use_public_stun =
+                                    !this.local_settings.use_public_stun;
+                                this.apply_voice_settings();
+                            }
+                        }
+                        this.persist_local_settings();
+                        cx.notify();
+                    }))
+                    .child(if on { "On" } else { "Off" }),
+            )
+    }
+
+    fn settings_device_list(
+        &self,
+        cx: &Context<Self>,
+        input: bool,
+        devices: &[String],
+        selected: &str,
+    ) -> impl IntoElement {
+        let mut rows: Vec<(String, String)> =
+            vec![(String::new(), "System Default".to_string())];
+        rows.extend(devices.iter().map(|d| (d.clone(), d.clone())));
+        div()
+            .id(if input {
+                "input-devices-scroll"
+            } else {
+                "output-devices-scroll"
+            })
+            .flex_none()
+            .h(px(112.0))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(rows.into_iter().enumerate().map(|(i, (value, label))| {
+                let is_selected = value == selected;
+                let value2 = value.clone();
+                div()
+                    .id(format!(
+                        "{}-device-{i}",
+                        if input { "input" } else { "output" }
+                    ))
+                    .rounded_md()
+                    .px_2()
+                    .py_1()
+                    .text_sm()
+                    .truncate()
+                    .cursor_pointer()
+                    .when(is_selected, |b| {
+                        b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                    })
+                    .when(!is_selected, |b| {
+                        b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_MUTED))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if input {
+                            this.local_settings.input_device = value2.clone();
+                        } else {
+                            this.local_settings.output_device = value2.clone();
+                        }
+                        this.persist_local_settings();
+                        this.apply_voice_settings();
+                        cx.notify();
+                    }))
+                    .child(label)
+            }))
+    }
+
+    fn save_ice_settings(&mut self, cx: &mut Context<Self>) {
+        self.local_settings.turn_url = self
+            .settings_turn_url_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_string();
+        self.local_settings.turn_username = self
+            .settings_turn_user_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_string();
+        self.local_settings.turn_credential = self
+            .settings_turn_cred_input
+            .read(cx)
+            .text()
+            .to_string();
+        self.local_settings.custom_stun = self
+            .settings_custom_stun_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_string();
+        self.persist_local_settings();
+        self.apply_voice_settings();
+        self.status = "ICE / TURN settings updated".into();
+        cx.notify();
+    }
+
+    /// File-picker upload for banner/avatar: uploads the file, patches the
+    /// profile field immediately (like web), and mirrors the URL into the
+    /// corresponding settings text field.
+    fn pick_and_upload(&mut self, cx: &mut Context<Self>, banner: bool) {
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let base = self.base_url.clone();
+        let (dname, stext, presence, color, cur_banner, cur_avatar) = self
+            .user
+            .as_ref()
+            .map(|u| {
+                (
+                    u.display_name.clone(),
+                    u.status_text.clone(),
+                    u.presence.clone(),
+                    u.avatar_color.clone(),
+                    u.banner_url.clone().unwrap_or_default(),
+                    u.avatar_url.clone().unwrap_or_default(),
+                )
+            })
+            .unwrap_or_default();
+        let banner_input = self.settings_banner_input.clone();
+        let avatar_input = self.settings_avatar_input.clone();
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose an image".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let path = match rx.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                _ => None,
+            };
+            let Some(path) = path else { return };
+            let client = ApiClient::new(base, Some(token));
+            let (dname2, stext2, presence2, color2) =
+                (dname.clone(), stext.clone(), presence.clone(), color.clone());
+            let (cur_banner2, cur_avatar2) = (cur_banner.clone(), cur_avatar.clone());
+            let rx2 = run_blocking(move || -> Result<(UserDto, String), String> {
+                let att = client.upload_file(&path)?;
+                let url = att.url.clone();
+                let user = client.update_profile(
+                    &dname2,
+                    &stext2,
+                    &presence2,
+                    &color2,
+                    if banner {
+                        if cur_avatar2.is_empty() {
+                            None
+                        } else {
+                            Some(cur_avatar2.as_str())
+                        }
+                    } else {
+                        Some(url.as_str())
+                    },
+                    if banner {
+                        Some(url.as_str())
+                    } else if cur_banner2.is_empty() {
+                        None
+                    } else {
+                        Some(cur_banner2.as_str())
+                    },
+                )?;
+                Ok((user, url))
+            });
+            let result = rx2
+                .await
+                .unwrap_or_else(|_| Err("Request cancelled".into()));
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok((user, url)) => {
+                        view.user = Some(user);
+                        if banner {
+                            banner_input.update(cx, |f, cx| f.set_text(cx, &url));
+                            view.status = "Banner updated".into();
+                        } else {
+                            avatar_input.update(cx, |f, cx| f.set_text(cx, &url));
+                            view.status = "Avatar updated".into();
+                        }
+                        view.load_servers(cx);
+                    }
+                    Err(e) => {
+                        view.status = SharedString::from(e);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn settings_tab_button(
+        &self,
+        cx: &Context<Self>,
+        key: &'static str,
+        text: &str,
+    ) -> impl IntoElement {
+        let selected = self.settings_tab == key;
+        div()
+            .id(format!("settings-tab-{key}"))
+            .rounded_md()
+            .px_3()
+            .py_2()
+            .text_sm()
+            .cursor_pointer()
+            .when(selected, |b| {
+                b.bg(rgb(theme::BG_ACTIVE)).text_color(gpui::white())
+            })
+            .when(!selected, |b| {
+                b.text_color(rgb(theme::TEXT_MUTED))
+                    .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.settings_tab = key.to_string();
+                cx.notify();
+            }))
+            .child(text.to_string())
+    }
+
+    fn settings_small_btn<F>(
+        &self,
+        cx: &Context<Self>,
+        id: &'static str,
+        text: &str,
+        primary: bool,
+        act: F,
+    ) -> impl IntoElement
+    where
+        F: Fn(&mut Self, &mut Context<Self>) + 'static,
+    {
+        div()
+            .id(id)
+            .rounded_md()
+            .px_3()
+            .py_1()
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .cursor_pointer()
+            .when(primary, |b| {
+                b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+            })
+            .when(!primary, |b| {
+                b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_MUTED))
+            })
+            .on_click(cx.listener(move |this, _, _, cx| act(this, cx)))
+            .child(text.to_string())
+    }
+
+    fn settings_chip<F>(
+        &self,
+        cx: &Context<Self>,
+        id: String,
+        text: String,
+        selected: bool,
+        act: F,
+    ) -> impl IntoElement
+    where
+        F: Fn(&mut Self, &mut Context<Self>) + 'static,
+    {
+        div()
+            .id(id)
+            .rounded_md()
+            .px_3()
+            .py_1()
+            .text_sm()
+            .cursor_pointer()
+            .when(selected, |b| {
+                b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+            })
+            .when(!selected, |b| {
+                b.bg(rgb(theme::BG_MAIN))
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+            })
+            .on_click(cx.listener(move |this, _, _, cx| act(this, cx)))
+            .child(text)
+    }
+
     fn open_settings(&mut self, cx: &mut Context<Self>) {
         let (name, status, presence, color, banner, avatar) = self
             .user
@@ -1402,7 +2000,46 @@ impl RootView {
             .new(|cx| TextField::new(cx, "settings-banner", &banner, "Banner URL (leave empty to clear)", false));
         self.settings_avatar_input = cx
             .new(|cx| TextField::new(cx, "settings-avatar", &avatar, "Avatar URL (leave empty for initial)", false));
+        let ls = self.local_settings.clone();
+        self.settings_turn_url_input = cx.new(|cx| {
+            TextField::new(cx, "settings-turn-url", &ls.turn_url, "turn:your-turn-server.com:3478", false)
+        });
+        self.settings_turn_user_input = cx.new(|cx| {
+            TextField::new(cx, "settings-turn-user", &ls.turn_username, "TURN username", false)
+        });
+        self.settings_turn_cred_input = cx.new(|cx| {
+            TextField::new(cx, "settings-turn-cred", &ls.turn_credential, "TURN password / credential", true)
+        });
+        self.settings_custom_stun_input = cx.new(|cx| {
+            TextField::new(cx, "settings-custom-stun", &ls.custom_stun, "stun:stun.example.com:3478", false)
+        });
         self.modal = Modal::Settings;
+        // Enumerate audio devices off-thread (WASAPI enum can be slow).
+        let rx = run_blocking(move || Ok(list_audio_devices()));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok((inputs, outputs))) = rx.await {
+                let _ = this.update(cx, |view, cx| {
+                    view.audio_inputs = inputs;
+                    view.audio_outputs = outputs;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        // Fetch shareable host addresses for the Network tab.
+        if let Some(token) = self.token.clone() {
+            let client = ApiClient::new(self.base_url.clone(), Some(token));
+            let rx = run_blocking(move || client.server_info());
+            cx.spawn(async move |this, cx| {
+                if let Ok(Ok(urls)) = rx.await {
+                    let _ = this.update(cx, |view, cx| {
+                        view.server_urls = urls;
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
         cx.notify();
     }
 
@@ -2241,130 +2878,820 @@ impl RootView {
                     ),
             ),
             Modal::Settings => (
-                "User Settings",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT_FAINT)).child("DISPLAY NAME"))
-                    .child(self.settings_name_input.clone())
-                    .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT_FAINT)).child("STATUS TEXT"))
-                    .child(self.settings_status_input.clone())
-                    .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT_FAINT)).child("AVATAR COLOR"))
-                    .child(
+                match self.settings_tab.as_str() {
+                    "voice" => "Voice & Audio",
+                    "stream" => "Streaming Defaults (Free & Unlocked)",
+                    "network" => "Local Host & P2P Network",
+                    _ => "My Profile",
+                },
+                {
+                    let label = |text: &str| {
                         div()
-                            .flex()
-                            .flex_row()
-                            .gap_2()
-                            .children(
-                                ["#5865F2", "#EB459E", "#FEE75C", "#57F287", "#ED4245", "#FAA61A", "#9B59B6", "#1ABC9C"]
-                                    .iter()
-                                    .map(|c| {
-                                        let c = *c;
-                                        let selected = self.settings_avatar_color == c;
-                                        div()
-                                            .id(format!("swatch-{c}"))
-                                            .size(px(28.0))
-                                            .rounded_full()
-                                            .cursor_pointer()
-                                            .bg(rgb(parse_hex_color(c)))
-                                            .when(selected, |b| {
-                                                b.border_3().border_color(gpui::white())
-                                            })
-                                            .when(!selected, |b| {
-                                                b.border_3().border_color(rgb(theme::BG_ELEVATED))
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.settings_avatar_color = c.to_string();
-                                                cx.notify();
-                                            }))
-                                    }),
-                            ),
-                    )
-                    .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT_FAINT)).child("BANNER URL"))
-                    .child(self.settings_banner_input.clone())
-                    .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT_FAINT)).child("AVATAR URL"))
-                    .child(self.settings_avatar_input.clone())
-                    .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT_FAINT)).child("IN-APP NOTIFICATIONS"))
-                    .child(
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(theme::TEXT_FAINT))
+                            .child(text.to_string())
+                    };
+                    let banner_text = self
+                        .settings_banner_input
+                        .read(cx)
+                        .text()
+                        .trim()
+                        .to_string();
+                    let avatar_text = self
+                        .settings_avatar_input
+                        .read(cx)
+                        .text()
+                        .trim()
+                        .to_string();
+                    let media_url = |u: &str| {
+                        if u.starts_with("http") {
+                            u.to_string()
+                        } else {
+                            format!("{}{}", self.base_url.trim_end_matches('/'), u)
+                        }
+                    };
+                    let banner_preview = if banner_text.is_empty() {
                         div()
+                            .flex_none()
+                            .h(px(84.0))
+                            .w_full()
+                            .rounded_lg()
+                            .overflow_hidden()
+                            .bg(rgb(theme::BG_MAIN))
                             .flex()
-                            .flex_row()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_FAINT))
+                            .child("No banner set")
+                            .into_any()
+                    } else {
+                        div()
+                            .flex_none()
+                            .h(px(84.0))
+                            .w_full()
+                            .rounded_lg()
+                            .overflow_hidden()
+                            .bg(rgb(theme::BG_MAIN))
+                            .child(gpui::img(media_url(&banner_text)).size_full())
+                            .into_any()
+                    };
+                    let avatar_preview_url = if !avatar_text.is_empty() {
+                        avatar_text.clone()
+                    } else {
+                        self.user
+                            .as_ref()
+                            .and_then(|u| u.avatar_url.clone())
+                            .unwrap_or_default()
+                    };
+                    let avatar_preview = div()
+                        .size(px(56.0))
+                        .flex_none()
+                        .rounded_full()
+                        .overflow_hidden()
+                        .bg(rgb(parse_hex_color(
+                            &self.settings_avatar_color,
+                        )))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_base()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(gpui::white())
+                        .child(
+                            if avatar_preview_url.is_empty() {
+                                div()
+                                    .child(
+                                        self.user
+                                            .as_ref()
+                                            .map(|u| {
+                                                u.display_name
+                                                    .chars()
+                                                    .next()
+                                                    .map(|c| c.to_string())
+                                                    .unwrap_or_else(|| "?".to_string())
+                                            })
+                                            .unwrap_or_else(|| "?".to_string()),
+                                    )
+                                    .into_any()
+                            } else {
+                                gpui::img(media_url(&avatar_preview_url))
+                                    .size_full()
+                                    .into_any()
+                            },
+                        );
+                    let mut content = div()
+                        .id("settings-scroll")
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(452.0))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap_4()
+                        .pr_2();
+                    if self.settings_tab == "profile" {
+                        content = content
+                            .child(label("PROFILE BANNER"))
+                            .child(banner_preview)
                             .child(
                                 div()
-                                    .id("settings-notif")
-                                    .rounded_md()
-                                    .px_3()
-                                    .py_1()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .cursor_pointer()
-                                    .when(self.notifications_enabled, |b| {
-                                        b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
-                                    })
-                                    .when(!self.notifications_enabled, |b| {
-                                        b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_MUTED))
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.notifications_enabled = !this.notifications_enabled;
-                                        cx.notify();
+                                    .flex()
+                                    .flex_row()
+                                    .gap_2()
+                                    .child(self.settings_small_btn(cx, "settings-upload-banner", "Upload Banner", true, |this, cx| {
+                                        this.pick_and_upload(cx, true);
                                     }))
-                                    .child(if self.notifications_enabled {
-                                        "On"
-                                    } else {
-                                        "Off"
+                                    .when(!banner_text.is_empty(), |d| {
+                                        d.child(self.settings_small_btn(cx, "settings-remove-banner", "Remove", false, |this, cx| {
+                                            let input = this.settings_banner_input.clone();
+                                            input.update(cx, |f, cx| f.set_text(cx, ""));
+                                            cx.notify();
+                                        }))
                                     }),
-                            ),
-                    )
-                    .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT_FAINT)).child("PRESENCE"))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap_2()
-                            .children(["online", "idle", "dnd", "invisible"].iter().map(|p| {
-                                let selected = self.settings_presence == *p;
-                                let value = p.to_string();
+                            )
+                            .child(label("AVATAR"))
+                            .child(
                                 div()
-                                    .id(format!("presence-{p}"))
-                                    .rounded_md()
-                                    .px_3()
-                                    .py_1()
-                                    .text_sm()
-                                    .cursor_pointer()
-                                    .when(selected, |b| {
-                                        b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
-                                    })
-                                    .when(!selected, |b| {
-                                        b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_MUTED))
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.settings_presence = value.clone();
-                                        cx.notify();
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(avatar_preview)
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_2()
+                                            .child(self.settings_small_btn(cx, "settings-upload-avatar", "Upload Avatar", true, |this, cx| {
+                                                this.pick_and_upload(cx, false);
+                                            }))
+                                            .when(!avatar_text.is_empty(), |d| {
+                                                d.child(self.settings_small_btn(cx, "settings-remove-avatar", "Remove", false, |this, cx| {
+                                                    let input = this.settings_avatar_input.clone();
+                                                    input.update(cx, |f, cx| f.set_text(cx, ""));
+                                                    cx.notify();
+                                                }))
+                                            }),
+                                    ),
+                            )
+                            .child(label("DISPLAY NAME"))
+                            .child(self.settings_name_input.clone())
+                            .child(label("STATUS TEXT"))
+                            .child(self.settings_status_input.clone())
+                            .child(label("AVATAR COLOR"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap_2()
+                                    .children(
+                                        ["#5865F2", "#EB459E", "#FEE75C", "#57F287", "#ED4245", "#FAA61A", "#9B59B6", "#1ABC9C"]
+                                            .iter()
+                                            .map(|c| {
+                                                let c = *c;
+                                                let selected = self.settings_avatar_color == c;
+                                                div()
+                                                    .id(format!("swatch-{c}"))
+                                                    .size(px(28.0))
+                                                    .rounded_full()
+                                                    .cursor_pointer()
+                                                    .bg(rgb(parse_hex_color(c)))
+                                                    .when(selected, |b| {
+                                                        b.border_3().border_color(gpui::white())
+                                                    })
+                                                    .when(!selected, |b| {
+                                                        b.border_3().border_color(rgb(theme::BG_ELEVATED))
+                                                    })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.settings_avatar_color = c.to_string();
+                                                        cx.notify();
+                                                    }))
+                                            }),
+                                    ),
+                            )
+                            .child(label("AVATAR URL"))
+                            .child(self.settings_avatar_input.clone())
+                            .child(label("BANNER URL"))
+                            .child(self.settings_banner_input.clone())
+                            .child(
+                                self.settings_toggle_row(
+                                    cx,
+                                    "settings-notif",
+                                    "In-App Notifications",
+                                    "Toast popups for new messages and calls",
+                                    PrefToggle::Notifications,
+                                ),
+                            )
+                            .child(label("PRESENCE"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap_2()
+                                    .children(["online", "idle", "dnd", "invisible"].iter().map(|p| {
+                                        let selected = self.settings_presence == *p;
+                                        let value = p.to_string();
+                                        div()
+                                            .id(format!("presence-{p}"))
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .rounded_md()
+                                            .px_3()
+                                            .py_2()
+                                            .text_sm()
+                                            .cursor_pointer()
+                                            .when(selected, |b| {
+                                                b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                                            })
+                                            .when(!selected, |b| {
+                                                b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_MUTED))
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.settings_presence = value.clone();
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                div()
+                                                    .size(px(8.0))
+                                                    .rounded_full()
+                                                    .bg(rgb(presence_color(p))),
+                                            )
+                                            .child(match *p {
+                                                "online" => "Online",
+                                                "idle" => "Idle",
+                                                "dnd" => "Do Not Disturb",
+                                                _ => "Invisible",
+                                            })
                                     }))
-                                    .child(match *p {
-                                        "online" => "Online",
-                                        "idle" => "Idle",
-                                        "dnd" => "Do Not Disturb",
-                                        _ => "Invisible",
-                                    })
-                            }))
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .justify_end()
-                            .items_center()
-                            .gap_2()
-                            .child(self.modal_cancel_button(cx))
-                            .child(self.modal_primary_button(
-                                "modal-settings-save",
-                                "Save",
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .justify_end()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(self.modal_cancel_button(cx))
+                                    .child(self.modal_primary_button(
+                                        "modal-settings-save",
+                                        "Save Profile",
+                                        cx,
+                                        Self::submit_settings,
+                                    )),
+                            );
+                    } else if self.settings_tab == "voice" {
+                        let ptt_on = self.local_settings.ptt_enabled;
+                        let vad_pct = self.local_settings.vad_percent;
+                        let threshold_idx = (vad_pct / 60.0 * 25.0).round() as i32;
+                        content = content
+                            .child(label("INPUT DEVICE (MICROPHONE)"))
+                            .child(self.settings_device_list(
                                 cx,
-                                Self::submit_settings,
-                            )),
-                    ),
+                                true,
+                                &self.audio_inputs.clone(),
+                                &self.local_settings.input_device.clone(),
+                            ))
+                            .child(label("OUTPUT DEVICE (SPEAKERS)"))
+                            .child(self.settings_device_list(
+                                cx,
+                                false,
+                                &self.audio_outputs.clone(),
+                                &self.local_settings.output_device.clone(),
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_3()
+                                    .rounded_lg()
+                                    .border_1()
+                                    .border_color(rgb(0x3F4147))
+                                    .bg(rgb(theme::BG_SIDEBAR))
+                                    .p_3()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_3()
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(theme::TEXT_BODY))
+                                                    .child("Voice Activity Mode"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("settings-ptt-toggle")
+                                                    .rounded_md()
+                                                    .px_3()
+                                                    .py_1()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .cursor_pointer()
+                                                    .when(ptt_on, |b| {
+                                                        b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                                                    })
+                                                    .when(!ptt_on, |b| {
+                                                        b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_MUTED))
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.local_settings.ptt_enabled =
+                                                            !this.local_settings.ptt_enabled;
+                                                        if this.local_settings.ptt_enabled {
+                                                            this.ptt_capturing = false;
+                                                        }
+                                                        this.persist_local_settings();
+                                                        this.apply_voice_settings();
+                                                        cx.notify();
+                                                    }))
+                                                    .child(if ptt_on {
+                                                        "Push-to-Talk: On"
+                                                    } else {
+                                                        "Push-to-Talk: Off"
+                                                    }),
+                                            ),
+                                    ),
+                            )
+                            .when(ptt_on, |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_3()
+                                        .rounded_md()
+                                        .bg(rgb(theme::BG_MAIN))
+                                        .px_3()
+                                        .py_2()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_xs()
+                                                .text_color(rgb(theme::TEXT_MUTED))
+                                                .child("Push-to-Talk Keybind"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("settings-ptt-key")
+                                                .rounded_md()
+                                                .px_3()
+                                                .py_1()
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .cursor_pointer()
+                                                .bg(rgb(theme::ACCENT))
+                                                .text_color(gpui::white())
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.ptt_capturing = true;
+                                                    cx.notify();
+                                                }))
+                                                .child(if self.ptt_capturing {
+                                                    "Press any key…".to_string()
+                                                } else {
+                                                    self.local_settings.ptt_key.to_uppercase()
+                                                }),
+                                        ),
+                                )
+                            })
+                            .when(!ptt_on, |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .text_xs()
+                                                        .text_color(rgb(theme::TEXT_MUTED))
+                                                        .child("Noise Gate Threshold"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(rgb(theme::TEXT_BODY))
+                                                        .child(format!("{}%", vad_pct.round() as i64)),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .gap_1()
+                                                .h(px(14.0))
+                                                .children((0..25).map(|i| {
+                                                    let lit = (i as f32) / 25.0 < self.mic_level;
+                                                    let at_threshold = i == threshold_idx;
+                                                    div()
+                                                        .flex_1()
+                                                        .h_full()
+                                                        .rounded_sm()
+                                                        .bg(rgb(if at_threshold {
+                                                            theme::AMBER
+                                                        } else if lit {
+                                                            theme::GREEN
+                                                        } else {
+                                                            theme::BG_MAIN
+                                                        }))
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(self.settings_small_btn(cx, "vad-minus", "−", false, |this, cx| {
+                                                    this.local_settings.vad_percent =
+                                                        (this.local_settings.vad_percent - 2.0).clamp(2.0, 60.0);
+                                                    this.persist_local_settings();
+                                                    this.apply_voice_settings();
+                                                    cx.notify();
+                                                }))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .text_xs()
+                                                        .text_color(rgb(theme::TEXT_FAINT))
+                                                        .child("Lower = more sensitive. Amber segment marks the gate."),
+                                                )
+                                                .child(self.settings_small_btn(cx, "vad-plus", "+", false, |this, cx| {
+                                                    this.local_settings.vad_percent =
+                                                        (this.local_settings.vad_percent + 2.0).clamp(2.0, 60.0);
+                                                    this.persist_local_settings();
+                                                    this.apply_voice_settings();
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                .child("Join a voice channel to test your mic — the meter is live while connected."),
+                                        ),
+                                )
+                            })
+                            .child(
+                                self.settings_toggle_row(
+                                    cx,
+                                    "settings-echo",
+                                    "Echo Cancellation",
+                                    "Reduces speaker feedback (stored preference)",
+                                    PrefToggle::EchoCancellation,
+                                ),
+                            )
+                            .child(
+                                self.settings_toggle_row(
+                                    cx,
+                                    "settings-noise",
+                                    "Noise Suppression",
+                                    "Filters background fan/keyboard noise (stored preference)",
+                                    PrefToggle::NoiseSuppression,
+                                ),
+                            )
+                            .child(
+                                self.settings_toggle_row(
+                                    cx,
+                                    "settings-agc",
+                                    "Automatic Gain Control",
+                                    "Balances mic loudness (stored preference)",
+                                    PrefToggle::AutoGain,
+                                ),
+                            )
+                            .child(
+                                self.settings_toggle_row(
+                                    cx,
+                                    "settings-sound",
+                                    "Voice & Call Sound Cues",
+                                    "Beep on new message notifications",
+                                    PrefToggle::SoundEffects,
+                                ),
+                            );
+                    } else if self.settings_tab == "stream" {
+                        let chip = |cx: &mut Context<Self>,
+                                    id: String,
+                                    text: String,
+                                    selected: bool,
+                                    act: fn(&mut Self, &mut Context<Self>)| {
+                            div()
+                                .id(id)
+                                .rounded_md()
+                                .px_3()
+                                .py_1()
+                                .text_sm()
+                                .cursor_pointer()
+                                .when(selected, |b| {
+                                    b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                                })
+                                .when(!selected, |b| {
+                                    b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_MUTED))
+                                        .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| act(this, cx)))
+                                .child(text)
+                        };
+                        content = content
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child("Configure your default Go Live settings. Applied to your next screen share; all options are processed locally on your machine."),
+                            )
+                            .child(label("DEFAULT RESOLUTION"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .children(
+                                        [
+                                            ("source", "Source (Native)"),
+                                            ("2160p", "2160p 4K"),
+                                            ("1440p", "1440p QHD"),
+                                            ("1080p", "1080p FHD"),
+                                            ("720p", "720p HD"),
+                                        ]
+                                        .iter()
+                                        .map(|(value, text)| {
+                                            let value = *value;
+                                            self.settings_chip(
+                                                cx,
+                                                format!("stream-res-{value}"),
+                                                text.to_string(),
+                                                self.local_settings.stream_resolution == value,
+                                                move |this, cx| {
+                                                    this.local_settings.stream_resolution = value.to_string();
+                                                    this.persist_local_settings();
+                                                    this.apply_voice_settings();
+                                                    cx.notify();
+                                                },
+                                            )
+                                        }),
+                                    ),
+                            )
+                            .child(label("DEFAULT FPS"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap_2()
+                                    .children([30u32, 60].iter().map(|fps| {
+                                        let fps = *fps;
+                                        self.settings_chip(
+                                            cx,
+                                            format!("stream-fps-{fps}"),
+                                            format!("{fps} FPS"),
+                                            self.local_settings.stream_fps == fps,
+                                            move |this, cx| {
+                                                this.local_settings.stream_fps = fps;
+                                                this.persist_local_settings();
+                                                this.apply_voice_settings();
+                                                cx.notify();
+                                            },
+                                        )
+                                    })),
+                            )
+                            .child(label("MAX BITRATE"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .children(
+                                        [
+                                            (8000u32, "8 Mbps"),
+                                            (15000, "15 Mbps"),
+                                            (25000, "25 Mbps"),
+                                            (35000, "35 Mbps"),
+                                            (50000, "50 Mbps"),
+                                        ]
+                                        .iter()
+                                        .map(|(kbps, text)| {
+                                            let kbps = *kbps;
+                                            self.settings_chip(
+                                                cx,
+                                                format!("stream-bitrate-{kbps}"),
+                                                text.to_string(),
+                                                self.local_settings.stream_bitrate_kbps == kbps,
+                                                move |this, cx| {
+                                                    this.local_settings.stream_bitrate_kbps = kbps;
+                                                    this.persist_local_settings();
+                                                    this.apply_voice_settings();
+                                                    cx.notify();
+                                                },
+                                            )
+                                        }),
+                                    ),
+                            )
+                            .child(label("PREFERRED CODEC"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap_2()
+                                    .child(self.settings_chip(
+                                        cx,
+                                        "stream-codec-h264".to_string(),
+                                        "H.264 (MediaFoundation)".to_string(),
+                                        true,
+                                        |_, _| {},
+                                    ))
+                                    .child(
+                                        div()
+                                            .rounded_md()
+                                            .px_3()
+                                            .py_1()
+                                            .text_sm()
+                                            .bg(rgb(theme::BG_MAIN))
+                                            .text_color(rgb(theme::TEXT_FAINT))
+                                            .child("AV1 / VP9 unavailable on desktop"),
+                                    ),
+                            );
+                    } else {
+                        content = content
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_3()
+                                    .rounded_lg()
+                                    .border_1()
+                                    .border_color(rgb(0x3F4147))
+                                    .bg(rgb(theme::BG_SIDEBAR))
+                                    .p_3()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(theme::TEXT_BODY))
+                                            .child("Share Your Local Host With Friends"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(theme::TEXT_MUTED))
+                                            .child("Friends on your Wi-Fi/LAN or Tailscale mesh can paste any address below into Chrome, Edge, or the Unicorn Desktop App to join free with P2P WebRTC media."),
+                                    )
+                                    .when(self.server_urls.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                .child("Loading host addresses…"),
+                                        )
+                                    })
+                                    .children(self.server_urls.iter().enumerate().map(|(i, entry)| {
+                                        let url = entry.url.clone();
+                                        let copied = self.copied_url.as_deref() == Some(url.as_str());
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .rounded_md()
+                                            .bg(rgb(theme::BG_MAIN))
+                                            .px_3()
+                                            .py_2()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .child(
+                                                        div()
+                                                            .truncate()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(rgb(theme::TEXT_BODY))
+                                                            .child(entry.label.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .truncate()
+                                                            .text_xs()
+                                                            .text_color(rgb(theme::ACCENT))
+                                                            .child(entry.url.clone()),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(format!("settings-copy-url-{i}"))
+                                                    .rounded_md()
+                                                    .px_2()
+                                                    .py_1()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .cursor_pointer()
+                                                    .bg(rgb(theme::BG_ACTIVE))
+                                                    .text_color(gpui::white())
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        cx.write_to_clipboard(
+                                                            gpui::ClipboardItem::new_string(url.clone()),
+                                                        );
+                                                        this.copied_url = Some(url.clone());
+                                                        cx.notify();
+                                                    }))
+                                                    .child(if copied { "Copied" } else { "Copy" }),
+                                            )
+                                    })),
+                            )
+                            .child(
+                                self.settings_toggle_row(
+                                    cx,
+                                    "settings-public-stun",
+                                    "Enable Public STUN NAT Traversal",
+                                    "Helps direct P2P connections across home routers (disable for strict LAN-only)",
+                                    PrefToggle::PublicStun,
+                                ),
+                            )
+                            .child(label("TURN RELAY SERVER (OPTIONAL — BYPASSES STRICT ISP SYMMETRIC NAT)"))
+                            .child(self.settings_turn_url_input.clone())
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap_2()
+                                    .child(div().flex_1().min_w_0().child(self.settings_turn_user_input.clone()))
+                                    .child(div().flex_1().min_w_0().child(self.settings_turn_cred_input.clone())),
+                            )
+                            .child(label("EXTRA STUN URLS (COMMA-SEPARATED)"))
+                            .child(self.settings_custom_stun_input.clone())
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .justify_end()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(self.modal_primary_button(
+                                        "settings-save-ice",
+                                        "Save ICE Settings",
+                                        cx,
+                                        Self::save_ice_settings,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_FAINT))
+                                    .child("ICE/TURN settings apply to new voice connections. A TURN relay lets voice connect directly across strict NATs instead of the socket relay fallback."),
+                            );
+                    }
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_3()
+                        .child(
+                            div()
+                                .w(px(168.0))
+                                .flex_none()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(label("USER SETTINGS"))
+                                .child(self.settings_tab_button(cx, "profile", "👤  My Profile"))
+                                .child(self.settings_tab_button(cx, "voice", "🎙  Voice & Audio"))
+                                .child(self.settings_tab_button(cx, "stream", "🖥  60 FPS Stream"))
+                                .child(self.settings_tab_button(cx, "network", "🌐  Host & Network"))
+                                .child(div().flex_1())
+                                .child(
+                                    div()
+                                        .id("settings-logout")
+                                        .rounded_md()
+                                        .px_3()
+                                        .py_2()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .cursor_pointer()
+                                        .text_color(rgb(theme::RED))
+                                        .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.logout(cx);
+                                        }))
+                                        .child("Log Out"),
+                                ),
+                        )
+                        .child(content)
+                }
             ),
             Modal::Profile => (
                 "Profile",
@@ -2933,11 +4260,16 @@ impl RootView {
         let vw = window.viewport_size().width;
         let vh = window.viewport_size().height;
         let est_h = match self.modal {
-            Modal::Settings => 560.0,
+            Modal::Settings => 620.0,
             Modal::Profile => 340.0,
             Modal::Search => 480.0,
             Modal::Roles => 560.0,
             _ => 220.0,
+        };
+        let panel_w = if self.modal == Modal::Settings {
+            px(780.0)
+        } else {
+            px(440.0)
         };
         div()
             .id("modal-overlay")
@@ -2952,9 +4284,9 @@ impl RootView {
             .child(
                 div()
                     .absolute()
-                    .left((vw / 2.0 - px(220.0)).max(px(8.0)))
+                    .left((vw / 2.0 - panel_w / 2.0).max(px(8.0)))
                     .top((vh / 2.0 - px(est_h / 2.0)).max(px(8.0)))
-                    .w(px(440.0))
+                    .w(panel_w)
                     .flex()
                     .flex_col()
                     .gap_4()
@@ -6069,9 +7401,34 @@ impl gpui::Render for RootView {
             .overflow_hidden()
             .bg(rgb(theme::BG_MAIN))
             .font_family(theme::FONT_FAMILY)
-            .on_key_down(cx.listener(|_this, event: &gpui::KeyDownEvent, window, _cx| {
-                if event.keystroke.key == "f11" {
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let key = event.keystroke.key.as_str();
+                if this.ptt_capturing {
+                    if key != "f11" {
+                        this.local_settings.ptt_key = key.to_string();
+                        this.ptt_capturing = false;
+                        this.persist_local_settings();
+                        cx.notify();
+                    }
+                    return;
+                }
+                if key == "f11" {
                     window.toggle_fullscreen();
+                }
+                if this.local_settings.ptt_enabled && key == this.local_settings.ptt_key.as_str() {
+                    if let Some(tx) = &this.voice_tx {
+                        let _ = tx.send(VoiceCommand::SetPttBlocked(false));
+                    }
+                }
+            }))
+            .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _window, cx| {
+                let _ = cx;
+                if this.local_settings.ptt_enabled
+                    && event.keystroke.key == this.local_settings.ptt_key.as_str()
+                {
+                    if let Some(tx) = &this.voice_tx {
+                        let _ = tx.send(VoiceCommand::SetPttBlocked(true));
+                    }
                 }
             }))
             .when(self.screen == Screen::Connect, |d| d.child(self.connect.clone()))

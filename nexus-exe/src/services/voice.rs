@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -46,10 +46,11 @@ use webrtc::media_stream::track_local::static_sample::TrackLocalStaticSample;
 use webrtc::media_stream::track_remote::{TrackRemote, TrackRemoteEvent};
 use webrtc::peer_connection::{
     MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler,
-    RTCConfigurationBuilder, RTCIceCandidateInit, RTCIceConnectionState, RTCIceServer,
+    RTCConfigurationBuilder, RTCIceCandidateInit, RTCIceConnectionState,
     RTCPeerConnectionIceErrorEvent, RTCPeerConnectionIceEvent, RTCPeerConnectionState,
     RTCSessionDescription,
 };
+pub use webrtc::peer_connection::RTCIceServer;
 use rtc::media::Sample;
 use rtc::rtp_transceiver::rtp_sender::{
     RTCRtpCodec, RTCRtpCodingParameters, RTCRtpEncodingParameters, RtpCodecKind,
@@ -77,6 +78,22 @@ pub enum VoiceCommand {
     SetMuted(bool),
     SetDeafened(bool),
     SetUserVolume(String, f32),
+    /// Replace the ICE server list used for *new* peer connections.
+    SetIceServers(Vec<RTCIceServer>),
+    /// Noise-gate (speaking detection) RMS threshold, 0.001..=0.5.
+    SetVadThreshold(f32),
+    /// Push-to-talk gate: while true, the mic is blocked (like mute).
+    SetPttBlocked(bool),
+    /// Switch audio devices by cpal device name (empty = system default).
+    SetDevices { input: String, output: String },
+    /// Screen-share capture/encode defaults for the next share session.
+    SetStreamSettings {
+        width: u32,
+        height: u32,
+        fps: u32,
+        bitrate_kbps: u32,
+        source: bool,
+    },
     RelayAudio {
         user_id: String,
         data: Vec<u8>,
@@ -98,6 +115,8 @@ pub enum VoiceEvent {
         payload: Value,
     },
     LocalSpeaking(bool),
+    /// Live mic input level 0.0..1.0 (for the settings meter).
+    LocalLevel(f32),
     RemoteSpeaking {
         user_id: String,
         speaking: bool,
@@ -426,6 +445,90 @@ struct VoiceService {
     screen_recv_stop: Arc<AtomicBool>,
     screen_recv_handle: Option<tokio::task::AbortHandle>,
     watching_user: Option<String>,
+    ice_servers: Vec<RTCIceServer>,
+    vad_threshold: Arc<AtomicU32>,
+    ptt_blocked: Arc<AtomicBool>,
+    input_device: String,
+    output_device: String,
+    stream_width: u32,
+    stream_height: u32,
+    stream_fps: u32,
+    stream_bitrate_kbps: u32,
+    stream_source: bool,
+}
+
+/// Public STUN servers used when the user hasn't configured ICE settings.
+pub fn default_ice_servers() -> Vec<RTCIceServer> {
+    vec![RTCIceServer {
+        urls: vec![
+            "stun:stun.l.google.com:19302".to_string(),
+            "stun:stun1.l.google.com:19302".to_string(),
+            "stun:stun.cloudflare.com:3478".to_string(),
+        ],
+        ..Default::default()
+    }]
+}
+
+/// Build the ICE server list from user settings (mirrors web iceSettings).
+pub fn build_ice_servers(
+    use_public_stun: bool,
+    turn_url: &str,
+    turn_username: &str,
+    turn_credential: &str,
+    custom_stun_csv: &str,
+) -> Vec<RTCIceServer> {
+    let mut servers = Vec::new();
+    if use_public_stun {
+        servers.push(RTCIceServer {
+            urls: vec![
+                "stun:stun.l.google.com:19302".to_string(),
+                "stun:stun1.l.google.com:19302".to_string(),
+                "stun:stun.cloudflare.com:3478".to_string(),
+            ],
+            ..Default::default()
+        });
+    }
+    let custom: Vec<String> = custom_stun_csv
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !custom.is_empty() {
+        servers.push(RTCIceServer {
+            urls: custom,
+            ..Default::default()
+        });
+    }
+    let turn_url = turn_url.trim();
+    if !turn_url.is_empty() {
+        servers.push(RTCIceServer {
+            urls: vec![turn_url.to_string()],
+            username: turn_username.trim().to_string(),
+            credential: turn_credential.to_string(),
+            ..Default::default()
+        });
+    }
+    if servers.is_empty() {
+        servers = default_ice_servers();
+    }
+    servers
+}
+
+/// Enumerate audio device names (input, output) via cpal. cpal 0.18 has
+/// no `name()`; a device's Display string is its name (also used for
+/// matching a stored selection in `start_audio`).
+pub fn list_audio_devices() -> (Vec<String>, Vec<String>) {
+    use cpal::traits::HostTrait;
+    let host = cpal::default_host();
+    let inputs = host
+        .input_devices()
+        .map(|devices| devices.map(|d| d.to_string()).collect())
+        .unwrap_or_default();
+    let outputs = host
+        .output_devices()
+        .map(|devices| devices.map(|d| d.to_string()).collect())
+        .unwrap_or_default();
+    (inputs, outputs)
 }
 
 /// Polite-peer rule mirrored from the web client (`ensureVoicePeer` in
@@ -469,6 +572,16 @@ impl VoiceService {
             screen_recv_stop: Arc::new(AtomicBool::new(false)),
             screen_recv_handle: None,
             watching_user: None,
+            ice_servers: default_ice_servers(),
+            vad_threshold: Arc::new(AtomicU32::new(0.02f32.to_bits())),
+            ptt_blocked: Arc::new(AtomicBool::new(false)),
+            input_device: String::new(),
+            output_device: String::new(),
+            stream_width: 1280,
+            stream_height: 720,
+            stream_fps: 30,
+            stream_bitrate_kbps: 2500,
+            stream_source: false,
         }
     }
 
@@ -499,14 +612,7 @@ impl VoiceService {
             .register_default_codecs()
             .map_err(|e| e.to_string())?;
         let config = RTCConfigurationBuilder::default()
-            .with_ice_servers(vec![RTCIceServer {
-                urls: vec![
-                    "stun:stun.l.google.com:19302".to_string(),
-                    "stun:stun1.l.google.com:19302".to_string(),
-                    "stun:stun.cloudflare.com:3478".to_string(),
-                ],
-                ..Default::default()
-            }])
+            .with_ice_servers(self.ice_servers.clone())
             .build();
         let pc = PeerConnectionBuilder::new()
             .with_configuration(config)
@@ -819,11 +925,21 @@ impl VoiceService {
         let stop = self.screen_stop.clone();
         let frame_rx = crate::services::screen::start_capture_stream(stop.clone());
         let (enc_tx, mut enc_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-        // Capture -> NV12 720p -> MediaFoundation H.264 on a blocking thread.
+        let (mut out_w, mut out_h) = (self.stream_width, self.stream_height);
+        let fps = self.stream_fps.max(1);
+        let bitrate_kbps = self.stream_bitrate_kbps;
+        let source_native = self.stream_source;
+        // Capture -> NV12 -> MediaFoundation H.264 on a blocking thread.
         std::thread::spawn(move || {
-            let mut encoder =
-                match crate::services::screen::H264Encoder::new(1280, 720) {
-                    Ok(e) => e,
+            let mut encoder: Option<crate::services::screen::H264Encoder> = None;
+            if !source_native {
+                encoder = match crate::services::screen::H264Encoder::new(
+                    out_w,
+                    out_h,
+                    fps,
+                    bitrate_kbps,
+                ) {
+                    Ok(e) => Some(e),
                     Err(e) => {
                         crate::services::screen::screen_log(&format!(
                             "screen encoder create failed: {e}"
@@ -831,17 +947,46 @@ impl VoiceService {
                         return;
                     }
                 };
+            }
             let started = Instant::now();
+            let mut last_frame = Instant::now() - Duration::from_secs(1);
+            let min_interval = Duration::from_micros(1_000_000 / fps as u64);
             let mut encode_errors = 0u32;
             while !stop.load(Ordering::Relaxed) {
                 match frame_rx.recv_timeout(Duration::from_millis(200)) {
                     Ok(frame) => {
+                        if last_frame.elapsed() < min_interval {
+                            continue;
+                        }
+                        last_frame = Instant::now();
+                        if source_native && encoder.is_none() {
+                            // Encoder sized to the first captured frame.
+                            out_w = (frame.width & !1).max(16);
+                            out_h = (frame.height & !1).max(16);
+                            encoder = match crate::services::screen::H264Encoder::new(
+                                out_w,
+                                out_h,
+                                fps,
+                                bitrate_kbps,
+                            ) {
+                                Ok(e) => Some(e),
+                                Err(e) => {
+                                    crate::services::screen::screen_log(&format!(
+                                        "screen encoder create failed: {e}"
+                                    ));
+                                    return;
+                                }
+                            };
+                        }
+                        let Some(encoder) = encoder.as_mut() else {
+                            continue;
+                        };
                         let nv12 = crate::services::screen::rgba_to_nv12(
                             &frame.rgba,
                             frame.width,
                             frame.height,
-                            1280,
-                            720,
+                            out_w,
+                            out_h,
                         );
                         let t = (started.elapsed().as_micros() / 10) as i64;
                         match encoder.encode(&nv12, t) {
@@ -870,12 +1015,13 @@ impl VoiceService {
         });
         // Encoded samples -> every watcher's video track.
         let screen_writers = self.screen_writers.clone();
+        let sample_us = Duration::from_micros(1_000_000 / fps.max(1) as u64);
         let handle = tokio::spawn(async move {
             let mut first_write = true;
             while let Some(data) = enc_rx.recv().await {
                 let mut sample = Sample::new(Instant::now());
                 sample.data = bytes::Bytes::from(data);
-                sample.duration = Duration::from_micros(33_333);
+                sample.duration = sample_us;
                 let targets: Vec<TrackWriter> = {
                     let map = screen_writers.lock().unwrap();
                     map.values().cloned().collect()
@@ -1046,14 +1192,7 @@ impl VoiceService {
             .register_default_codecs()
             .map_err(|e| e.to_string())?;
         let config = RTCConfigurationBuilder::default()
-            .with_ice_servers(vec![RTCIceServer {
-                urls: vec![
-                    "stun:stun.l.google.com:19302".to_string(),
-                    "stun:stun1.l.google.com:19302".to_string(),
-                    "stun:stun.cloudflare.com:3478".to_string(),
-                ],
-                ..Default::default()
-            }])
+            .with_ice_servers(self.ice_servers.clone())
             .build();
         let pc = PeerConnectionBuilder::new()
             .with_configuration(config)
@@ -1234,14 +1373,7 @@ impl VoiceService {
             .register_default_codecs()
             .map_err(|e| e.to_string())?;
         let config = RTCConfigurationBuilder::default()
-            .with_ice_servers(vec![RTCIceServer {
-                urls: vec![
-                    "stun:stun.l.google.com:19302".to_string(),
-                    "stun:stun1.l.google.com:19302".to_string(),
-                    "stun:stun.cloudflare.com:3478".to_string(),
-                ],
-                ..Default::default()
-            }])
+            .with_ice_servers(self.ice_servers.clone())
             .build();
         let pc = PeerConnectionBuilder::new()
             .with_configuration(config)
@@ -1327,15 +1459,38 @@ impl VoiceService {
         self.channel_id.clear();
     }
 
-    fn start_audio(&mut self, mic_producer: ringbuf::HeapProd<f32>) -> Result<(u32, u32), String> {
+    fn start_audio(
+        &mut self,
+        mic_producer: ringbuf::HeapProd<f32>,
+        input_name: &str,
+        output_name: &str,
+    ) -> Result<(u32, u32), String> {
         use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
         let host = cpal::default_host();
-        let in_device = host
-            .default_input_device()
+        let pick_input = |host: &cpal::Host| {
+            if !input_name.is_empty() {
+                if let Ok(mut devices) = host.input_devices() {
+                    if let Some(d) = devices.find(|d| d.to_string() == input_name) {
+                        return Some(d);
+                    }
+                }
+            }
+            host.default_input_device()
+        };
+        let pick_output = |host: &cpal::Host| {
+            if !output_name.is_empty() {
+                if let Ok(mut devices) = host.output_devices() {
+                    if let Some(d) = devices.find(|d| d.to_string() == output_name) {
+                        return Some(d);
+                    }
+                }
+            }
+            host.default_output_device()
+        };
+        let in_device = pick_input(&host)
             .ok_or_else(|| "No input device available".to_string())?;
-        let out_device = host
-            .default_output_device()
+        let out_device = pick_output(&host)
             .ok_or_else(|| "No output device available".to_string())?;
 
         let in_config = in_device
@@ -1568,6 +1723,45 @@ impl VoiceService {
         self.output_stream = Some(Box::new(output_stream) as Box<dyn StreamTrait>);
         Ok((in_rate, out_rate))
     }
+
+    /// Tear down current audio streams/pump and rebuild with the chosen
+    /// devices (used when the user switches devices mid-call). Peers and
+    /// tracks are preserved; only capture/playback restart.
+    fn restart_audio(&mut self) {
+        if let Some(handle) = self.pump_handle.take() {
+            handle.abort();
+        }
+        self.input_stream.take();
+        self.output_stream.take();
+        let input_name = self.input_device.clone();
+        let output_name = self.output_device.clone();
+        let (mic_producer, mic_consumer) = HeapRb::<f32>::new(48_000 * 2).split();
+        match self.start_audio(mic_producer, &input_name, &output_name) {
+            Ok((in_rate, _out_rate)) => {
+                voice_log(&format!(
+                    "audio restarted in='{input_name}' out='{output_name}' in_rate={in_rate}"
+                ));
+                self.pump_handle = Some(spawn_mic_pump(
+                    mic_consumer,
+                    in_rate,
+                    self.muted.clone(),
+                    self.deafened.clone(),
+                    self.out.clone(),
+                    self.writers.clone(),
+                    self.connected_peers.clone(),
+                    self.channel_id.clone(),
+                    self.vad_threshold.clone(),
+                    self.ptt_blocked.clone(),
+                ));
+            }
+            Err(e) => {
+                voice_log(&format!("audio restart failed: {e}"));
+                let _ = self.out.send(VoiceEvent::Error(format!(
+                    "Audio device switch failed: {e}"
+                )));
+            }
+        }
+    }
 }
 
 fn pick_48k_config<I>(configs: I) -> Option<cpal::SupportedStreamConfig>
@@ -1627,7 +1821,9 @@ async fn run_loop(
                 service.muted.store(false, Ordering::Relaxed);
 
                 let (mic_producer, mic_consumer) = HeapRb::<f32>::new(48_000 * 2).split();
-                match service.start_audio(mic_producer) {
+                let in_name = service.input_device.clone();
+                let out_name = service.output_device.clone();
+                match service.start_audio(mic_producer, &in_name, &out_name) {
                     Ok((in_rate, out_rate)) => {
                         voice_log(&format!(
                             "audio started in_rate={in_rate} out_rate={out_rate}"
@@ -1641,6 +1837,8 @@ async fn run_loop(
                             service.writers.clone(),
                             service.connected_peers.clone(),
                             service.channel_id.clone(),
+                            service.vad_threshold.clone(),
+                            service.ptt_blocked.clone(),
                         ));
                     }
                     Err(e) => {
@@ -1719,6 +1917,46 @@ async fn run_loop(
                     .unwrap()
                     .insert(user_id, volume.clamp(0.0, 2.0));
             }
+            VoiceCommand::SetIceServers(servers) => {
+                voice_log(&format!("ice servers updated: {} entries", servers.len()));
+                service.ice_servers = servers;
+            }
+            VoiceCommand::SetVadThreshold(threshold) => {
+                service
+                    .vad_threshold
+                    .store(threshold.clamp(0.001, 0.5).to_bits(), Ordering::Relaxed);
+            }
+            VoiceCommand::SetPttBlocked(blocked) => {
+                service.ptt_blocked.store(blocked, Ordering::Relaxed);
+            }
+            VoiceCommand::SetDevices { input, output } => {
+                service.input_device = input;
+                service.output_device = output;
+                if !service.channel_id.is_empty() {
+                    service.restart_audio();
+                }
+            }
+            VoiceCommand::SetStreamSettings {
+                width,
+                height,
+                fps,
+                bitrate_kbps,
+                source,
+            } => {
+                service.stream_width = width.max(16);
+                service.stream_height = height.max(16);
+                service.stream_fps = fps.clamp(1, 120);
+                service.stream_bitrate_kbps = bitrate_kbps;
+                service.stream_source = source;
+                voice_log(&format!(
+                    "stream settings updated: {}x{} fps={} kbps={} source={}",
+                    service.stream_width,
+                    service.stream_height,
+                    service.stream_fps,
+                    service.stream_bitrate_kbps,
+                    source
+                ));
+            }
             VoiceCommand::StartScreenShare => {
                 if let Err(e) = service.start_screen_share().await {
                     voice_log(&format!("start_screen_share failed: {e}"));
@@ -1764,6 +2002,8 @@ fn spawn_mic_pump(
     writers: Arc<Mutex<HashMap<String, TrackWriter>>>,
     connected: Arc<Mutex<HashSet<String>>>,
     channel_id: String,
+    vad_threshold: Arc<AtomicU32>,
+    ptt_blocked: Arc<AtomicBool>,
 ) -> tokio::task::AbortHandle {
     tokio::spawn(async move {
         use ringbuf::traits::Consumer as _;
@@ -1781,6 +2021,7 @@ fn spawn_mic_pump(
         let mut frac: f64 = 0.0;
         let ratio = in_rate as f64 / 48_000.0;
         let mut speaking = false;
+        let mut last_level = Instant::now();
         loop {
             let mut chunk = [0f32; 4096];
             let n = consumer.pop_slice(&mut chunk);
@@ -1806,12 +2047,23 @@ fn spawn_mic_pump(
                 frac -= consumed as f64;
                 produced_any = true;
 
-                let is_muted = muted.load(Ordering::Relaxed) || deafened.load(Ordering::Relaxed);
+                let is_muted = muted.load(Ordering::Relaxed)
+                    || deafened.load(Ordering::Relaxed)
+                    || ptt_blocked.load(Ordering::Relaxed);
                 let rms = (energy / 960.0).sqrt();
-                let now_speaking = !is_muted && rms > 0.02;
+                let threshold =
+                    f32::from_bits(vad_threshold.load(Ordering::Relaxed)).clamp(0.001, 0.5);
+                let now_speaking = !is_muted && rms > threshold;
                 if now_speaking != speaking {
                     speaking = now_speaking;
                     let _ = out.send(VoiceEvent::LocalSpeaking(speaking));
+                }
+                // Live meter level (throttled to ~10 Hz) for settings UI.
+                if last_level.elapsed() >= Duration::from_millis(100) {
+                    last_level = Instant::now();
+                    let _ = out.send(VoiceEvent::LocalLevel(
+                        (rms * 6.0).clamp(0.0, 1.0),
+                    ));
                 }
                 if is_muted {
                     continue;
@@ -1836,7 +2088,7 @@ fn spawn_mic_pump(
                         let mut sample = Sample::new(Instant::now());
                         sample.data = bytes::Bytes::copy_from_slice(&encoded);
                         sample.duration = Duration::from_millis(20);
-                        if rms > 0.01 {
+                        if rms > threshold * 0.5 {
                             relay_hangover = 50;
                         } else if relay_hangover > 0 {
                             relay_hangover -= 1;

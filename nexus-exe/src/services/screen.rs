@@ -289,7 +289,7 @@ fn mf_err(context: &str, e: windows::core::Error) -> String {
 }
 
 impl H264Encoder {
-    pub fn new(width: u32, height: u32) -> Result<Self, String> {
+    pub fn new(width: u32, height: u32, fps: u32, bitrate_kbps: u32) -> Result<Self, String> {
         unsafe {
             MFStartup(MF_VERSION, 0).map_err(|e| mf_err("MFStartup", e))?;
 
@@ -341,7 +341,7 @@ impl H264Encoder {
                 .SetUINT64(&MF_MT_FRAME_SIZE, pack(width, height))
                 .map_err(|e| mf_err("in frame size", e))?;
             in_type
-                .SetUINT64(&MF_MT_FRAME_RATE, pack(30, 1))
+                .SetUINT64(&MF_MT_FRAME_RATE, pack(fps.max(1), 1))
                 .map_err(|e| mf_err("in frame rate", e))?;
             in_type
                 .SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))
@@ -368,8 +368,13 @@ impl H264Encoder {
                 .SetUINT64(&MF_MT_FRAME_SIZE, pack(width, height))
                 .map_err(|e| mf_err("out frame size", e))?;
             out_type
-                .SetUINT64(&MF_MT_FRAME_RATE, pack(30, 1))
+                .SetUINT64(&MF_MT_FRAME_RATE, pack(fps.max(1), 1))
                 .map_err(|e| mf_err("out frame rate", e))?;
+            if bitrate_kbps > 0 {
+                out_type
+                    .SetUINT32(&MF_MT_AVG_BITRATE, bitrate_kbps * 1000)
+                    .map_err(|e| mf_err("out avg bitrate", e))?;
+            }
             out_type
                 .SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))
                 .map_err(|e| mf_err("out pixel aspect", e))?;
