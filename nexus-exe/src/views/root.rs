@@ -2137,10 +2137,16 @@ impl RootView {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
+                let relay_kind =
+                    if payload.get("streamKind").and_then(|v| v.as_str()) == Some("camera") {
+                        "camera"
+                    } else {
+                        "screen"
+                    };
                 if !from.is_empty() && self.watched_users.iter().any(|u| u == &from) {
                     let p2p = self
                         .peer_transports
-                        .get(&format!("screen:{from}"))
+                        .get(&format!("{relay_kind}:{from}"))
                         .map(|s| s.as_str())
                         == Some("p2p");
                     if !p2p {
@@ -2158,6 +2164,7 @@ impl RootView {
                                     if let Some(tx) = &self.voice_tx {
                                         let _ = tx.send(VoiceCommand::RelayScreenFrame {
                                             user_id: from.clone(),
+                                            kind: relay_kind.to_string(),
                                             data: bytes,
                                         });
                                     }
@@ -2182,6 +2189,7 @@ impl RootView {
                                     json!({
                                         "toUserId": from,
                                         "channelId": cid,
+                                        "streamKind": relay_kind,
                                         "seq": payload.get("seq").cloned().unwrap_or(Value::Null),
                                         "timestamp": payload.get("timestamp").cloned().unwrap_or(Value::Null),
                                     }),
@@ -2793,6 +2801,7 @@ impl RootView {
             }
             VoiceEvent::RelayFrameOut {
                 to_user_id,
+                stream_kind,
                 kind,
                 seq,
                 width,
@@ -2820,6 +2829,7 @@ impl RootView {
                         json!({
                             "toUserId": to_user_id,
                             "channelId": cid,
+                            "streamKind": stream_kind,
                             "kind": kind,
                             "seq": seq,
                             "codec": codec,

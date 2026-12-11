@@ -112,7 +112,12 @@ pub enum VoiceCommand {
         channels: u16,
     },
     /// One relayed (relayed-over-socket) encoded screen frame for a watched user.
-    RelayScreenFrame { user_id: String, data: Vec<u8> },
+    RelayScreenFrame {
+        user_id: String,
+        /// "screen" | "camera"
+        kind: String,
+        data: Vec<u8>,
+    },
     /// One relayed screen-audio chunk (system audio) for a watched user.
     RelayScreenAudio {
         user_id: String,
@@ -187,6 +192,8 @@ pub enum VoiceEvent {
     /// One encoded access unit to forward as a relay:screen-frame.
     RelayFrameOut {
         to_user_id: String,
+        /// "screen" | "camera"
+        stream_kind: String,
         kind: String,
         seq: u32,
         width: u32,
@@ -1415,6 +1422,7 @@ impl VoiceService {
                         for watcher in watchers {
                             let _ = relay_out.send(VoiceEvent::RelayFrameOut {
                                 to_user_id: watcher,
+                                stream_kind: "screen".to_string(),
                                 kind: if is_key { "key".to_string() } else { "delta".to_string() },
                                 seq: relay_seq,
                                 width: enc_w,
@@ -2048,6 +2056,7 @@ impl VoiceService {
         self.camera_sharing = true;
         self.camera_stop.store(false, Ordering::Relaxed);
         let stop = self.camera_stop.clone();
+        let force_keyframe = self.screen_force_keyframe.clone();
         let frame_rx = crate::services::camera::start_camera_stream(
             stop.clone(),
             device,
@@ -2096,6 +2105,27 @@ impl VoiceService {
                                     return;
                                 }
                             };
+                        }
+                        if force_keyframe.swap(false, Ordering::Relaxed) {
+                            match crate::services::screen::H264Encoder::new_with_preference(
+                                out_w,
+                                out_h,
+                                30,
+                                2500,
+                                &encoder_preference,
+                            ) {
+                                Ok(e) => {
+                                    encoder = Some(e);
+                                    crate::services::screen::screen_log(
+                                        "camera force keyframe: encoder recreated for IDR",
+                                    );
+                                }
+                                Err(e) => {
+                                    crate::services::screen::screen_log(&format!(
+                                        "camera force keyframe recreate failed: {e}"
+                                    ));
+                                }
+                            }
                         }
                         if last_preview.elapsed() >= Duration::from_millis(200) {
                             last_preview = Instant::now();
@@ -2153,13 +2183,41 @@ impl VoiceService {
             }
             crate::services::screen::screen_log("camera encode pump stopped");
         });
-        // Writer task: encoded AUs -> every camera watcher's track.
+        // Writer task: encoded AUs -> every camera watcher's track (+ relay).
         let camera_writers = self.camera_writers.clone();
+        let relay_watchers = self.relay_watchers.clone();
+        let relay_out = self.out.clone();
         tokio::spawn(async move {
             let sample_us = Duration::from_micros(1_000_000 / 30);
             let mut next_ts = Instant::now();
             let mut first_write = true;
-            while let Some((_w, _h, data)) = enc_rx.recv().await {
+            let mut relay_seq: u32 = 0;
+            while let Some((w, h, data)) = enc_rx.recv().await {
+                {
+                    let watchers: Vec<String> = {
+                        let set = relay_watchers.lock().unwrap();
+                        set.iter().cloned().collect()
+                    };
+                    if !watchers.is_empty() {
+                        let is_key = annexb_has_idr(&data);
+                        for watcher in watchers {
+                            let _ = relay_out.send(VoiceEvent::RelayFrameOut {
+                                to_user_id: watcher,
+                                stream_kind: "camera".to_string(),
+                                kind: if is_key {
+                                    "key".to_string()
+                                } else {
+                                    "delta".to_string()
+                                },
+                                seq: relay_seq,
+                                width: w,
+                                height: h,
+                                data: data.clone(),
+                            });
+                        }
+                        relay_seq = relay_seq.wrapping_add(1);
+                    }
+                }
                 let now = Instant::now();
                 if next_ts < now - Duration::from_millis(250) {
                     next_ts = now;
@@ -3008,12 +3066,12 @@ async fn run_loop(
             } => {
                 service.handle_relay_audio(&user_id, &data, sample_rate, channels);
             }
-            VoiceCommand::RelayScreenFrame { user_id, data } => {
+            VoiceCommand::RelayScreenFrame { user_id, kind, data } => {
                 if service.watched_users.contains(&user_id) {
                     let announce = service.relay_screen_announced.insert(user_id.clone());
                     service.start_screen_decoder_pump();
                     if let Some(tx) = service.screen_recv_tx.lock().unwrap().clone() {
-                        let _ = tx.send((user_id.clone(), "screen".to_string(), data));
+                        let _ = tx.send((user_id.clone(), kind.clone(), data));
                     }
                     if announce {
                         let _ = out.send(VoiceEvent::PeerTransport {
