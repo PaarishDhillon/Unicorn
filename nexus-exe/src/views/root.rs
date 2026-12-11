@@ -193,6 +193,8 @@ pub struct RootView {
     mention_suggestions: Vec<(String, String)>,
     mention_range: Option<std::ops::Range<usize>>,
     pins_list: Vec<MessageDto>,
+    pending_jump: Option<(String, i64, u32)>,
+    highlight_message: Option<(String, i64)>,
     channel_participants: HashMap<String, Vec<VoiceParticipantDto>>,
     emoji_open: bool,
     create_icon_color: String,
@@ -1035,6 +1037,8 @@ impl RootView {
             mention_suggestions: Vec::new(),
             mention_range: None,
             pins_list: Vec::new(),
+            pending_jump: None,
+            highlight_message: None,
             channel_participants: HashMap::new(),
             emoji_open: false,
             create_icon_color: "#5865F2".to_string(),
@@ -4530,6 +4534,72 @@ impl RootView {
     fn open_search_result(&mut self, message: MessageDto, cx: &mut Context<Self>) {
         self.modal = Modal::None;
         self.navigate_to_channel(&message.channel_id.clone(), cx);
+        self.pending_jump = Some((message.id.clone(), message.created_at, 0));
+        self.check_jump(cx);
+    }
+
+    /// Drive a pending jump-to-message: wait for loads, page older history
+    /// until the target is present, then scroll it to the top + highlight.
+    fn check_jump(&mut self, cx: &mut Context<Self>) {
+        let Some((mid, _ts, attempts)) = self.pending_jump.clone() else {
+            return;
+        };
+        if let Some(mi) = self.messages.iter().position(|m| m.id == mid) {
+            // Child index in the scroll div: [load-older button?] + per-message
+            // (date divider? + row) children before message mi.
+            let mut child_ix: usize = if self.has_more_history || self.loading_older {
+                1
+            } else {
+                0
+            };
+            for j in 0..mi {
+                let divider = j == 0
+                    || fmt_date(self.messages[j].created_at)
+                        != fmt_date(self.messages[j - 1].created_at);
+                child_ix += 1 + if divider { 1 } else { 0 };
+            }
+            self.scroll.scroll_to_top_of_item(child_ix);
+            self.highlight_message = Some((mid.clone(), now_ms() + 3000));
+            self.pending_jump = None;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(3100))
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    if view
+                        .highlight_message
+                        .as_ref()
+                        .map(|(id, _)| id == &mid)
+                        .unwrap_or(false)
+                    {
+                        view.highlight_message = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+            cx.notify();
+            return;
+        }
+        if self.loading_older {
+            return; // load_older completion re-checks
+        }
+        if !self.messages.is_empty() && self.has_more_history && attempts < 40 {
+            self.pending_jump = Some((mid, _ts, attempts + 1));
+            self.load_older_messages(cx);
+            return;
+        }
+        if self.messages.is_empty() && attempts < 40 {
+            // Initial channel load still in flight; retry shortly.
+            self.pending_jump = Some((mid, _ts, attempts + 1));
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(400))
+                    .await;
+                let _ = this.update(cx, |view, cx| view.check_jump(cx));
+            })
+            .detach();
+        }
     }
 
     fn start_watching(&mut self, streamer_id: String, streamer_name: String, channel_id: String, cx: &mut Context<Self>) {
@@ -4848,7 +4918,11 @@ impl RootView {
                         view.has_more_history = messages.len() >= 80;
                         view.loading_older = false;
                         view.messages = messages;
-                        view.scroll.scroll_to_bottom();
+                        if view.pending_jump.is_some() {
+                            view.check_jump(cx);
+                        } else {
+                            view.scroll.scroll_to_bottom();
+                        }
                     }
                     Err(e) => {
                         view.status = format!("Could not load messages: {e}").into();
@@ -4902,6 +4976,9 @@ impl RootView {
                                 merged.extend(view.messages.drain(..));
                                 view.messages = merged;
                                 view.has_more_history = fetched >= 50;
+                                if view.pending_jump.is_some() {
+                                    view.check_jump(cx);
+                                }
                                 // Compensate the prepend so the reading
                                 // position stays put (offset grows negative
                                 // downwards; added height pushes it further).
@@ -4915,6 +4992,7 @@ impl RootView {
                                         // Only adjust if the user hasn't scrolled
                                         // away from where the fetch started.
                                         if delta > px(0.0)
+                                            && view.pending_jump.is_none()
                                             && (cur.y - old_offset_y).abs() < px(250.0)
                                         {
                                             view.scroll.set_offset(gpui::point(
@@ -4971,6 +5049,7 @@ impl RootView {
     }
 
     fn select_channel(&mut self, channel_id: String, cx: &mut Context<Self>) {
+        self.pending_jump = None;
         self.record_last_read();
         let prev_channel = self.active_channel.clone();
         if let Some(prev) = prev_channel {
@@ -11654,6 +11733,13 @@ impl RootView {
                                     .gap_3()
                                     .when(!grouped && ix > 0, |d| d.mt_4())
                                     .hover(|s| s.bg(rgb(0x2E3035)))
+                                    .when(
+                                        self.highlight_message
+                                            .as_ref()
+                                            .map(|(hid, exp)| hid == &m.id && *exp > now_ms())
+                                            .unwrap_or(false),
+                                        |d| d.bg(rgb(theme::bg_active())),
+                                    )
                                     .child(
                                         div()
                                             .id(format!("mavatar-{}", m.id))
