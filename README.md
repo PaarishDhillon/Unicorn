@@ -7,7 +7,8 @@ Free, zero-bloat Discord-inspired voice, chat, and **Native Source 60 FPS** P2P 
 - **Live Telemetry HUD**: Real-time WebRTC `getStats()` overlay showing actual FPS, resolution, bitrate (Mbps), ping (RTT ms), packet loss, codec, encoder pipeline (`MediaFoundation` / hardware vs software), and per-frame encode time.
 - **Voice Channels & 1-on-1 Direct Calls**: Mic mute, headphone deafen, Push-to-Talk (`Space` or global hotkey), VAD noise gate, echo cancellation/noise suppression toggles, and per-user volume sliders (0%–200%).
 - **Discord-Style Servers, Channels & DMs**: Text channels, voice/stream channels with live `LIVE 60` status badges, direct messages, friend requests, markdown + code blocks, quoted replies, emoji reactions, and local file/image/video sharing.
-- **Desktop + Browser Access**: Use the Unicorn Electron Desktop App (with native window/screen thumbnail picker + 1-click "Host on This PC") or let friends join directly in Chrome/Edge via your LAN or Tailscale IP.
+- **Desktop + Browser Access**: Use the Unicorn Electron Desktop App (with native window/screen thumbnail picker + 1-click "Host on This PC"), the native **GPUI desktop app** (`nexus-exe/`, WASAPI loopback system audio, MediaFoundation H.264), or let friends join directly in Chrome/Edge via your LAN or Tailscale IP.
+- **Free Themes, Mentions & Pins**: 8 switchable color themes on every client (no Nitro needed), @mentions with autocomplete + notifications + badges, pinned messages, Ctrl+K quick switcher, message search with jump-to-message, and per-channel composer drafts.
 
 ## Running Locally
 
