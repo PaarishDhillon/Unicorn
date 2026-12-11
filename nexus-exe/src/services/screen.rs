@@ -260,52 +260,106 @@ pub fn start_capture_stream(
 /// Convert an RGBA8 frame to NV12 at the requested output size
 /// (nearest-neighbor scale, BT.601 limited range, 2x2-averaged chroma).
 pub fn rgba_to_nv12(rgba: &[u8], src_w: u32, src_h: u32, out_w: u32, out_h: u32) -> Vec<u8> {
+    // Integer BT.601 limited-range conversion (matches the previous float
+    // coefficients): Y=(66R+129G+25B)>>8+16, U=(-38R-75G+112B)>>8+128,
+    // V=(112R-94G-18B)>>8+128. Fast path when src==out (the native case)
+    // avoids per-pixel divisions entirely.
     let mut nv12 = vec![0u8; (out_w * out_h * 3 / 2) as usize];
-    let px = |x: u32, y: u32| -> (f32, f32, f32) {
-        let sx = ((x as u64 * src_w as u64) / out_w as u64).min(src_w as u64 - 1) as usize;
-        let sy = ((y as u64 * src_h as u64) / out_h as u64).min(src_h as u64 - 1) as usize;
-        let i = (sy * src_w as usize + sx) * 4;
-        if i + 2 < rgba.len() {
-            (
-                rgba[i] as f32,
-                rgba[i + 1] as f32,
-                rgba[i + 2] as f32,
-            )
-        } else {
-            (0.0, 0.0, 0.0)
+    let (sw, sh) = (src_w as usize, src_h as usize);
+    let (ow, oh) = (out_w as usize, out_h as usize);
+    let native = src_w == out_w && src_h == out_h;
+
+    #[inline]
+    fn luma(r: u32, g: u32, b: u32) -> u8 {
+        (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16).min(255) as u8
+    }
+    #[inline]
+    fn chroma(r: u32, g: u32, b: u32) -> (u8, u8) {
+        let u = (((-38i32 * r as i32 - 75 * g as i32 + 112 * b as i32 + 128) >> 8) + 128)
+            .clamp(0, 255) as u8;
+        let v = (((112i32 * r as i32 - 94 * g as i32 - 18 * b as i32 + 128) >> 8) + 128)
+            .clamp(0, 255) as u8;
+        (u, v)
+    }
+
+    if native {
+        for y in 0..oh {
+            let row = y * sw * 4;
+            let yrow = y * ow;
+            debug_assert!(row + sw * 4 <= rgba.len());
+            for x in 0..ow {
+                let i = row + x * 4;
+                nv12[yrow + x] = luma(rgba[i] as u32, rgba[i + 1] as u32, rgba[i + 2] as u32);
+            }
         }
-    };
-    for y in 0..out_h {
-        for x in 0..out_w {
-            let (r, g, b) = px(x, y);
-            let yy = 0.257 * r + 0.504 * g + 0.098 * b + 16.0;
-            nv12[(y * out_w + x) as usize] = yy.clamp(0.0, 255.0) as u8;
+        let uv_start = ow * oh;
+        for y in (0..oh).step_by(2) {
+            for x in (0..ow).step_by(2) {
+                let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
+                for dy in 0..2 {
+                    if y + dy >= oh {
+                        continue;
+                    }
+                    let row = (y + dy) * sw * 4;
+                    for dx in 0..2 {
+                        if x + dx >= ow {
+                            continue;
+                        }
+                        let i = row + (x + dx) * 4;
+                        r += rgba[i] as u32;
+                        g += rgba[i + 1] as u32;
+                        b += rgba[i + 2] as u32;
+                    }
+                }
+                let (u, v) = chroma(r >> 2, g >> 2, b >> 2);
+                let idx = uv_start + (y / 2) * ow + x;
+                nv12[idx] = u;
+                nv12[idx + 1] = v;
+            }
+        }
+        return nv12;
+    }
+
+    // Scaled path: nearest-neighbor source lookup (integer math).
+    for y in 0..oh {
+        let sy = ((y as u64 * sh as u64) / oh as u64).min(sh as u64 - 1) as usize;
+        let srow = sy * sw * 4;
+        let yrow = y * ow;
+        for x in 0..ow {
+            let sx = ((x as u64 * sw as u64) / ow as u64).min(sw as u64 - 1) as usize;
+            let i = srow + sx * 4;
+            if i + 2 < rgba.len() {
+                nv12[yrow + x] =
+                    luma(rgba[i] as u32, rgba[i + 1] as u32, rgba[i + 2] as u32);
+            }
         }
     }
-    let uv_start = (out_w * out_h) as usize;
-    for y in (0..out_h).step_by(2) {
-        for x in (0..out_w).step_by(2) {
-            let mut r = 0.0f32;
-            let mut g = 0.0f32;
-            let mut b = 0.0f32;
+    let uv_start = ow * oh;
+    for y in (0..oh).step_by(2) {
+        for x in (0..ow).step_by(2) {
+            let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
             for dy in 0..2 {
+                if y + dy >= oh {
+                    continue;
+                }
+                let sy = (((y + dy) as u64 * sh as u64) / oh as u64).min(sh as u64 - 1) as usize;
                 for dx in 0..2 {
-                    if y + dy < out_h && x + dx < out_w {
-                        let (pr, pg, pb) = px(x + dx, y + dy);
-                        r += pr;
-                        g += pg;
-                        b += pb;
+                    if x + dx >= ow {
+                        continue;
+                    }
+                    let sx = (((x + dx) as u64 * sw as u64) / ow as u64).min(sw as u64 - 1) as usize;
+                    let i = (sy * sw + sx) * 4;
+                    if i + 2 < rgba.len() {
+                        r += rgba[i] as u32;
+                        g += rgba[i + 1] as u32;
+                        b += rgba[i + 2] as u32;
                     }
                 }
             }
-            r *= 0.25;
-            g *= 0.25;
-            b *= 0.25;
-            let u = -0.148 * r - 0.291 * g + 0.439 * b + 128.0;
-            let v = 0.439 * r - 0.368 * g - 0.071 * b + 128.0;
-            let idx = uv_start + ((y / 2) * out_w + x) as usize;
-            nv12[idx] = u.clamp(0.0, 255.0) as u8;
-            nv12[idx + 1] = v.clamp(0.0, 255.0) as u8;
+            let (u, v) = chroma(r >> 2, g >> 2, b >> 2);
+            let idx = uv_start + (y / 2) * ow + x;
+            nv12[idx] = u;
+            nv12[idx + 1] = v;
         }
     }
     nv12
@@ -322,6 +376,7 @@ pub struct H264Encoder {
     height: u32,
     out_sample: IMFSample,
     first_logged: bool,
+    frame_duration_100ns: i64,
 }
 
 fn mf_err(context: &str, e: windows::core::Error) -> String {
@@ -448,6 +503,7 @@ impl H264Encoder {
                 height,
                 out_sample,
                 first_logged: false,
+                frame_duration_100ns: 10_000_000 / fps.max(1) as i64,
             })
         }
     }
@@ -475,7 +531,7 @@ impl H264Encoder {
                 .SetSampleTime(time_100ns)
                 .map_err(|e| mf_err("SetSampleTime", e))?;
             sample
-                .SetSampleDuration(333_333)
+                .SetSampleDuration(self.frame_duration_100ns)
                 .map_err(|e| mf_err("SetSampleDuration", e))?;
 
             match self.transform.ProcessInput(0, &sample, 0) {

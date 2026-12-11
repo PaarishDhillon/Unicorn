@@ -1068,9 +1068,16 @@ impl VoiceService {
             let mut last_frame = Instant::now() - Duration::from_secs(1);
             let min_interval = Duration::from_micros(1_000_000 / fps as u64);
             let mut encode_errors = 0u32;
+            let mut frames_encoded: u64 = 0;
+            let mut encode_ms_total: f64 = 0.0;
             while !stop.load(Ordering::Relaxed) {
                 match frame_rx.recv_timeout(Duration::from_millis(200)) {
-                    Ok(frame) => {
+                    Ok(mut frame) => {
+                        // Latest-wins: if encode fell behind, drop queued
+                        // stale frames instead of adding latency.
+                        while let Ok(next) = frame_rx.try_recv() {
+                            frame = next;
+                        }
                         if last_frame.elapsed() < min_interval {
                             continue;
                         }
@@ -1125,6 +1132,7 @@ impl VoiceService {
                                 });
                             }
                         }
+                        let enc_t0 = Instant::now();
                         let nv12 = crate::services::screen::rgba_to_nv12(
                             &frame.rgba,
                             frame.width,
@@ -1135,6 +1143,15 @@ impl VoiceService {
                         let t = (started.elapsed().as_micros() / 10) as i64;
                         match encoder.encode(&nv12, t) {
                             Ok(samples) => {
+                                frames_encoded += 1;
+                                encode_ms_total += enc_t0.elapsed().as_secs_f64() * 1000.0;
+                                if frames_encoded % 300 == 0 {
+                                    crate::services::screen::screen_log(&format!(
+                                        "encode perf: {} frames, avg {:.1}ms/frame (nv12+encode)",
+                                        frames_encoded,
+                                        encode_ms_total / frames_encoded as f64
+                                    ));
+                                }
                                 for s in samples {
                                     if enc_tx.send((out_w, out_h, s)).is_err() {
                                         return;
