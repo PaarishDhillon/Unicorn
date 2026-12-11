@@ -125,6 +125,13 @@ pub enum VoiceEvent {
         user_id: String,
         image: Arc<gpui::RenderImage>,
     },
+    /// Transport state for a peer ("p2p" | "relay" | "failed"); stream_kind
+    /// is "voice" or "screen" (screen peers key by streamer user_id).
+    PeerTransport {
+        user_id: String,
+        stream_kind: String,
+        transport: String,
+    },
     Error(String),
     Left,
 }
@@ -139,7 +146,7 @@ struct PcHandler {
     out: mpsc::UnboundedSender<VoiceEvent>,
     mixer: MixerRings,
     connected: Arc<Mutex<HashSet<String>>>,
-    screen_au_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<Vec<u8>>>>>,
+    screen_au_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<(String, Vec<u8>)>>>>,
 }
 
 #[async_trait::async_trait]
@@ -194,6 +201,12 @@ impl PeerConnectionEventHandler for PcHandler {
         match state {
             RTCPeerConnectionState::Connected => {
                 set.insert(self.peer_id.clone());
+                drop(set);
+                let _ = self.out.send(VoiceEvent::PeerTransport {
+                    user_id: self.peer_id.clone(),
+                    stream_kind: self.stream_kind.clone(),
+                    transport: "p2p".to_string(),
+                });
             }
             RTCPeerConnectionState::Failed
             | RTCPeerConnectionState::Disconnected
@@ -249,7 +262,10 @@ impl PeerConnectionEventHandler for PcHandler {
                                         au.len()
                                     ));
                                 }
-                                if au_tx.send(std::mem::take(&mut au)).is_err() {
+                                if au_tx
+                                    .send((peer_id.clone(), std::mem::take(&mut au)))
+                                    .is_err()
+                                {
                                     break;
                                 }
                             }
@@ -441,10 +457,10 @@ struct VoiceService {
     screen_stop: Arc<AtomicBool>,
     screen_pump_handle: Option<tokio::task::AbortHandle>,
     screen_sharing: bool,
-    screen_recv_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<Vec<u8>>>>>,
+    screen_recv_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<(String, Vec<u8>)>>>>,
     screen_recv_stop: Arc<AtomicBool>,
     screen_recv_handle: Option<tokio::task::AbortHandle>,
-    watching_user: Option<String>,
+    watched_users: HashSet<String>,
     ice_servers: Vec<RTCIceServer>,
     vad_threshold: Arc<AtomicU32>,
     ptt_blocked: Arc<AtomicBool>,
@@ -571,7 +587,7 @@ impl VoiceService {
             screen_recv_tx: Arc::new(Mutex::new(None)),
             screen_recv_stop: Arc::new(AtomicBool::new(false)),
             screen_recv_handle: None,
-            watching_user: None,
+            watched_users: HashSet::new(),
             ice_servers: default_ice_servers(),
             vad_threshold: Arc::new(AtomicU32::new(0.02f32.to_bits())),
             ptt_blocked: Arc::new(AtomicBool::new(false)),
@@ -929,6 +945,7 @@ impl VoiceService {
         let fps = self.stream_fps.max(1);
         let bitrate_kbps = self.stream_bitrate_kbps;
         let source_native = self.stream_source;
+        let preview_out = self.out.clone();
         // Capture -> NV12 -> MediaFoundation H.264 on a blocking thread.
         std::thread::spawn(move || {
             let mut encoder: Option<crate::services::screen::H264Encoder> = None;
@@ -949,6 +966,7 @@ impl VoiceService {
                 };
             }
             let started = Instant::now();
+            let mut last_preview = Instant::now() - Duration::from_secs(1);
             let mut last_frame = Instant::now() - Duration::from_secs(1);
             let min_interval = Duration::from_micros(1_000_000 / fps as u64);
             let mut encode_errors = 0u32;
@@ -981,6 +999,33 @@ impl VoiceService {
                         let Some(encoder) = encoder.as_mut() else {
                             continue;
                         };
+                        // Own-share preview (downscaled, ~5 fps) for the arena.
+                        if last_preview.elapsed() >= Duration::from_millis(200) {
+                            last_preview = Instant::now();
+                            if let Some(img) = image::ImageBuffer::from_raw(
+                                frame.width,
+                                frame.height,
+                                frame.rgba.clone(),
+                            ) {
+                                let preview_w = 640u32.min(frame.width);
+                                let preview_h = ((frame.height as u64
+                                    * preview_w as u64)
+                                    / frame.width.max(1) as u64) as u32;
+                                let resized = image::imageops::resize(
+                                    &img,
+                                    preview_w,
+                                    preview_h.max(2),
+                                    image::imageops::FilterType::Triangle,
+                                );
+                                let image = Arc::new(gpui::RenderImage::new(vec![
+                                    image::Frame::new(resized),
+                                ]));
+                                let _ = preview_out.send(VoiceEvent::ScreenFrame {
+                                    user_id: "__self__".to_string(),
+                                    image,
+                                });
+                            }
+                        }
                         let nv12 = crate::services::screen::rgba_to_nv12(
                             &frame.rgba,
                             frame.width,
@@ -1147,6 +1192,11 @@ impl VoiceService {
                 "[{user_id}] relay audio first frame bytes={} rate={rate} ch={ch}",
                 data.len()
             ));
+            let _ = self.out.send(VoiceEvent::PeerTransport {
+                user_id: user_id.to_string(),
+                stream_kind: "voice".to_string(),
+                transport: "relay".to_string(),
+            });
         }
     }
 
@@ -1263,9 +1313,9 @@ impl VoiceService {
     }
 
     async fn close_screen_peer(&mut self, user_id: &str) {
-        if self.watching_user.as_deref() == Some(user_id) {
+        self.watched_users.remove(user_id);
+        if self.watched_users.is_empty() {
             self.stop_screen_recv();
-            self.watching_user = None;
         }
         self.close_peer(&format!("screen:{user_id}")).await;
     }
@@ -1278,44 +1328,61 @@ impl VoiceService {
         *self.screen_recv_tx.lock().unwrap() = None;
     }
 
-    fn start_screen_decoder_pump(&mut self, user_id: &str) {
-        self.stop_screen_recv();
+    /// Start the shared screen decoder pump (one H264Decoder per watched
+    /// streamer). Idempotent: safe to call for every additional watch.
+    fn start_screen_decoder_pump(&mut self) {
+        if self.screen_recv_handle.is_some() {
+            return;
+        }
         self.screen_recv_stop.store(false, Ordering::Relaxed);
-        let (au_tx, au_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let (au_tx, au_rx) = std::sync::mpsc::channel::<(String, Vec<u8>)>();
         *self.screen_recv_tx.lock().unwrap() = Some(au_tx);
         let stop = self.screen_recv_stop.clone();
-        let (frame_tx, mut frame_rx) = mpsc::unbounded_channel::<(u32, u32, Vec<u8>)>();
+        let (frame_tx, mut frame_rx) =
+            mpsc::unbounded_channel::<(String, u32, u32, Vec<u8>)>();
         std::thread::spawn(move || {
-            let mut decoder =
-                match crate::services::screen::H264Decoder::new() {
-                    Ok(d) => d,
-                    Err(e) => {
-                        crate::services::screen::screen_log(&format!(
-                            "screen decoder create failed: {e}"
-                        ));
-                        return;
-                    }
-                };
-            let mut errors = 0u32;
+            let mut decoders: HashMap<String, crate::services::screen::H264Decoder> =
+                HashMap::new();
+            let mut errors: HashMap<String, u32> = HashMap::new();
             while !stop.load(Ordering::Relaxed) {
                 match au_rx.recv_timeout(Duration::from_millis(200)) {
-                    Ok(au) => match decoder.decode(&au) {
-                        Ok(frames) => {
-                            for f in frames {
-                                if frame_tx.send((f.width, f.height, f.rgba)).is_err() {
-                                    return;
+                    Ok((uid, au)) => {
+                        if !decoders.contains_key(&uid) {
+                            match crate::services::screen::H264Decoder::new() {
+                                Ok(d) => {
+                                    decoders.insert(uid.clone(), d);
+                                }
+                                Err(e) => {
+                                    crate::services::screen::screen_log(&format!(
+                                        "screen decoder create failed for {uid}: {e}"
+                                    ));
+                                    continue;
                                 }
                             }
                         }
-                        Err(e) => {
-                            if errors < 5 {
-                                errors += 1;
-                                crate::services::screen::screen_log(&format!(
-                                    "screen decode failed: {e}"
-                                ));
+                        let decoder = decoders.get_mut(&uid).unwrap();
+                        match decoder.decode(&au) {
+                            Ok(frames) => {
+                                for f in frames {
+                                    if frame_tx
+                                        .send((uid.clone(), f.width, f.height, f.rgba))
+                                        .is_err()
+                                    {
+                                        return;
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                let n = errors.entry(uid.clone()).or_insert(0);
+                                if *n < 5 {
+                                    *n += 1;
+                                    crate::services::screen::screen_log(&format!(
+                                        "screen decode failed [{uid}]: {e}"
+                                    ));
+                                }
                             }
                         }
-                    },
+                    }
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                 }
@@ -1323,9 +1390,8 @@ impl VoiceService {
             crate::services::screen::screen_log("screen decoder pump stopped");
         });
         let out = self.out.clone();
-        let uid = user_id.to_string();
         let handle = tokio::spawn(async move {
-            while let Some((w, h, rgba)) = frame_rx.recv().await {
+            while let Some((uid, w, h, rgba)) = frame_rx.recv().await {
                 if w == 0 || h == 0 {
                     continue;
                 }
@@ -1335,7 +1401,7 @@ impl VoiceService {
                 let frame = image::Frame::new(buffer);
                 let image = Arc::new(gpui::RenderImage::new(vec![frame]));
                 let _ = out.send(VoiceEvent::ScreenFrame {
-                    user_id: uid.clone(),
+                    user_id: uid,
                     image,
                 });
             }
@@ -1353,11 +1419,8 @@ impl VoiceService {
             return Err("screen peer already exists".to_string());
         }
         voice_log(&format!("[screen:{user_id}] create_screen_recv_peer"));
-        if let Some(prev) = self.watching_user.take() {
-            self.close_screen_peer(&prev).await;
-        }
-        self.watching_user = Some(user_id.to_string());
-        self.start_screen_decoder_pump(user_id);
+        self.watched_users.insert(user_id.to_string());
+        self.start_screen_decoder_pump();
 
         let handler = Arc::new(PcHandler {
             peer_id: user_id.to_string(),
@@ -1437,7 +1500,7 @@ impl VoiceService {
     async fn leave_all(&mut self) {
         self.stop_screen_share().await;
         self.stop_screen_recv();
-        self.watching_user = None;
+        self.watched_users.clear();
         let ids: Vec<String> = self.peers.keys().cloned().collect();
         for id in ids {
             self.close_peer(&id).await;
@@ -2017,6 +2080,7 @@ fn spawn_mic_pump(
         let mut first_frame_logged = false;
         let mut write_errors_logged = 0u32;
         let mut relay_hangover: u32 = 0;
+        let mut relay_announced: HashSet<String> = HashSet::new();
         let mut acc: Vec<f32> = Vec::with_capacity(8192);
         let mut frac: f64 = 0.0;
         let ratio = in_rate as f64 / 48_000.0;
@@ -2117,6 +2181,13 @@ fn spawn_mic_pump(
                             if relay_hangover > 0
                                 && !connected.lock().unwrap().contains(&peer_id)
                             {
+                                if relay_announced.insert(peer_id.clone()) {
+                                    let _ = out.send(VoiceEvent::PeerTransport {
+                                        user_id: peer_id.clone(),
+                                        stream_kind: "voice".to_string(),
+                                        transport: "relay".to_string(),
+                                    });
+                                }
                                 let ts = std::time::SystemTime::now()
                                     .duration_since(std::time::UNIX_EPOCH)
                                     .map(|d| d.as_millis() as u64)

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use gpui::prelude::*;
@@ -57,6 +57,7 @@ enum Modal {
     ConfirmDelete,
     Roles,
     CreateCategory,
+    GoLive,
 }
 
 pub struct RootView {
@@ -129,6 +130,14 @@ pub struct RootView {
     confirm_delete_channel: Option<String>,
     watching_user: Option<String>,
     watching_name: String,
+    watched_users: Vec<String>,
+    screen_images: HashMap<String, Arc<gpui::RenderImage>>,
+    self_preview_image: Option<Arc<gpui::RenderImage>>,
+    peer_transports: HashMap<String, String>,
+    arena_open: bool,
+    hud_visible: bool,
+    stream_frame_stamps: HashMap<String, VecDeque<i64>>,
+    channel_participants: HashMap<String, Vec<VoiceParticipantDto>>,
     emoji_open: bool,
     create_icon_color: String,
     slowmode_input: Entity<TextField>,
@@ -583,6 +592,14 @@ impl RootView {
             confirm_delete_channel: None,
             watching_user: None,
             watching_name: String::new(),
+            watched_users: Vec::new(),
+            screen_images: HashMap::new(),
+            self_preview_image: None,
+            peer_transports: HashMap::new(),
+            arena_open: false,
+            hud_visible: false,
+            stream_frame_stamps: HashMap::new(),
+            channel_participants: HashMap::new(),
             emoji_open: false,
             create_icon_color: "#5865F2".to_string(),
             slowmode_input,
@@ -933,6 +950,19 @@ impl RootView {
                     if !found {
                         self.voice_participants.push(participant.clone());
                     }
+                    if !participant.channel_id.is_empty() {
+                        let entry = self
+                            .channel_participants
+                            .entry(participant.channel_id.clone())
+                            .or_default();
+                        if let Some(existing) =
+                            entry.iter_mut().find(|p| p.user_id == participant.user_id)
+                        {
+                            *existing = participant.clone();
+                        } else {
+                            entry.push(participant.clone());
+                        }
+                    }
                     if !is_self {
                         if let Some(tx) = &self.voice_tx {
                             let _ = tx.send(VoiceCommand::PeerJoined {
@@ -945,6 +975,11 @@ impl RootView {
             "voice:user-left" => {
                 if let Some(user_id) = payload.get("userId").and_then(|v| v.as_str()) {
                     self.voice_participants.retain(|p| p.user_id != user_id);
+                    if let Some(cid) = payload.get("channelId").and_then(|v| v.as_str()) {
+                        if let Some(list) = self.channel_participants.get_mut(cid) {
+                            list.retain(|p| p.user_id != user_id);
+                        }
+                    }
                     if let Some(tx) = &self.voice_tx {
                         let _ = tx.send(VoiceCommand::PeerLeft {
                             user_id: user_id.to_string(),
@@ -960,6 +995,17 @@ impl RootView {
                             *p = updated.clone();
                         }
                     }
+                    if !updated.channel_id.is_empty() {
+                        if let Some(list) =
+                            self.channel_participants.get_mut(&updated.channel_id)
+                        {
+                            for p in list.iter_mut() {
+                                if p.user_id == updated.user_id {
+                                    *p = updated.clone();
+                                }
+                            }
+                        }
+                    }
                     self.sync_stage_mute();
                 }
             }
@@ -970,10 +1016,18 @@ impl RootView {
                         self.voice_counts.insert(channel_id.to_string(), arr.len());
                     }
                 }
+                let parsed = serde_json::from_value::<Vec<VoiceParticipantDto>>(
+                    payload.get("participants").cloned().unwrap_or(Value::Null),
+                )
+                .ok();
+                if let Some(participants) = &parsed {
+                    if !channel_id.is_empty() {
+                        self.channel_participants
+                            .insert(channel_id.to_string(), participants.clone());
+                    }
+                }
                 if self.voice_channel_id.as_deref() == Some(channel_id) {
-                    if let Ok(participants) = serde_json::from_value::<Vec<VoiceParticipantDto>>(
-                        payload.get("participants").cloned().unwrap_or(Value::Null),
-                    ) {
+                    if let Some(participants) = parsed {
                         self.voice_participants = participants;
                         self.sync_stage_mute();
                         let self_id = self
@@ -1119,14 +1173,16 @@ impl RootView {
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string());
                 if let Some(uid) = &stopped_user {
-                    if self.watching_user.as_ref() == Some(uid) {
-                        self.watching_user = None;
-                        self.screen_image = None;
+                    let was_watched = self.watched_users.iter().any(|u| u == uid);
+                    if was_watched {
+                        self.screen_images.remove(uid);
+                        self.stream_frame_stamps.remove(uid);
                         if let Some(tx) = &self.voice_tx {
                             let _ = tx.send(VoiceCommand::CloseScreenPeer {
                                 user_id: uid.clone(),
                             });
                         }
+                        self.stop_watching_user(uid, cx);
                     }
                 }
                 let is_self = payload.get("userId").and_then(|v| v.as_str())
@@ -1146,11 +1202,19 @@ impl RootView {
                 let ack_id = frame.get("ackId").and_then(|v| v.as_str()).unwrap_or("");
                 if ack_id == "voice-join" {
                     if payload.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-                        if let Ok(participants) = serde_json::from_value::<Vec<VoiceParticipantDto>>(
+                        match serde_json::from_value::<Vec<VoiceParticipantDto>>(
                             payload.get("participants").cloned().unwrap_or(Value::Null),
                         ) {
-                            if let Some(channel_id) = self.pending_voice_channel.take() {
-                                self.begin_voice(channel_id, participants, cx);
+                            Ok(participants) => {
+                                if let Some(channel_id) = self.pending_voice_channel.take() {
+                                    self.status = SharedString::default();
+                                    self.begin_voice(channel_id, participants, cx);
+                                } else {
+                                    self.status = "Voice join ack but no pending channel".into();
+                                }
+                            }
+                            Err(e) => {
+                                self.status = format!("Voice join parse failed: {e}").into();
                             }
                         }
                     } else if let Some(error) = payload.get("error").and_then(|v| v.as_str()) {
@@ -1219,7 +1283,13 @@ impl RootView {
         self.voice_participants.clear();
         self.sharing_screen = false;
         self.watching_user = None;
+        self.watched_users.clear();
+        self.screen_images.clear();
         self.screen_image = None;
+        self.self_preview_image = None;
+        self.peer_transports.clear();
+        self.arena_open = false;
+        self.stream_frame_stamps.clear();
         cx.notify();
     }
 
@@ -1291,9 +1361,29 @@ impl RootView {
                 }
             }
             VoiceEvent::ScreenFrame { user_id, image } => {
-                if self.watching_user.as_deref() == Some(user_id.as_str()) {
-                    self.screen_image = Some(image);
+                if user_id == "__self__" {
+                    self.self_preview_image = Some(image);
+                } else {
+                    let now = now_ms();
+                    let stamps = self.stream_frame_stamps.entry(user_id.clone()).or_default();
+                    stamps.push_back(now);
+                    while stamps.front().map(|t| now - *t > 1_000).unwrap_or(false) {
+                        stamps.pop_front();
+                    }
+                    let is_focused = self.watching_user.as_deref() == Some(user_id.as_str());
+                    self.screen_images.insert(user_id.clone(), image.clone());
+                    if is_focused {
+                        self.screen_image = Some(image);
+                    }
                 }
+            }
+            VoiceEvent::PeerTransport {
+                user_id,
+                stream_kind,
+                transport,
+            } => {
+                self.peer_transports
+                    .insert(format!("{stream_kind}:{user_id}"), transport);
             }
             VoiceEvent::RemoteSpeaking { user_id, speaking } => {
                 for p in &mut self.voice_participants {
@@ -1309,6 +1399,14 @@ impl RootView {
                 self.voice_channel_id = None;
                 self.voice_participants.clear();
                 self.voice_tx = None;
+                self.watched_users.clear();
+                self.watching_user = None;
+                self.screen_images.clear();
+                self.screen_image = None;
+                self.self_preview_image = None;
+                self.peer_transports.clear();
+                self.arena_open = false;
+                self.stream_frame_stamps.clear();
             }
         }
         cx.notify();
@@ -2254,6 +2352,14 @@ impl RootView {
         cx.notify();
     }
 
+    fn is_stage_audience(&self) -> bool {
+        self.voice_participants
+            .iter()
+            .find(|p| self.user.as_ref().map(|u| u.id == p.user_id).unwrap_or(false))
+            .and_then(|p| p.stage_role.as_deref())
+            == Some("audience")
+    }
+
     fn toggle_share_screen(&mut self, cx: &mut Context<Self>) {
         if self.sharing_screen {
             self.send_ws("stream:stop", Value::Null, None);
@@ -2261,29 +2367,43 @@ impl RootView {
                 let _ = tx.send(VoiceCommand::StopScreenShare);
             }
             self.sharing_screen = false;
+            self.self_preview_image = None;
             self.status = "Screen share stopped".into();
         } else if self.voice_channel_id.is_none() {
             self.status = "Join a voice channel before sharing your screen".into();
+        } else if self.is_stage_audience() {
+            self.status = "Audience members can't stream — ask the host to promote you".into();
         } else {
-            self.send_ws(
-                "stream:start",
-                json!({
-                    "resolution": "720p",
-                    "fps": 30,
-                    "maxBitrateKbps": 2500,
-                    "codec": "H264",
-                    "degradationPreference": "maintain-framerate",
-                    "includeSystemAudio": false,
-                    "sourceName": "Screen"
-                }),
-                None,
-            );
-            if let Some(tx) = &self.voice_tx {
-                let _ = tx.send(VoiceCommand::StartScreenShare);
-            }
-            self.sharing_screen = true;
-            self.status = "Sharing your screen".into();
+            // Open the GoLive picker (defaults from Settings → Stream).
+            self.modal = Modal::GoLive;
         }
+        cx.notify();
+    }
+
+    fn begin_share(&mut self, cx: &mut Context<Self>) {
+        if self.voice_channel_id.is_none() || self.sharing_screen {
+            return;
+        }
+        self.apply_voice_settings();
+        self.send_ws(
+            "stream:start",
+            json!({
+                "resolution": self.local_settings.stream_resolution,
+                "fps": self.local_settings.stream_fps,
+                "maxBitrateKbps": self.local_settings.stream_bitrate_kbps,
+                "codec": "H264",
+                "degradationPreference": "maintain-framerate",
+                "includeSystemAudio": false,
+                "sourceName": "Screen"
+            }),
+            None,
+        );
+        if let Some(tx) = &self.voice_tx {
+            let _ = tx.send(VoiceCommand::StartScreenShare);
+        }
+        self.sharing_screen = true;
+        self.modal = Modal::None;
+        self.status = "Sharing your screen".into();
         cx.notify();
     }
 
@@ -2357,19 +2477,51 @@ impl RootView {
     }
 
     fn start_watching(&mut self, streamer_id: String, streamer_name: String, channel_id: String, cx: &mut Context<Self>) {
-        self.send_ws(
-            "stream:watch",
-            json!({ "channelId": channel_id, "streamerUserId": streamer_id }),
-            None,
-        );
-        self.watching_user = Some(streamer_id);
+        if !self.watched_users.iter().any(|u| u == &streamer_id) {
+            self.send_ws(
+                "stream:watch",
+                json!({ "channelId": channel_id, "streamerUserId": streamer_id }),
+                None,
+            );
+            self.watched_users.push(streamer_id.clone());
+        }
+        self.watching_user = Some(streamer_id.clone());
         self.watching_name = streamer_name;
-        self.screen_image = None;
+        self.screen_image = self.screen_images.get(&streamer_id).cloned();
         cx.notify();
     }
 
+    /// Remove a user from the watch list and refocus the theater. Does not
+    /// send signaling — callers handle stream:unwatch / CloseScreenPeer.
+    fn stop_watching_user(&mut self, uid: &str, cx: &mut Context<Self>) {
+        self.watched_users.retain(|u| u != uid);
+        self.screen_images.remove(uid);
+        self.stream_frame_stamps.remove(uid);
+        if self.watching_user.as_deref() == Some(uid) {
+            match self.watched_users.first().cloned() {
+                Some(next) => {
+                    self.watching_user = Some(next.clone());
+                    self.watching_name = self
+                        .voice_participants
+                        .iter()
+                        .find(|p| p.user_id == next)
+                        .map(|p| p.user.display_name.clone())
+                        .unwrap_or_default();
+                    self.screen_image = self.screen_images.get(&next).cloned();
+                }
+                None => {
+                    self.watching_user = None;
+                    self.watching_name = String::new();
+                    self.screen_image = None;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// User-initiated stop for the currently focused stream.
     fn stop_watching(&mut self, cx: &mut Context<Self>) {
-        if let Some(uid) = self.watching_user.take() {
+        if let Some(uid) = self.watching_user.clone() {
             if let Some(cid) = self.voice_channel_id.clone() {
                 self.send_ws(
                     "stream:unwatch",
@@ -2378,11 +2530,35 @@ impl RootView {
                 );
             }
             if let Some(tx) = &self.voice_tx {
-                let _ = tx.send(VoiceCommand::CloseScreenPeer { user_id: uid });
+                let _ = tx.send(VoiceCommand::CloseScreenPeer { user_id: uid.clone() });
             }
+            self.stop_watching_user(&uid, cx);
         }
-        self.screen_image = None;
         cx.notify();
+    }
+
+    fn toggle_watch(
+        &mut self,
+        streamer_id: String,
+        streamer_name: String,
+        channel_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.watched_users.iter().any(|u| u == &streamer_id) {
+            self.send_ws(
+                "stream:unwatch",
+                json!({ "channelId": channel_id, "streamerUserId": streamer_id.clone() }),
+                None,
+            );
+            if let Some(tx) = &self.voice_tx {
+                let _ = tx.send(VoiceCommand::CloseScreenPeer {
+                    user_id: streamer_id.clone(),
+                });
+            }
+            self.stop_watching_user(&streamer_id, cx);
+        } else {
+            self.start_watching(streamer_id, streamer_name, channel_id, cx);
+        }
     }
 
     fn open_roles(&mut self, cx: &mut Context<Self>) {
@@ -2467,8 +2643,9 @@ impl RootView {
             let result = rx.await.unwrap_or_else(|_| Err("Request cancelled".into()));
             let _ = this.update(cx, |view, cx| {
                 match result {
-                    Ok((servers, counts)) => {
+                    Ok((servers, counts, voices)) => {
                         view.voice_counts = counts;
+                        view.channel_participants = voices;
                         let prev_server_id = view
                             .active_server
                             .and_then(|i| view.servers.get(i))
@@ -4252,6 +4429,128 @@ impl RootView {
                             )),
                     ),
             ),
+            Modal::GoLive => (
+                "Go Live",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("Share your primary screen with H.264 (MediaFoundation). Defaults come from Settings → Stream and can be changed per share below."),
+                    )
+                    .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT_FAINT)).child("RESOLUTION"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap_2()
+                            .children(
+                                [
+                                    ("source", "Source (Native)"),
+                                    ("2160p", "2160p 4K"),
+                                    ("1440p", "1440p QHD"),
+                                    ("1080p", "1080p FHD"),
+                                    ("720p", "720p HD"),
+                                ]
+                                .iter()
+                                .map(|(value, text)| {
+                                    let value = *value;
+                                    self.settings_chip(
+                                        cx,
+                                        format!("golive-res-{value}"),
+                                        text.to_string(),
+                                        self.local_settings.stream_resolution == value,
+                                        move |this, cx| {
+                                            this.local_settings.stream_resolution = value.to_string();
+                                            this.persist_local_settings();
+                                            this.apply_voice_settings();
+                                            cx.notify();
+                                        },
+                                    )
+                                }),
+                            ),
+                    )
+                    .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT_FAINT)).child("FPS"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .children([30u32, 60].iter().map(|fps| {
+                                let fps = *fps;
+                                self.settings_chip(
+                                    cx,
+                                    format!("golive-fps-{fps}"),
+                                    format!("{fps} FPS"),
+                                    self.local_settings.stream_fps == fps,
+                                    move |this, cx| {
+                                        this.local_settings.stream_fps = fps;
+                                        this.persist_local_settings();
+                                        this.apply_voice_settings();
+                                        cx.notify();
+                                    },
+                                )
+                            })),
+                    )
+                    .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT_FAINT)).child("MAX BITRATE"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap_2()
+                            .children(
+                                [
+                                    (8000u32, "8 Mbps"),
+                                    (15000, "15 Mbps"),
+                                    (25000, "25 Mbps"),
+                                    (35000, "35 Mbps"),
+                                    (50000, "50 Mbps"),
+                                ]
+                                .iter()
+                                .map(|(kbps, text)| {
+                                    let kbps = *kbps;
+                                    self.settings_chip(
+                                        cx,
+                                        format!("golive-bitrate-{kbps}"),
+                                        text.to_string(),
+                                        self.local_settings.stream_bitrate_kbps == kbps,
+                                        move |this, cx| {
+                                            this.local_settings.stream_bitrate_kbps = kbps;
+                                            this.persist_local_settings();
+                                            this.apply_voice_settings();
+                                            cx.notify();
+                                        },
+                                    )
+                                }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_FAINT))
+                            .child("Codec: H.264 via MediaFoundation. System-audio sharing is not available in the desktop app yet."),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_end()
+                            .items_center()
+                            .gap_2()
+                            .child(self.modal_cancel_button(cx))
+                            .child(self.modal_primary_button(
+                                "modal-golive-start",
+                                "Go Live",
+                                cx,
+                                Self::begin_share,
+                            )),
+                    ),
+            ),
             Modal::None => ("", div()),
         };
 
@@ -4264,6 +4563,7 @@ impl RootView {
             Modal::Profile => 340.0,
             Modal::Search => 480.0,
             Modal::Roles => 560.0,
+            Modal::GoLive => 400.0,
             _ => 220.0,
         };
         let panel_w = if self.modal == Modal::Settings {
@@ -4375,6 +4675,942 @@ impl RootView {
                             .child("✕"),
                     )
             }))
+    }
+
+    /// Voice-chat arena (web VoiceStage parity): theater for the focused
+    /// stream, live-stream cards, and participant tiles. Rendered as an
+    /// absolute overlay over the main pane while `arena_open`.
+    fn render_arena(&mut self, cx: &mut Context<Self>, window: &Window) -> impl IntoElement {
+        let viewport_h = window.viewport_size().height;
+        let self_id = self.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
+        let participants = self.voice_participants.clone();
+        let me = participants.iter().find(|p| p.user_id == self_id).cloned();
+        let is_audience = me
+            .as_ref()
+            .and_then(|p| p.stage_role.as_deref())
+            == Some("audience");
+        let (channel_name, channel_is_stage) = self
+            .voice_channel_id
+            .as_ref()
+            .and_then(|cid| {
+                self.servers
+                    .iter()
+                    .flat_map(|s| s.channels.iter())
+                    .find(|c| &c.id == cid)
+                    .map(|c| (c.name.clone(), c.is_stage))
+            })
+            .unwrap_or_else(|| ("Voice".to_string(), false));
+        let streamers: Vec<VoiceParticipantDto> = participants
+            .iter()
+            .filter(|p| p.streaming && p.user_id != self_id)
+            .cloned()
+            .collect();
+        let focused_id = self.watching_user.clone();
+        let focused_image = focused_id
+            .as_ref()
+            .and_then(|id| self.screen_images.get(id).cloned())
+            .or_else(|| self.screen_image.clone());
+        let self_preview = focused_id.is_none() && self.sharing_screen;
+        let theater_image: Option<Arc<gpui::RenderImage>> = if focused_id.is_some() {
+            focused_image.clone()
+        } else if self_preview {
+            self.self_preview_image.clone()
+        } else {
+            None
+        };
+        let focused_name = if self_preview {
+            "You — live preview".to_string()
+        } else if let Some(id) = &focused_id {
+            participants
+                .iter()
+                .find(|p| &p.user_id == id)
+                .map(|p| p.user.display_name.clone())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| self.watching_name.clone())
+        } else {
+            String::new()
+        };
+        let transport_of = |kind: &str, uid: &str| -> &'static str {
+            match self.peer_transports.get(&format!("{kind}:{uid}")).map(|s| s.as_str()) {
+                Some("p2p") => "Direct P2P",
+                Some("relay") => "Tunnel Relay (NAT Bypass)",
+                _ => "Connecting…",
+            }
+        };
+        let focused_fps = focused_id
+            .as_ref()
+            .and_then(|id| self.stream_frame_stamps.get(id))
+            .map(|stamps| {
+                let now = now_ms();
+                stamps.iter().filter(|t| now - **t <= 1_000).count()
+            })
+            .unwrap_or(0);
+        let focused_res = theater_image
+            .as_ref()
+            .map(|img| format!("{}x{}", img.size(0).width.0, img.size(0).height.0))
+            .unwrap_or_else(|| "—".to_string());
+        let cards_h = if streamers.is_empty() { px(0.0) } else { px(92.0) };
+        let banners_h = if self.voice_deafened || is_audience { px(30.0) } else { px(0.0) };
+        let tiles_h = (viewport_h - px(48.0) - banners_h - px(360.0) - cards_h - px(150.0))
+            .max(px(120.0));
+        let is_owner = self
+            .active_server
+            .and_then(|i| self.servers.get(i))
+            .map(|s| self.user.as_ref().map(|u| s.server.owner_id == u.id).unwrap_or(false))
+            .unwrap_or(false);
+        let voice_cid = self.voice_channel_id.clone().unwrap_or_default();
+
+        let mut root = div()
+            .id("voice-arena")
+            .absolute()
+            .left(px(312.0))
+            .top_0()
+            .right_0()
+            .bottom_0()
+            .flex()
+            .flex_col()
+            .bg(rgb(theme::BG_MAIN))
+            .border_l_1()
+            .border_color(rgb(0x1F2023))
+            .child(
+                div()
+                    .h(px(48.0))
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px_4()
+                    .border_b_1()
+                    .border_color(rgb(0x1F2023))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(theme::TEXT_BODY))
+                            .child(format!("🔊 {channel_name}")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_FAINT))
+                            .child(format!("{} connected", participants.len())),
+                    )
+                    .when(channel_is_stage, |d| {
+                        d.child(
+                            div()
+                                .rounded_full()
+                                .px_2()
+                                .py_0()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .bg(rgb(theme::ACCENT))
+                                .text_color(gpui::white())
+                                .child(if is_audience { "Stage • Audience" } else { "Stage • Speaker" }),
+                        )
+                    })
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("arena-hud-toggle")
+                            .rounded_md()
+                            .px_2()
+                            .py_1()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .cursor_pointer()
+                            .when(self.hud_visible, |b| {
+                                b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                            })
+                            .when(!self.hud_visible, |b| {
+                                b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_MUTED))
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.hud_visible = !this.hud_visible;
+                                cx.notify();
+                            }))
+                            .child("📊 HUD"),
+                    )
+                    .child(
+                        div()
+                            .id("arena-share")
+                            .rounded_md()
+                            .px_2()
+                            .py_1()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .cursor_pointer()
+                            .when(self.sharing_screen, |b| {
+                                b.bg(rgb(theme::RED)).text_color(gpui::white())
+                            })
+                            .when(!self.sharing_screen && !is_audience, |b| {
+                                b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                            })
+                            .when(!self.sharing_screen && is_audience, |b| {
+                                b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_FAINT))
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_share_screen(cx);
+                            }))
+                            .child(if self.sharing_screen {
+                                "⏹ Stop Stream"
+                            } else if is_audience {
+                                "🖥 Audience"
+                            } else {
+                                "🖥 Share Screen"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("arena-close")
+                            .rounded_md()
+                            .px_2()
+                            .py_1()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .cursor_pointer()
+                            .bg(rgb(theme::BG_MAIN))
+                            .text_color(rgb(theme::TEXT_BODY))
+                            .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.arena_open = false;
+                                cx.notify();
+                            }))
+                            .child("💬 Text Chat"),
+                    ),
+            );
+        if self.voice_deafened {
+            root = root.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px_4()
+                    .py_1()
+                    .bg(rgb(theme::BG_ELEVATED))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme::AMBER))
+                            .child("🔇 You're deafened — you can't hear anyone"),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("arena-undeafen")
+                            .rounded_md()
+                            .px_2()
+                            .py_0()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .cursor_pointer()
+                            .bg(rgb(theme::ACCENT))
+                            .text_color(gpui::white())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_deafen(cx);
+                            }))
+                            .child("Undeafen"),
+                    ),
+            );
+        }
+        if is_audience {
+            root = root.child(
+                div()
+                    .flex_none()
+                    .px_4()
+                    .py_1()
+                    .bg(rgb(theme::BG_ELEVATED))
+                    .text_xs()
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .child("You're muted as audience — the host can promote you to speak"),
+            );
+        }
+        // Theater
+        let mut theater = div()
+            .id("arena-theater")
+            .flex_none()
+            .mx_4()
+            .mt_3()
+            .h(px(340.0))
+            .rounded_xl()
+            .overflow_hidden()
+            .relative()
+            .bg(rgb(0x000000))
+            .cursor_pointer()
+            .on_click(cx.listener(|_, _, window, _| {
+                window.toggle_fullscreen();
+            }));
+        theater = theater.child(
+            if let Some(image) = &theater_image {
+                gpui::img(gpui::ImageSource::Render(image.clone()))
+                    .w_full()
+                    .h_full()
+                    .into_any()
+            } else {
+                div()
+                    .w_full()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .text_color(rgb(theme::TEXT_FAINT))
+                    .child(if self.sharing_screen {
+                        "Your share is live — preview starting…"
+                    } else if streamers.is_empty() {
+                        "No one is streaming — share your screen or watch from the cards below"
+                    } else {
+                        "Click a stream card or a participant's Watch button to view"
+                    })
+                    .into_any()
+            },
+        );
+        if theater_image.is_some() {
+            theater = theater.child(
+                div()
+                    .absolute()
+                    .top(px(8.0))
+                    .left(px(8.0))
+                    .rounded_full()
+                    .px_2()
+                    .py_0()
+                    .bg(rgb(theme::RED))
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(gpui::white())
+                    .child("🔴 LIVE"),
+            );
+            let transport_label = if self_preview {
+                "Direct P2P".to_string()
+            } else if let Some(id) = &focused_id {
+                transport_of("screen", id).to_string()
+            } else {
+                String::new()
+            };
+            theater = theater.child(
+                div()
+                    .absolute()
+                    .bottom(px(8.0))
+                    .left(px(8.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .rounded_full()
+                            .px_2()
+                            .py_0()
+                            .bg(rgb(theme::BG_ELEVATED))
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(gpui::white())
+                            .child(format!("@{focused_name}")),
+                    )
+                    .when(!transport_label.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .rounded_full()
+                                .px_2()
+                                .py_0()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .when(transport_label.contains("Relay"), |b| {
+                                    b.bg(rgb(theme::AMBER)).text_color(rgb(0x1F2023))
+                                })
+                                .when(!transport_label.contains("Relay"), |b| {
+                                    b.bg(rgb(theme::GREEN)).text_color(gpui::white())
+                                })
+                                .child(transport_label.clone()),
+                        )
+                    }),
+            );
+            if self.hud_visible {
+                let hud_lines = if self_preview {
+                    format!(
+                        "FPS: {}\nResolution: {}\nCodec: H.264\nBitrate: {} Mbps",
+                        self.local_settings.stream_fps,
+                        self.local_settings.stream_resolution,
+                        self.local_settings.stream_bitrate_kbps / 1000
+                    )
+                } else {
+                    format!(
+                        "FPS: {focused_fps}\nResolution: {focused_res}\nCodec: H.264\nTransport: {}",
+                        focused_id
+                            .as_ref()
+                            .map(|id| transport_of("screen", id))
+                            .unwrap_or("—")
+                    )
+                };
+                theater = theater.child(
+                    div()
+                        .absolute()
+                        .top(px(8.0))
+                        .right(px(8.0))
+                        .rounded_lg()
+                        .bg(rgb(theme::BG_ELEVATED))
+                        .px_3()
+                        .py_2()
+                        .text_xs()
+                        .text_color(rgb(theme::TEXT_BODY))
+                        .child(hud_lines),
+                );
+            }
+            theater = theater.child(
+                div()
+                    .absolute()
+                    .bottom(px(8.0))
+                    .right(px(8.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("arena-theater-pip")
+                            .rounded_full()
+                            .px_2()
+                            .py_0()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .cursor_pointer()
+                            .bg(rgb(theme::BG_ELEVATED))
+                            .text_color(gpui::white())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.arena_open = false;
+                                cx.notify();
+                            }))
+                            .child("💬 Chat (PiP)"),
+                    )
+                    .child(
+                        div()
+                            .id("arena-theater-fullscreen")
+                            .rounded_full()
+                            .px_2()
+                            .py_0()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .cursor_pointer()
+                            .bg(rgb(theme::BG_ELEVATED))
+                            .text_color(gpui::white())
+                            .on_click(cx.listener(|_, _, window, _| {
+                                window.toggle_fullscreen();
+                            }))
+                            .child("⛶ Fullscreen"),
+                    )
+                    .when(focused_id.is_some() && !self_preview, |d| {
+                        d.child(
+                            div()
+                                .id("arena-leave-stream")
+                                .rounded_full()
+                                .px_2()
+                                .py_0()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .cursor_pointer()
+                                .bg(rgb(theme::RED))
+                                .text_color(gpui::white())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.stop_watching(cx);
+                                }))
+                                .child("Leave Stream"),
+                        )
+                    }),
+            );
+        }
+        root = root.child(theater);
+        // Live-stream cards
+        if !streamers.is_empty() {
+            let cards = streamers.iter().map(|p| {
+                let voice_cid = voice_cid.clone();
+                let uid = p.user_id.clone();
+                let uname = p.user.display_name.clone();
+                let is_watching = self.watched_users.iter().any(|u| u == &p.user_id);
+                let is_focused = focused_id.as_deref() == Some(p.user_id.as_str());
+                let res = self
+                    .screen_images
+                    .get(&p.user_id)
+                    .map(|img| format!("{}x{}", img.size(0).width.0, img.size(0).height.0))
+                    .unwrap_or_else(|| "…".to_string());
+                let profile = p.user.clone();
+                div()
+                    .id(format!("stream-card-{uid}"))
+                    .w(px(220.0))
+                    .flex_none()
+                    .rounded_xl()
+                    .bg(rgb(theme::BG_SIDEBAR))
+                    .border_1()
+                    .border_color(rgb(0x1F2023))
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .size(px(32.0))
+                                    .flex_none()
+                                    .rounded_full()
+                                    .overflow_hidden()
+                                    .bg(rgb(parse_hex_color(&p.user.avatar_color)))
+                                    .child(
+                                        if let Some(url) =
+                                            p.user.avatar_url.as_ref().filter(|u| !u.is_empty())
+                                        {
+                                            gpui::img(format!(
+                                                "{}{}",
+                                                self.base_url.trim_end_matches('/'),
+                                                url
+                                            ))
+                                            .size_full()
+                                            .into_any()
+                                        } else {
+                                            div()
+                                                .w_full()
+                                                .h_full()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_xs()
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(gpui::white())
+                                                .child(
+                                                    p.user
+                                                        .display_name
+                                                        .chars()
+                                                        .next()
+                                                        .map(|c| c.to_string())
+                                                        .unwrap_or_else(|| "?".to_string()),
+                                                )
+                                                .into_any()
+                                        },
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(theme::TEXT_BODY))
+                                            .child(uname.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(theme::TEXT_FAINT))
+                                            .child(format!("🔴 LIVE • {res}")),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id(format!("stream-card-watch-{uid}"))
+                                    .flex_1()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_md()
+                                    .px_2()
+                                    .py_1()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .cursor_pointer()
+                                    .when(is_focused, |b| {
+                                        b.bg(rgb(theme::GREEN)).text_color(gpui::white())
+                                    })
+                                    .when(!is_focused, |b| {
+                                        b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_BODY))
+                                    })
+                                    .on_click({
+                                        let uid = uid.clone();
+                                        let uname = uname.clone();
+                                        let voice_cid = voice_cid.clone();
+                                        cx.listener(move |this, _, _, cx| {
+                                            if this.watched_users.iter().any(|u| u == &uid) {
+                                                this.watching_user = Some(uid.clone());
+                                                this.watching_name = uname.clone();
+                                                this.screen_image =
+                                                    this.screen_images.get(&uid).cloned();
+                                                cx.notify();
+                                            } else {
+                                                this.toggle_watch(
+                                                    uid.clone(),
+                                                    uname.clone(),
+                                                    voice_cid.clone(),
+                                                    cx,
+                                                );
+                                            }
+                                        })
+                                    })
+                                    .child(if is_focused {
+                                        "Watching"
+                                    } else if is_watching {
+                                        "Focus"
+                                    } else {
+                                        "📺 Watch"
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id(format!("stream-card-fullscreen-{uid}"))
+                                    .rounded_md()
+                                    .px_2()
+                                    .py_1()
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .bg(rgb(theme::BG_MAIN))
+                                    .text_color(rgb(theme::TEXT_BODY))
+                                    .on_click(cx.listener({
+                                        let uid2 = uid.clone();
+                                        let uname2 = uname.clone();
+                                        let voice_cid2 = voice_cid.clone();
+                                        move |this, _, window, cx| {
+                                            this.start_watching(uid2.clone(), uname2.clone(), voice_cid2.clone(), cx);
+                                            window.toggle_fullscreen();
+                                        }
+                                    }))
+                                    .child("⛶"),
+                            )
+                            .child(
+                                div()
+                                    .id(format!("stream-card-profile-{uid}"))
+                                    .rounded_md()
+                                    .px_2()
+                                    .py_1()
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .bg(rgb(theme::BG_MAIN))
+                                    .text_color(rgb(theme::TEXT_BODY))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_profile(profile.clone(), cx);
+                                    }))
+                                    .child("Profile"),
+                            ),
+                    )
+            });
+            root = root.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .gap_3()
+                    .px_4()
+                    .pt_3()
+                    .children(cards),
+            );
+        }
+        // Participant tiles
+        root = root
+            .child(
+                div()
+                    .flex_none()
+                    .px_4()
+                    .pt_3()
+                    .pb_1()
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(theme::TEXT_FAINT))
+                    .child(format!("PARTICIPANTS — {}", participants.len())),
+            )
+            .child(
+                div()
+                    .id("arena-tiles-scroll")
+                    .flex_none()
+                    .h(tiles_h)
+                    .overflow_y_scroll()
+                    .px_4()
+                    .pb_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap_3()
+                            .children(participants.iter().map(|p| {
+                                let voice_cid = voice_cid.clone();
+                                let is_self = p.user_id == self_id;
+                                let vol_pct = (self
+                                    .user_volumes
+                                    .get(&p.user_id)
+                                    .copied()
+                                    .unwrap_or(1.0)
+                                    * 100.0) as i32;
+                                let avatar_border = if p.speaking {
+                                    theme::GREEN
+                                } else if p.muted {
+                                    theme::RED
+                                } else {
+                                    theme::BG_SIDEBAR
+                                };
+                                let status_line = if p.streaming {
+                                    "Streaming".to_string()
+                                } else if p.speaking {
+                                    "Speaking".to_string()
+                                } else {
+                                    match transport_of("voice", &p.user_id) {
+                                        "Direct P2P" => "Voice • Direct P2P".to_string(),
+                                        "Tunnel Relay (NAT Bypass)" => {
+                                            "Voice • Tunnel Relay".to_string()
+                                        }
+                                        _ => "Voice".to_string(),
+                                    }
+                                };
+                                let vol_uid = p.user_id.clone();
+                                let profile = p.user.clone();
+                                let mut tile = div()
+                                    .id(format!("arena-tile-{}", p.user_id))
+                                    .w(px(196.0))
+                                    .flex_none()
+                                    .rounded_xl()
+                                    .bg(rgb(theme::BG_SIDEBAR))
+                                    .border_2()
+                                    .border_color(rgb(if p.speaking {
+                                        theme::GREEN
+                                    } else {
+                                        0x1F2023
+                                    }))
+                                    .p_3()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id(format!("arena-avatar-{}", p.user_id))
+                                            .size(px(56.0))
+                                            .rounded_full()
+                                            .overflow_hidden()
+                                            .border_3()
+                                            .border_color(rgb(avatar_border))
+                                            .bg(rgb(parse_hex_color(&p.user.avatar_color)))
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_lg()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(gpui::white())
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.open_profile(profile.clone(), cx);
+                                            }))
+                                            .child(
+                                                if let Some(url) = p
+                                                    .user
+                                                    .avatar_url
+                                                    .as_ref()
+                                                    .filter(|u| !u.is_empty())
+                                                {
+                                                    gpui::img(format!(
+                                                        "{}{}",
+                                                        self.base_url.trim_end_matches('/'),
+                                                        url
+                                                    ))
+                                                    .size_full()
+                                                    .into_any()
+                                                } else {
+                                                    div()
+                                                        .child(
+                                                            p.user
+                                                                .display_name
+                                                                .chars()
+                                                                .next()
+                                                                .map(|c| c.to_string())
+                                                                .unwrap_or_else(|| {
+                                                                    "?".to_string()
+                                                                }),
+                                                        )
+                                                        .into_any()
+                                                },
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .when(p.speaking, |d| {
+                                                d.text_color(rgb(theme::GREEN))
+                                            })
+                                            .when(!p.speaking, |d| {
+                                                d.text_color(rgb(theme::TEXT_BODY))
+                                            })
+                                            .child(p.user.display_name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(theme::TEXT_FAINT))
+                                            .child(status_line),
+                                    );
+                                let mut badges = div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .gap_1();
+                                if let Some(role) = &p.stage_role {
+                                    badges = badges.child(
+                                        div()
+                                            .rounded_full()
+                                            .px_2()
+                                            .py_0()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .bg(rgb(theme::ACCENT))
+                                            .text_color(gpui::white())
+                                            .child(if role == "speaker" {
+                                                "Speaker".to_string()
+                                            } else {
+                                                "Audience".to_string()
+                                            }),
+                                    );
+                                }
+                                if p.muted {
+                                    badges = badges.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(theme::RED))
+                                            .child("🎙✕ muted"),
+                                    );
+                                }
+                                if p.deafened {
+                                    badges = badges.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(theme::RED))
+                                            .child("🎧✕ deafened"),
+                                    );
+                                }
+                                tile = tile.child(badges);
+                                if !is_self {
+                                    let minus_uid = vol_uid.clone();
+                                    let plus_uid = vol_uid.clone();
+                                    tile = tile.child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .id(format!("arena-vol-minus-{vol_uid}"))
+                                                    .rounded_md()
+                                                    .px_2()
+                                                    .py_0()
+                                                    .text_xs()
+                                                    .cursor_pointer()
+                                                    .bg(rgb(theme::BG_MAIN))
+                                                    .text_color(rgb(theme::TEXT_MUTED))
+                                                    .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.adjust_user_volume(minus_uid.clone(), -0.25, cx);
+                                                    }))
+                                                    .child("−"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(theme::TEXT_MUTED))
+                                                    .child(format!("{vol_pct}%")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(format!("arena-vol-plus-{vol_uid}"))
+                                                    .rounded_md()
+                                                    .px_2()
+                                                    .py_0()
+                                                    .text_xs()
+                                                    .cursor_pointer()
+                                                    .bg(rgb(theme::BG_MAIN))
+                                                    .text_color(rgb(theme::TEXT_MUTED))
+                                                    .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.adjust_user_volume(plus_uid.clone(), 0.25, cx);
+                                                    }))
+                                                    .child("+"),
+                                            ),
+                                    );
+                                }
+                                if p.streaming && !is_self {
+                                    let uid = p.user_id.clone();
+                                    let uname = p.user.display_name.clone();
+                                    let is_watching = self.watched_users.iter().any(|u| u == &p.user_id);
+                                    tile = tile.child(
+                                        div()
+                                            .id(format!("arena-tile-watch-{uid}"))
+                                            .rounded_md()
+                                            .w_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .px_2()
+                                            .py_1()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .cursor_pointer()
+                                            .when(is_watching, |b| {
+                                                b.bg(rgb(theme::GREEN)).text_color(gpui::white())
+                                            })
+                                            .when(!is_watching, |b| {
+                                                b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle_watch(uid.clone(), uname.clone(), voice_cid.clone(), cx);
+                                            }))
+                                            .child(if is_watching { "Watching" } else { "📺 Watch" }),
+                                    );
+                                }
+                                if is_owner && channel_is_stage && !is_self {
+                                    let uid = p.user_id.clone();
+                                    let to_speaker = p.stage_role.as_deref() != Some("speaker");
+                                    tile = tile.child(
+                                        div()
+                                            .id(format!("arena-tile-promote-{uid}"))
+                                            .rounded_md()
+                                            .w_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .px_2()
+                                            .py_1()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .cursor_pointer()
+                                            .bg(rgb(theme::BG_MAIN))
+                                            .text_color(rgb(theme::TEXT_BODY))
+                                            .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle_stage_speaker(uid.clone(), to_speaker, cx);
+                                            }))
+                                            .child(if to_speaker {
+                                                "Make Speaker"
+                                            } else {
+                                                "Move to Audience"
+                                            }),
+                                    );
+                                }
+                                tile.into_any()
+                            })),
+                    ),
+            );
+        root
     }
 
     fn render_workspace(
@@ -5306,6 +6542,7 @@ impl RootView {
                                                     })
                                                     .unwrap_or(false);
                                                 let del_cid = cid.clone();
+                                                let occupants_cid = cid.clone();
                                                 let mut col = div()
                                                     .flex()
                                                     .flex_col()
@@ -5396,9 +6633,18 @@ impl RootView {
                                                                 )
                                                             }),
                                                     );
-                                                if is_joined {
+                                                let occupants_list: Vec<VoiceParticipantDto> =
+                                                    if is_joined {
+                                                        self.voice_participants.clone()
+                                                    } else {
+                                                        self.channel_participants
+                                                            .get(&occupants_cid)
+                                                            .cloned()
+                                                            .unwrap_or_default()
+                                                    };
+                                                if !occupants_list.is_empty() {
                                                     col = col.children(
-                                                        self.voice_participants
+                                                        occupants_list
                                                             .iter()
                                                             .map(|p| {
                                                                 let is_self_row = self
@@ -5711,7 +6957,7 @@ impl RootView {
                                     div()
                                         .flex()
                                         .flex_row()
-                                        .gap_2()
+                                        .gap_1()
                                         .w_full()
                                         .child(
                                     div()
@@ -5721,7 +6967,7 @@ impl RootView {
                                         .items_center()
                                         .justify_center()
                                         .rounded_md()
-                                        .px_2()
+                                        .px_1()
                                         .py_1()
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
@@ -5752,7 +6998,7 @@ impl RootView {
                                         .items_center()
                                         .justify_center()
                                         .rounded_md()
-                                        .px_2()
+                                        .px_1()
                                         .py_1()
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
@@ -5780,7 +7026,7 @@ impl RootView {
                                         .items_center()
                                         .justify_center()
                                         .rounded_md()
-                                        .px_2()
+                                        .px_1()
                                         .py_1()
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
@@ -5802,13 +7048,38 @@ impl RootView {
                                 )
                                 .child(
                                     div()
+                                        .id("voice-arena-btn")
+                                        .flex_1()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_md()
+                                        .px_1()
+                                        .py_1()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .cursor_pointer()
+                                        .when(self.arena_open, |b| {
+                                            b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                                        })
+                                        .when(!self.arena_open, |b| {
+                                            b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_BODY))
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.arena_open = !this.arena_open;
+                                            cx.notify();
+                                        }))
+                                        .child("⛶"),
+                                )
+                                .child(
+                                    div()
                                         .id("voice-leave")
                                         .flex_1()
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .rounded_md()
-                                        .px_2()
+                                        .px_1()
                                         .py_1()
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
@@ -5896,6 +7167,46 @@ impl RootView {
                                             .text_color(rgb(theme::TEXT_FAINT))
                                             .child(self.user.as_ref().map(|u| format!("@{}", u.username)).unwrap_or_default()),
                                     ),
+                            )
+                            .child(
+                                div()
+                                    .id("footer-mute")
+                                    .rounded_md()
+                                    .px_1()
+                                    .py_1()
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .when(self.voice_muted, |b| {
+                                        b.text_color(rgb(theme::RED))
+                                    })
+                                    .when(!self.voice_muted, |b| {
+                                        b.text_color(rgb(theme::TEXT_MUTED))
+                                    })
+                                    .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_mute(cx);
+                                    }))
+                                    .child(if self.voice_muted { "🎙✕" } else { "🎙" }),
+                            )
+                            .child(
+                                div()
+                                    .id("footer-deafen")
+                                    .rounded_md()
+                                    .px_1()
+                                    .py_1()
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .when(self.voice_deafened, |b| {
+                                        b.text_color(rgb(theme::RED))
+                                    })
+                                    .when(!self.voice_deafened, |b| {
+                                        b.text_color(rgb(theme::TEXT_MUTED))
+                                    })
+                                    .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_deafen(cx);
+                                    }))
+                                    .child(if self.voice_deafened { "🎧✕" } else { "🎧" }),
                             )
                             .child(
                                 div()
@@ -7361,6 +8672,9 @@ impl RootView {
                             )
                         },
                     )
+                    .when(self.arena_open && self.voice_channel_id.is_some(), |d| {
+                        d.child(self.render_arena(cx, window))
+                    })
     }
 }
 

@@ -322,23 +322,37 @@ impl ApiClient {
         serde_json::from_value(user).map_err(|e| format!("Invalid me response: {e}"))
     }
 
-    /// Returns (servers, voice occupant counts by channel id).
+    /// Returns (servers, voice occupant counts by channel id, participants
+    /// by channel id).
     pub fn servers(
         &self,
-    ) -> Result<(Vec<ServerDetailDto>, std::collections::HashMap<String, usize>), String> {
+    ) -> Result<
+        (
+            Vec<ServerDetailDto>,
+            std::collections::HashMap<String, usize>,
+            std::collections::HashMap<String, Vec<VoiceParticipantDto>>,
+        ),
+        String,
+    > {
         let v = self.request(reqwest::Method::GET, "/api/servers", None)?;
         let list = v.get("servers").cloned().unwrap_or(Value::Null);
         let servers: Vec<ServerDetailDto> =
             serde_json::from_value(list).map_err(|e| format!("Invalid servers response: {e}"))?;
         let mut counts = std::collections::HashMap::new();
+        let mut voices = std::collections::HashMap::new();
         if let Some(states) = v.get("voiceStates").and_then(|s| s.as_object()) {
             for (channel_id, participants) in states {
-                if let Some(arr) = participants.as_array() {
+                if let Ok(list) =
+                    serde_json::from_value::<Vec<VoiceParticipantDto>>(participants.clone())
+                {
+                    counts.insert(channel_id.clone(), list.len());
+                    voices.insert(channel_id.clone(), list);
+                } else if let Some(arr) = participants.as_array() {
                     counts.insert(channel_id.clone(), arr.len());
                 }
             }
         }
-        Ok((servers, counts))
+        Ok((servers, counts, voices))
     }
 
     pub fn friends(&self) -> Result<Vec<FriendEntryDto>, String> {
