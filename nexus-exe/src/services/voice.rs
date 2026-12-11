@@ -431,12 +431,11 @@ fn parse_opus_payload_type(sdp: &str) -> Option<u8> {
     parse_codec_payload_type(sdp, "opus")
 }
 
-/// Media engine for screen peers: ONLY the codecs our tracks use
-/// (H264 video + Opus audio). Registering all default codecs made our
-/// offer advertise VP8/VP9 too; Chrome could negotiate VP9 while we
-/// packetize H264 into that m-line — undecodable black video.
-fn screen_media_engine() -> Result<MediaEngine, String> {
-    let mut engine = MediaEngine::default();
+fn register_h264(
+    engine: &mut MediaEngine,
+    payload_type: u8,
+    profile_level_id: &str,
+) -> Result<(), String> {
     engine
         .register_codec(
             RTCRtpCodecParameters {
@@ -444,12 +443,12 @@ fn screen_media_engine() -> Result<MediaEngine, String> {
                     mime_type: "video/H264".to_string(),
                     clock_rate: 90000,
                     channels: 0,
-                    sdp_fmtp_line:
-                        "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
-                            .to_string(),
+                    sdp_fmtp_line: format!(
+                        "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id={profile_level_id}"
+                    ),
                     rtcp_feedback: vec![],
                 },
-                payload_type: 102,
+                payload_type,
             },
             RtpCodecKind::Video,
         )
@@ -461,14 +460,18 @@ fn screen_media_engine() -> Result<MediaEngine, String> {
                     mime_type: "video/rtx".to_string(),
                     clock_rate: 90000,
                     channels: 0,
-                    sdp_fmtp_line: "apt=102".to_string(),
+                    sdp_fmtp_line: format!("apt={payload_type}"),
                     rtcp_feedback: vec![],
                 },
-                payload_type: 103,
+                payload_type: payload_type + 1,
             },
             RtpCodecKind::Video,
         )
         .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn register_screen_opus(engine: &mut MediaEngine) -> Result<(), String> {
     engine
         .register_codec(
             RTCRtpCodecParameters {
@@ -483,7 +486,31 @@ fn screen_media_engine() -> Result<MediaEngine, String> {
             },
             RtpCodecKind::Audio,
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())
+}
+
+/// Media engine for our screen-sending peer: ONLY the exact H.264 variant
+/// our MediaFoundation encoder emits, plus Opus for system audio.
+/// Measured SPS is Main Profile level 5.1 (`4d4033`) at 2560x1440.
+/// Advertising Constrained Baseline 3.1 made Chrome reject/decode none
+/// of the Main-profile bitstream (black video despite RTP flowing).
+/// Registering all default codecs also risked VP8/VP9 negotiation.
+fn screen_send_media_engine() -> Result<MediaEngine, String> {
+    let mut engine = MediaEngine::default();
+    register_h264(&mut engine, 102, "4d4033")?;
+    register_screen_opus(&mut engine)?;
+    Ok(engine)
+}
+
+/// Media engine for receiving a peer's screen: accept the H.264 profiles
+/// browsers commonly send (High/Main/Constrained Baseline), but no
+/// VP8/VP9/AV1 — our depacketizer + MediaFoundation decoder are H.264-only.
+fn screen_recv_media_engine() -> Result<MediaEngine, String> {
+    let mut engine = MediaEngine::default();
+    register_h264(&mut engine, 102, "640034")?;
+    register_h264(&mut engine, 104, "4d4033")?;
+    register_h264(&mut engine, 106, "42e01f")?;
+    register_screen_opus(&mut engine)?;
     Ok(engine)
 }
 
@@ -517,7 +544,7 @@ fn make_video_track(ssrc: u32) -> Result<TrackLocalStaticSample, String> {
         mime_type: "video/H264".to_string(),
         clock_rate: 90000,
         channels: 0,
-        sdp_fmtp_line: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
+        sdp_fmtp_line: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d4033"
             .to_string(),
         rtcp_feedback: vec![],
     };
@@ -1012,7 +1039,7 @@ impl VoiceService {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                let desc = match RTCSessionDescription::answer(sdp) {
+                let desc = match RTCSessionDescription::answer(sdp.clone()) {
                     Ok(d) => d,
                     Err(e) => {
                         voice_log(&format!("[{peer_id}] parse answer sdp failed: {e}"));
@@ -1027,6 +1054,18 @@ impl VoiceService {
                         voice_log(&format!("[{peer_id}] set_remote answer failed: {e}"));
                     } else {
                         voice_log(&format!("[{peer_id}] remote answer applied"));
+                        if is_screen {
+                            for line in sdp.lines() {
+                                if line.starts_with("m=")
+                                    || line.contains("rtpmap")
+                                    || line.contains("fmtp")
+                                {
+                                    voice_log(&format!(
+                                        "[screen:{peer_id}] remote answer sdp: {line}"
+                                    ));
+                                }
+                            }
+                        }
                     }
                 } else {
                     voice_log(&format!("[{peer_id}] answer for unknown peer dropped"));
@@ -1662,7 +1701,7 @@ impl VoiceService {
             connected: self.connected_peers.clone(),
             screen_au_tx: self.screen_recv_tx.clone(),
         });
-        let media_engine = screen_media_engine()?;
+        let media_engine = screen_send_media_engine()?;
         let config = RTCConfigurationBuilder::default()
             .with_ice_servers(self.ice_servers.clone())
             .build();
@@ -1902,7 +1941,7 @@ impl VoiceService {
             connected: self.connected_peers.clone(),
             screen_au_tx: self.screen_recv_tx.clone(),
         });
-        let media_engine = screen_media_engine()?;
+        let media_engine = screen_recv_media_engine()?;
         let config = RTCConfigurationBuilder::default()
             .with_ice_servers(self.ice_servers.clone())
             .build();
@@ -2009,6 +2048,14 @@ impl VoiceService {
             .map_err(|e| e.to_string())?;
         self.flush_pending_ice(&key).await;
         voice_log(&format!("[screen:{user_id}] answer sent len={}", sdp.len()));
+        for line in sdp.lines() {
+            if line.starts_with("m=")
+                || line.contains("rtpmap")
+                || line.contains("fmtp")
+            {
+                voice_log(&format!("[screen:{user_id}] answer sdp: {line}"));
+            }
+        }
         Ok(sdp)
     }
 
