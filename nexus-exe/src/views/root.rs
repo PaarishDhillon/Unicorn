@@ -205,6 +205,7 @@ pub struct RootView {
     outgoing_call: Option<DirectCallDto>,
     active_call_id: Option<String>,
     reaction_picker_for: Option<String>,
+    last_frame_notify_ms: i64,
     drag_over_channel: Option<String>,
     editing_category_id: Option<String>,
     confirm_friend_action: Option<(String, String)>,
@@ -884,6 +885,7 @@ impl RootView {
             outgoing_call: None,
             active_call_id: None,
             reaction_picker_for: None,
+            last_frame_notify_ms: 0,
             drag_over_channel: None,
             editing_category_id: None,
             confirm_friend_action: None,
@@ -1850,6 +1852,12 @@ impl RootView {
                     if is_focused {
                         self.screen_image = Some(image);
                     }
+                    // Coalesce redraws: a full workspace re-render per video
+                    // frame starves the UI thread at high frame rates.
+                    if now - self.last_frame_notify_ms < 33 {
+                        return;
+                    }
+                    self.last_frame_notify_ms = now;
                 }
             }
             VoiceEvent::PeerTransport {

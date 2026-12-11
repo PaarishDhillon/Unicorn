@@ -999,26 +999,26 @@ impl VoiceService {
                         let Some(encoder) = encoder.as_mut() else {
                             continue;
                         };
-                        // Own-share preview (downscaled, ~5 fps) for the arena.
+                        // Own-share preview (cheap nearest-neighbor downscale,
+                        // ~5 fps) for the arena. (imageops Triangle resize at
+                        // 1440p cost >100ms on this thread and tanked encode.)
                         if last_preview.elapsed() >= Duration::from_millis(200) {
                             last_preview = Instant::now();
-                            if let Some(img) = image::ImageBuffer::from_raw(
+                            let preview_w = 640u32.min(frame.width);
+                            let preview_h = ((frame.height as u64
+                                * preview_w as u64)
+                                / frame.width.max(1) as u64) as u32;
+                            let resized = crate::services::screen::downscale_rgba_nearest(
+                                &frame.rgba,
                                 frame.width,
                                 frame.height,
-                                frame.rgba.clone(),
-                            ) {
-                                let preview_w = 640u32.min(frame.width);
-                                let preview_h = ((frame.height as u64
-                                    * preview_w as u64)
-                                    / frame.width.max(1) as u64) as u32;
-                                let resized = image::imageops::resize(
-                                    &img,
-                                    preview_w,
-                                    preview_h.max(2),
-                                    image::imageops::FilterType::Triangle,
-                                );
+                                preview_w,
+                            );
+                            if let Some(img) =
+                                image::ImageBuffer::from_raw(preview_w, preview_h.max(2), resized)
+                            {
                                 let image = Arc::new(gpui::RenderImage::new(vec![
-                                    image::Frame::new(resized),
+                                    image::Frame::new(img),
                                 ]));
                                 let _ = preview_out.send(VoiceEvent::ScreenFrame {
                                     user_id: "__self__".to_string(),
@@ -1392,6 +1392,15 @@ impl VoiceService {
         let out = self.out.clone();
         let handle = tokio::spawn(async move {
             while let Some((uid, w, h, rgba)) = frame_rx.recv().await {
+                // Coalesce: if the UI is behind, drop intermediate frames and
+                // only emit the newest one per user (latest-wins per recv).
+                let (mut uid, mut w, mut h, mut rgba) = (uid, w, h, rgba);
+                while let Ok((nuid, nw, nh, nrgba)) = frame_rx.try_recv() {
+                    uid = nuid;
+                    w = nw;
+                    h = nh;
+                    rgba = nrgba;
+                }
                 if w == 0 || h == 0 {
                     continue;
                 }

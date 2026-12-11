@@ -349,10 +349,6 @@ impl H264Encoder {
             in_type
                 .SetUINT32(&MF_MT_DEFAULT_STRIDE, width)
                 .map_err(|e| mf_err("in stride", e))?;
-            transform
-                .SetInputType(0, &in_type, 0)
-                .map_err(|e| mf_err("SetInputType(NV12)", e))?;
-
             let out_type =
                 MFCreateMediaType().map_err(|e| mf_err("MFCreateMediaType(out)", e))?;
             out_type
@@ -378,9 +374,14 @@ impl H264Encoder {
             out_type
                 .SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))
                 .map_err(|e| mf_err("out pixel aspect", e))?;
+            // Some MFTs (incl. this machine's) reject SetInputType before an
+            // output type exists (0xC00D6D60) — set output first.
             transform
                 .SetOutputType(0, &out_type, 0)
                 .map_err(|e| mf_err("SetOutputType(H264)", e))?;
+            transform
+                .SetInputType(0, &in_type, 0)
+                .map_err(|e| mf_err("SetInputType(NV12)", e))?;
 
             let info = transform
                 .GetOutputStreamInfo(0)
@@ -528,6 +529,66 @@ impl H264Encoder {
         Ok(outputs)
         }
     }
+}
+
+/// Nearest-neighbor downscale of an RGBA8 frame to `out_w` width
+/// (height keeps aspect). Used for the cheap own-share preview.
+pub fn downscale_rgba_nearest(rgba: &[u8], width: u32, height: u32, out_w: u32) -> Vec<u8> {
+    let w = width as usize;
+    let h = height as usize;
+    let ow = (out_w as usize).min(w).max(2);
+    let oh = ((h * ow / w.max(1)) as u32).max(2) as usize;
+    let mut out = vec![0u8; ow * oh * 4];
+    for y in 0..oh {
+        let sy = (y * h / oh).min(h - 1);
+        for x in 0..ow {
+            let sx = (x * w / ow).min(w - 1);
+            let si = (sy * w + sx) * 4;
+            let di = (y * ow + x) * 4;
+            if si + 3 < rgba.len() {
+                out[di..di + 4].copy_from_slice(&rgba[si..si + 4]);
+            }
+        }
+    }
+    out
+}
+
+/// NV12 -> RGBA8 capped at `max_w` output width (nearest-neighbor sample of
+/// the source planes). Full-res conversion of a 1440p frame costs ~4x more
+/// than the 1280-wide cap and the displayed panel is never wider, so this
+/// is the hot-path receive conversion. Returns (rgba, out_w, out_h).
+pub fn nv12_to_rgba_scaled(
+    nv12: &[u8],
+    width: u32,
+    height: u32,
+    max_w: u32,
+) -> (Vec<u8>, u32, u32) {
+    if width <= max_w {
+        return (nv12_to_rgba(nv12, width, height), width, height);
+    }
+    let w = width as usize;
+    let h = height as usize;
+    let ow = (max_w as usize) & !1;
+    let oh = (((h * ow / w) as u32) & !1).max(2) as usize;
+    let mut rgba = vec![0u8; ow * oh * 4];
+    let uv_start = w * h;
+    let clamp = |v: f32| v.clamp(0.0, 255.0) as u8;
+    for y in 0..oh {
+        let sy = (y * h / oh).min(h - 1);
+        for x in 0..ow {
+            let sx = (x * w / ow).min(w - 1);
+            let yy = nv12[sy * w + sx] as f32 - 16.0;
+            let uv_idx = uv_start + (sy / 2) * w + (sx & !1);
+            let u = nv12.get(uv_idx).copied().unwrap_or(128) as f32 - 128.0;
+            let v = nv12.get(uv_idx + 1).copied().unwrap_or(128) as f32 - 128.0;
+            let i = (y * ow + x) * 4;
+            rgba[i] = clamp(1.164 * yy + 1.596 * v);
+            rgba[i + 1] = clamp(1.164 * yy - 0.392 * u - 0.813 * v);
+            rgba[i + 2] = clamp(1.164 * yy + 2.017 * u);
+            rgba[i + 3] = 255;
+        }
+    }
+    (rgba, ow as u32, oh as u32)
 }
 
 /// Convert NV12 (BT.601 limited) to tightly packed RGBA8.
@@ -789,10 +850,12 @@ impl H264Decoder {
                             ));
                             break;
                         }
+                        let (rgba, fw, fh) =
+                            nv12_to_rgba_scaled(&nv12, self.width, self.height, 1280);
                         frames.push(DecodedFrame {
-                            width: self.width,
-                            height: self.height,
-                            rgba: nv12_to_rgba(&nv12, self.width, self.height),
+                            width: fw,
+                            height: fh,
+                            rgba,
                         });
                     }
                     Err(e) => {
