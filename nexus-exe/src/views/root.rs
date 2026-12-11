@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use gpui::prelude::*;
@@ -59,6 +59,7 @@ enum Modal {
     CreateCategory,
     GoLive,
     Lightbox,
+    Invite,
 }
 
 pub struct RootView {
@@ -142,6 +143,10 @@ pub struct RootView {
     emoji_open: bool,
     create_icon_color: String,
     slowmode_input: Entity<TextField>,
+    channel_topic_input: Entity<TextField>,
+    create_category_id: Option<String>,
+    collapsed_categories: HashSet<String>,
+    editing_role_id: Option<String>,
     editing_channel: Option<String>,
     create_is_stage: bool,
     create_locked: bool,
@@ -522,6 +527,8 @@ impl RootView {
             cx.new(|cx| TextField::new(cx, "settings-custom-stun", "", "stun:stun.example.com:3478", false));
         let slowmode_input =
             cx.new(|cx| TextField::new(cx, "slowmode", "", "Slowmode seconds (0 = off)", false));
+        let channel_topic_input =
+            cx.new(|cx| TextField::new(cx, "channel-topic", "", "Channel topic (optional)", false));
         let role_name_input =
             cx.new(|cx| TextField::new(cx, "role-name", "", "Role name", false));
         let category_name_input =
@@ -625,6 +632,10 @@ impl RootView {
             emoji_open: false,
             create_icon_color: "#5865F2".to_string(),
             slowmode_input,
+            channel_topic_input,
+            create_category_id: None,
+            collapsed_categories: HashSet::new(),
+            editing_role_id: None,
             editing_channel: None,
             create_is_stage: false,
             create_locked: false,
@@ -1836,24 +1847,34 @@ impl RootView {
         self.create_is_stage = false;
         self.create_locked = false;
         self.channel_name_input.update(cx, |field, cx| field.clear(cx));
+        self.channel_topic_input.update(cx, |field, cx| field.clear(cx));
+        self.create_category_id = None;
         self.slowmode_input.update(cx, |field, cx| field.set_text(cx, "0"));
         self.new_channel_kind = "text".to_string();
         self.modal = Modal::CreateChannel;
         cx.notify();
     }
 
-    fn open_rename_channel(
-        &mut self,
-        channel_id: String,
-        name: String,
-        slowmode_seconds: i64,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_rename_channel(&mut self, channel_id: String, cx: &mut Context<Self>) {
+        let found = self
+            .servers
+            .iter()
+            .flat_map(|s| s.channels.iter())
+            .find(|c| c.id == channel_id)
+            .cloned();
+        let Some(channel) = found else {
+            return;
+        };
         self.editing_channel = Some(channel_id);
         self.channel_name_input
-            .update(cx, |field, cx| field.set_text(cx, &name));
+            .update(cx, |field, cx| field.set_text(cx, &channel.name));
+        self.channel_topic_input
+            .update(cx, |field, cx| field.set_text(cx, &channel.topic));
         self.slowmode_input
-            .update(cx, |field, cx| field.set_text(cx, &slowmode_seconds.to_string()));
+            .update(cx, |field, cx| field.set_text(cx, &channel.slowmode_seconds.to_string()));
+        self.create_category_id = channel.category_id.clone();
+        self.create_is_stage = channel.is_stage;
+        self.create_locked = channel.is_locked;
         self.modal = Modal::CreateChannel;
         cx.notify();
     }
@@ -2909,6 +2930,24 @@ impl RootView {
         div().into_any()
     }
 
+    fn open_invite(&mut self, cx: &mut Context<Self>) {
+        self.modal = Modal::Invite;
+        if let Some(token) = self.token.clone() {
+            let client = ApiClient::new(self.base_url.clone(), Some(token));
+            let rx = run_blocking(move || client.server_info());
+            cx.spawn(async move |this, cx| {
+                if let Ok(Ok(urls)) = rx.await {
+                    let _ = this.update(cx, |view, cx| {
+                        view.server_urls = urls;
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
     fn open_settings(&mut self, cx: &mut Context<Self>) {
         let (name, status, presence, color, banner, avatar) = self
             .user
@@ -3065,12 +3104,24 @@ impl RootView {
             .parse::<i64>()
             .unwrap_or(0)
             .clamp(0, 21_600);
+        let topic = self.channel_topic_input.read(cx).text().trim().to_string();
         if let Some(channel_id) = self.editing_channel.clone() {
+            let category_id = self.create_category_id.clone();
+            let is_stage = self.create_is_stage;
+            let is_locked = self.create_locked;
             self.mutation_task(
                 cx,
                 move |client| {
                     client
-                        .update_channel(&channel_id, Some(&name), Some(slowmode))
+                        .update_channel_full(
+                            &channel_id,
+                            &name,
+                            &topic,
+                            category_id.as_deref(),
+                            slowmode,
+                            is_stage,
+                            is_locked,
+                        )
                         .map(|_| ())
                 },
                 |view, cx| {
@@ -3090,11 +3141,21 @@ impl RootView {
         let kind = self.new_channel_kind.clone();
         let is_stage = kind == "voice" && self.create_is_stage;
         let is_locked = self.create_locked;
+        let category_id = self.create_category_id.clone();
         self.mutation_task(
             cx,
             move |client| {
                 client
-                    .create_channel(&server_id, &name, &kind, slowmode, is_stage, is_locked)
+                    .create_channel(
+                        &server_id,
+                        &name,
+                        if topic.is_empty() { None } else { Some(topic.as_str()) },
+                        &kind,
+                        category_id.as_deref(),
+                        slowmode,
+                        is_stage,
+                        is_locked,
+                    )
                     .map(|_| ())
             },
             |view, cx| {
@@ -3406,6 +3467,7 @@ impl RootView {
     }
 
     fn open_roles(&mut self, cx: &mut Context<Self>) {
+        self.editing_role_id = None;
         self.role_name_input.update(cx, |field, cx| field.clear(cx));
         self.role_color = "#5865F2".to_string();
         self.role_perms = 3;
@@ -3425,6 +3487,23 @@ impl RootView {
         };
         let color = self.role_color.clone();
         let perms = self.role_perms;
+        if let Some(role_id) = self.editing_role_id.clone() {
+            self.mutation_task(
+                cx,
+                move |client| {
+                    client
+                        .update_role(&server_id, &role_id, &name, &color, perms)
+                        .map(|_| ())
+                },
+                |view, cx| {
+                    view.editing_role_id = None;
+                    view.role_name_input.update(cx, |field, cx| field.clear(cx));
+                    view.status = "Role updated".into();
+                    view.load_servers(cx);
+                },
+            );
+            return;
+        }
         self.mutation_task(
             cx,
             move |client| {
@@ -3768,7 +3847,7 @@ impl RootView {
             ),
             Modal::CreateChannel => (
                 if self.editing_channel.is_some() {
-                    "Rename channel"
+                    "Channel Settings"
                 } else {
                     "New channel"
                 },
@@ -3833,6 +3912,92 @@ impl RootView {
                             .child("SLOWMODE"),
                     )
                     .child(self.slowmode_input.clone())
+                    .when(
+                        self.editing_channel.is_some() || self.new_channel_kind == "text",
+                        |d| {
+                            d.child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(theme::TEXT_FAINT))
+                                    .child("TOPIC"),
+                            )
+                            .child(self.channel_topic_input.clone())
+                        },
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(theme::TEXT_FAINT))
+                            .child("CATEGORY"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap_2()
+                            .children(
+                                std::iter::once({
+                                    let selected_none = self.create_category_id.is_none();
+                                    div()
+                                        .id("chan-cat-none")
+                                        .rounded_md()
+                                        .px_3()
+                                        .py_1()
+                                        .text_sm()
+                                        .cursor_pointer()
+                                        .when(selected_none, |b| {
+                                            b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                                        })
+                                        .when(!selected_none, |b| {
+                                            b.bg(rgb(theme::BG_MAIN))
+                                                .text_color(rgb(theme::TEXT_MUTED))
+                                                .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.create_category_id = None;
+                                            cx.notify();
+                                        }))
+                                        .child("None")
+                                })
+                                .chain(
+                                    self.active_server
+                                        .and_then(|i| self.servers.get(i))
+                                        .map(|srv| srv.categories.clone())
+                                        .unwrap_or_default()
+                                        .iter()
+                                        .map(|cat| {
+                                            let cid = cat.id.clone();
+                                            let cname = cat.name.clone();
+                                            let selected = self.create_category_id.as_deref()
+                                                == Some(cid.as_str());
+                                            div()
+                                                .id(format!("chan-cat-{cid}"))
+                                                .rounded_md()
+                                                .px_3()
+                                                .py_1()
+                                                .text_sm()
+                                                .cursor_pointer()
+                                                .when(selected, |b| {
+                                                    b.bg(rgb(theme::ACCENT))
+                                                        .text_color(gpui::white())
+                                                })
+                                                .when(!selected, |b| {
+                                                    b.bg(rgb(theme::BG_MAIN))
+                                                        .text_color(rgb(theme::TEXT_MUTED))
+                                                        .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.create_category_id = Some(cid.clone());
+                                                    cx.notify();
+                                                }))
+                                                .child(cname)
+                                        }),
+                                ),
+                            ),
+                    )
                     .child(
                         div()
                             .flex()
@@ -5101,6 +5266,12 @@ impl RootView {
                                     .iter()
                                     .map(|r| {
                                         let rid = r.id.clone();
+                                        let edit_id = r.id.clone();
+                                        let edit_name = r.name.clone();
+                                        let edit_color = r.color.clone();
+                                        let edit_perms = r.permissions;
+                                        let is_editing =
+                                            self.editing_role_id.as_deref() == Some(r.id.as_str());
                                         div()
                                             .id(format!("role-row-{}", r.id))
                                             .flex()
@@ -5110,7 +5281,17 @@ impl RootView {
                                             .rounded_md()
                                             .px_2()
                                             .py_1()
+                                            .cursor_pointer()
+                                            .when(is_editing, |b| b.bg(rgb(theme::BG_ACTIVE)))
                                             .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.editing_role_id = Some(edit_id.clone());
+                                                this.role_name_input
+                                                    .update(cx, |f, cx| f.set_text(cx, &edit_name));
+                                                this.role_color = edit_color.clone();
+                                                this.role_perms = edit_perms;
+                                                cx.notify();
+                                            }))
                                             .child(
                                                 div()
                                                     .size(px(10.0))
@@ -5146,6 +5327,7 @@ impl RootView {
                                                         .text_color(rgb(theme::TEXT_FAINT))
                                                         .hover(|s| s.text_color(rgb(theme::RED)))
                                                         .on_click(cx.listener(move |this, _, _, cx| {
+                                                            cx.stop_propagation();
                                                             this.delete_role(rid.clone(), cx);
                                                         }))
                                                         .child("✕"),
@@ -5159,7 +5341,11 @@ impl RootView {
                             .text_xs()
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(theme::TEXT_FAINT))
-                            .child("NEW ROLE"),
+                            .child(if self.editing_role_id.is_some() {
+                                "EDIT ROLE — click ✕ on a role above to cancel editing"
+                            } else {
+                                "NEW ROLE"
+                            }),
                     )
                     .child(self.role_name_input.clone())
                     .child(
@@ -5245,7 +5431,11 @@ impl RootView {
                             .child(self.modal_cancel_button(cx))
                             .child(self.modal_primary_button(
                                 "modal-create-role",
-                                "Create Role",
+                                if self.editing_role_id.is_some() {
+                                    "Save Role"
+                                } else {
+                                    "Create Role"
+                                },
                                 cx,
                                 Self::submit_create_role,
                             )),
@@ -5433,6 +5623,193 @@ impl RootView {
                             .child(self.modal_cancel_button(cx)),
                     ),
             ),
+            Modal::Invite => (
+                "Invite Friends",
+                {
+                    let invite = self
+                        .active_server
+                        .and_then(|i| self.servers.get(i))
+                        .cloned();
+                    let mut body = div().flex().flex_col().gap_3();
+                    if let Some(detail) = invite {
+                        let code = detail.server.invite_code.clone();
+                        let is_owner_invite = self
+                            .user
+                            .as_ref()
+                            .map(|u| u.id == detail.server.owner_id)
+                            .unwrap_or(false);
+                        let copied_code = self.copied_url.as_deref() == Some(code.as_str());
+                        body = body.child(
+                            div()
+                                .rounded_xl()
+                                .bg(rgb(theme::BG_RAIL))
+                                .p_3()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_xs()
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                .child("SERVER INVITE CODE"),
+                                        )
+                                        .when(is_owner_invite, |d| {
+                                            d.child(
+                                                div()
+                                                    .id("invite-regenerate")
+                                                    .text_xs()
+                                                    .cursor_pointer()
+                                                    .text_color(rgb(theme::ACCENT))
+                                                    .hover(|s| s.text_color(gpui::white()))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.regenerate_invite(cx);
+                                                    }))
+                                                    .child("↻ New Code"),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_base()
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(gpui::white())
+                                                .child(code.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("invite-copy-code")
+                                                .rounded_md()
+                                                .px_3()
+                                                .py_1()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .cursor_pointer()
+                                                .bg(rgb(theme::ACCENT))
+                                                .text_color(gpui::white())
+                                                .on_click(cx.listener({
+                                                    let code = code.clone();
+                                                    move |this, _, _, cx| {
+                                                        cx.write_to_clipboard(
+                                                            gpui::ClipboardItem::new_string(code.clone()),
+                                                        );
+                                                        this.copied_url = Some(code.clone());
+                                                        cx.notify();
+                                                    }
+                                                }))
+                                                .child(if copied_code { "Copied" } else { "Copy Code" }),
+                                        ),
+                                ),
+                        );
+                        let links: Vec<ServerUrlDto> = self
+                            .server_urls
+                            .iter()
+                            .filter(|u| u.kind != "local")
+                            .cloned()
+                            .collect();
+                        if !links.is_empty() {
+                            body = body.child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(theme::TEXT_FAINT))
+                                    .child("ONE-CLICK FRIEND INVITE LINKS"),
+                            );
+                            for entry in &links {
+                                let link = format!("{}/?invite={}", entry.url.trim_end_matches('/'), code);
+                                let copied_link =
+                                    self.copied_url.as_deref() == Some(link.as_str());
+                                let is_tunnel = entry.kind == "tunnel";
+                                let mut row = div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .rounded_lg()
+                                    .px_3()
+                                    .py_2()
+                                    .when(is_tunnel, |d| {
+                                        d.bg(rgb(theme::BG_SIDEBAR))
+                                            .border_1()
+                                            .border_color(rgb(theme::GREEN))
+                                    })
+                                    .when(!is_tunnel, |d| d.bg(rgb(theme::BG_RAIL)));
+                                row = row
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(gpui::white())
+                                                    .child(entry.label.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_xs()
+                                                    .text_color(rgb(theme::ACCENT))
+                                                    .child(link.clone()),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(format!("invite-copy-link-{}", entry.url))
+                                            .rounded_md()
+                                            .px_2()
+                                            .py_1()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .cursor_pointer()
+                                            .bg(rgb(theme::BG_ACTIVE))
+                                            .text_color(gpui::white())
+                                            .on_click(cx.listener({
+                                                let link = link.clone();
+                                                move |this, _, _, cx| {
+                                                    cx.write_to_clipboard(
+                                                        gpui::ClipboardItem::new_string(link.clone()),
+                                                    );
+                                                    this.copied_url = Some(link.clone());
+                                                    cx.notify();
+                                                }
+                                            }))
+                                            .child(if copied_link { "Copied" } else { "Copy" }),
+                                    );
+                                body = body.child(row);
+                            }
+                        }
+                    }
+                    body = body.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_end()
+                            .child(self.modal_cancel_button(cx)),
+                    );
+                    body
+                }
+            ),
             Modal::None => ("", div()),
         };
 
@@ -5447,6 +5824,7 @@ impl RootView {
             Modal::Roles => 560.0,
             Modal::GoLive => 400.0,
             Modal::Lightbox => 560.0,
+            Modal::Invite => 480.0,
             _ => 220.0,
         };
         let panel_w = match self.modal {
@@ -6745,16 +7123,82 @@ impl RootView {
                                                 .collect();
                                         grouped.into_iter().flat_map(|(header, c)| {
                                             let mut out: Vec<gpui::Stateful<gpui::Div>> = Vec::new();
-                                            if let Some((cat_id, label)) = header {
+                                            let collapsed = header
+                                                .as_ref()
+                                                .map(|(id, _)| self.collapsed_categories.contains(id))
+                                                .unwrap_or(false);
+                                            if let Some((cat_id, label)) = &header {
+                                                let cat_toggle = cat_id.clone();
+                                                let cat_del = cat_id.clone();
+                                                let is_owner_cat = self
+                                                    .active_server
+                                                    .and_then(|i| self.servers.get(i))
+                                                    .map(|srv| {
+                                                        self.user
+                                                            .as_ref()
+                                                            .map(|u| srv.server.owner_id == u.id)
+                                                            .unwrap_or(false)
+                                                    })
+                                                    .unwrap_or(false);
                                                 out.push(
                                                     div()
                                                         .id(format!("cat-{cat_id}"))
+                                                        .flex()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .gap_1()
                                                         .px_2()
                                                         .pt_2()
-                                                        .text_xs()
-                                                        .font_weight(FontWeight::BOLD)
-                                                        .text_color(rgb(theme::TEXT_FAINT))
-                                                        .child(label),
+                                                        .child(
+                                                            div()
+                                                                .id(format!("cat-toggle-{cat_id}"))
+                                                                .cursor_pointer()
+                                                                .text_xs()
+                                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                                .hover(|s| s.text_color(gpui::white()))
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    if !this.collapsed_categories.remove(&cat_toggle) {
+                                                                        this.collapsed_categories.insert(cat_toggle.clone());
+                                                                    }
+                                                                    cx.notify();
+                                                                }))
+                                                                .child(if collapsed { "▸" } else { "▾" }),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .font_weight(FontWeight::BOLD)
+                                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                                .child(label.clone()),
+                                                        )
+                                                        .child(div().flex_1())
+                                                        .when(is_owner_cat, |d| {
+                                                            d.child(
+                                                                div()
+                                                                    .id(format!("cat-del-{cat_id}"))
+                                                                    .px_1()
+                                                                    .text_xs()
+                                                                    .cursor_pointer()
+                                                                    .text_color(rgb(theme::TEXT_FAINT))
+                                                                    .hover(|s| s.text_color(rgb(theme::RED)))
+                                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                                        let cat_id = cat_del.clone();
+                                                                        if let Some(server_id) = this.active_server_id() {
+                                                                            this.mutation_task(
+                                                                                cx,
+                                                                                move |client| {
+                                                                                    client.delete_category(&server_id, &cat_id)
+                                                                                },
+                                                                                |view, cx| {
+                                                                                    view.status = "Category deleted".into();
+                                                                                    view.load_servers(cx);
+                                                                                },
+                                                                            );
+                                                                        }
+                                                                    }))
+                                                                    .child("✕"),
+                                                            )
+                                                        }),
                                                 );
                                             }
                                                 let cid = c.id.clone();
@@ -6882,15 +7326,15 @@ impl RootView {
                                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                                     this.open_rename_channel(
                                                                         rename_cid.clone(),
-                                                                        c.name.clone(),
-                                                                        c.slowmode_seconds,
                                                                         cx,
                                                                     );
                                                                 }))
                                                                 .child("✏️"),
                                                         )
                                                     });
-                                            out.push(row);
+                                            if !collapsed {
+                                                out.push(row);
+                                            }
                                             out
                                         }).collect::<Vec<_>>()
                                     }).unwrap_or_default();
@@ -7125,15 +7569,8 @@ impl RootView {
                                         .text_color(rgb(theme::TEXT_FAINT))
                                         .hover(|s| s.text_color(rgb(theme::TEXT_PRIMARY)))
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.write_to_clipboard(
-                                                gpui::ClipboardItem::new_string(
-                                                    code_for_clip.clone(),
-                                                ),
-                                            );
-                                            this.status =
-                                                format!("Invite code copied: {code_for_clip}")
-                                                    .into();
-                                            cx.notify();
+                                            let _ = code_for_clip;
+                                            this.open_invite(cx);
                                         }))
                                         .child(label),
                                 )

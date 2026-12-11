@@ -472,7 +472,9 @@ impl ApiClient {
         &self,
         server_id: &str,
         name: &str,
+        topic: Option<&str>,
         kind: &str,
+        category_id: Option<&str>,
         slowmode_seconds: i64,
         is_stage: bool,
         is_locked: bool,
@@ -482,7 +484,9 @@ impl ApiClient {
             &format!("/api/servers/{server_id}/channels"),
             Some(serde_json::json!({
                 "name": name,
+                "topic": topic,
                 "type": kind,
+                "categoryId": category_id,
                 "slowmodeSeconds": slowmode_seconds,
                 "isStage": is_stage,
                 "isLocked": is_locked
@@ -558,28 +562,59 @@ impl ApiClient {
         serde_json::from_value(list).map_err(|e| format!("Invalid server-info response: {e}"))
     }
 
-    pub fn update_channel(
+    pub fn update_channel_full(
         &self,
         channel_id: &str,
-        name: Option<&str>,
-        slowmode_seconds: Option<i64>,
+        name: &str,
+        topic: &str,
+        category_id: Option<&str>,
+        slowmode_seconds: i64,
+        is_stage: bool,
+        is_locked: bool,
     ) -> Result<(), String> {
-        let mut body = serde_json::Map::new();
-        if let Some(name) = name {
-            body.insert("name".to_string(), Value::String(name.to_string()));
-        }
-        if let Some(slow) = slowmode_seconds {
-            body.insert(
-                "slowmodeSeconds".to_string(),
-                Value::from(slow),
-            );
-        }
         self.request(
             reqwest::Method::PATCH,
             &format!("/api/channels/{channel_id}"),
-            Some(Value::Object(body)),
+            Some(serde_json::json!({
+                "name": name,
+                "topic": topic,
+                "categoryId": category_id,
+                "slowmodeSeconds": slowmode_seconds,
+                "isStage": is_stage,
+                "isLocked": is_locked
+            })),
         )?;
         Ok(())
+    }
+
+    pub fn delete_category(&self, server_id: &str, category_id: &str) -> Result<(), String> {
+        self.request(
+            reqwest::Method::DELETE,
+            &format!("/api/servers/{server_id}/categories/{category_id}"),
+            None,
+        )?;
+        Ok(())
+    }
+
+    pub fn update_role(
+        &self,
+        server_id: &str,
+        role_id: &str,
+        name: &str,
+        color: &str,
+        permissions: i64,
+    ) -> Result<RoleDto, String> {
+        let v = self.request(
+            reqwest::Method::PATCH,
+            &format!("/api/servers/{server_id}/roles/{role_id}"),
+            Some(serde_json::json!({
+                "name": name,
+                "color": color,
+                "permissions": permissions
+            })),
+        )?;
+        serde_json::from_value(v.get("role").cloned().unwrap_or(Value::Null))
+            .map_err(|e| format!("Invalid update-role response: {e}"))
     }
 
     pub fn create_role(
