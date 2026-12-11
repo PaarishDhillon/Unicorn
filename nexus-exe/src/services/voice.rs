@@ -91,6 +91,8 @@ pub enum VoiceCommand {
     SetVadThreshold(f32),
     /// Push-to-talk gate: while true, the mic is blocked (like mute).
     SetPttBlocked(bool),
+    /// Global (whole-desktop) PTT key hook on/off + key name ("v", "Space", "F5"…).
+    SetPttGlobalHook { enabled: bool, key: String },
     /// RNNoise denoise on the mic path (see services::audiofx).
     SetDenoiseEnabled(bool),
     /// AGC (RMS normalisation) on the mic path (see services::audiofx).
@@ -687,6 +689,9 @@ struct VoiceService {
     ptt_blocked: Arc<AtomicBool>,
     denoise_enabled: Arc<AtomicBool>,
     agc_enabled: Arc<AtomicBool>,
+    ptt_hook_enabled: Arc<AtomicBool>,
+    ptt_hook_vk: Arc<AtomicU32>,
+    ptt_hook_thread: Option<(std::thread::JoinHandle<()>, u32)>,
     input_device: String,
     input_device_id: String,
     output_device_id: String,
@@ -855,6 +860,9 @@ impl VoiceService {
             vad_threshold: Arc::new(AtomicU32::new(0.02f32.to_bits())),
             denoise_enabled: Arc::new(AtomicBool::new(true)),
             agc_enabled: Arc::new(AtomicBool::new(true)),
+            ptt_hook_enabled: Arc::new(AtomicBool::new(false)),
+            ptt_hook_vk: Arc::new(AtomicU32::new(0)),
+            ptt_hook_thread: None,
             ptt_blocked: Arc::new(AtomicBool::new(false)),
             input_device: String::new(),
             input_device_id: String::new(),
@@ -2594,6 +2602,7 @@ impl VoiceService {
     }
 
     async fn leave_all(&mut self) {
+        self.stop_ptt_hook();
         self.stop_camera_share().await;
         self.stop_screen_share().await;
         self.stop_screen_recv();
@@ -3183,6 +3192,21 @@ async fn run_loop(
             VoiceCommand::SetPttBlocked(blocked) => {
                 service.ptt_blocked.store(blocked, Ordering::Relaxed);
             }
+            VoiceCommand::SetPttGlobalHook { enabled, key } => {
+                service.ptt_hook_enabled.store(enabled, Ordering::Relaxed);
+                service.ptt_hook_vk.store(ptt_key_vk(&key).unwrap_or(0), Ordering::Relaxed);
+                if enabled {
+                    if ptt_key_vk(&key).is_some() {
+                        service.ensure_ptt_hook();
+                    } else {
+                        voice_log(&format!(
+                            "ptt key '{key}' unsupported for global hook (in-app only)"
+                        ));
+                    }
+                } else {
+                    service.stop_ptt_hook();
+                }
+            }
             VoiceCommand::SetDenoiseEnabled(enabled) => {
                 service.denoise_enabled.store(enabled, Ordering::Relaxed);
             }
@@ -3531,6 +3555,131 @@ fn spawn_mic_pump(
 
 /// Connect the voice service. Returns the command sender; events arrive on
 /// `events`. The service thread owns the Tokio runtime and all audio/WebRTC.
+/// Map a configured PTT key name to a virtual-key code.
+/// Supports single alphanumeric chars ("v", "B", "5") and common names
+/// ("Space", "Shift", "Ctrl", "Alt", "F1".."F12"). None = unsupported.
+pub fn ptt_key_vk(key: &str) -> Option<u32> {
+    let k = key.trim().to_lowercase();
+    match k.as_str() {
+        "space" => Some(0x20),
+        "shift" => Some(0x10),
+        "ctrl" | "control" => Some(0x11),
+        "alt" => Some(0x12),
+        _ => {
+            if k.len() == 1 {
+                let c = k.chars().next().unwrap().to_ascii_uppercase();
+                if c.is_ascii_alphanumeric() {
+                    Some(c as u32)
+                } else {
+                    None
+                }
+            } else if let Some(num) = k.strip_prefix('f') {
+                match num.parse::<u32>() {
+                    Ok(n @ 1..=12) => Some(0x6F + n),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        }
+    }
+}
+
+thread_local! {
+    static PTT_HOOK_STATE: std::cell::RefCell<
+        Option<(Arc<AtomicBool>, Arc<AtomicU32>, Arc<AtomicBool>)>,
+    > = const { std::cell::RefCell::new(None) };
+}
+
+unsafe extern "system" fn ptt_hook_proc(
+    code: i32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    unsafe {
+        if code >= 0 {
+            let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+            PTT_HOOK_STATE.with(|s| {
+                if let Some((enabled, vk, blocked)) = s.borrow().as_ref() {
+                    let want = vk.load(Ordering::Relaxed);
+                    if enabled.load(Ordering::Relaxed) && want != 0 && kb.vkCode == want {
+                        match wparam.0 as u32 {
+                            x if x == WM_KEYDOWN || x == WM_SYSKEYDOWN => {
+                                blocked.store(false, Ordering::Relaxed);
+                            }
+                            x if x == WM_KEYUP || x == WM_SYSKEYUP => {
+                                blocked.store(true, Ordering::Relaxed);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            });
+        }
+        CallNextHookEx(None, code, wparam, lparam)
+    }
+}
+
+impl VoiceService {
+    fn ensure_ptt_hook(&mut self) {
+        if self.ptt_hook_thread.is_some() {
+            return;
+        }
+        let blocked = self.ptt_blocked.clone();
+        let enabled = self.ptt_hook_enabled.clone();
+        let vk = self.ptt_hook_vk.clone();
+        let (tid_tx, tid_rx) = std::sync::mpsc::channel::<u32>();
+        let handle = std::thread::spawn(move || {
+            use windows::Win32::System::Threading::GetCurrentThreadId;
+            use windows::Win32::UI::WindowsAndMessaging::*;
+            PTT_HOOK_STATE.with(|s| {
+                *s.borrow_mut() = Some((enabled, vk, blocked));
+            });
+            unsafe {
+                let _ = tid_tx.send(GetCurrentThreadId());
+                // Low-level hooks are global with thread id 0 and do not
+                // require a DLL module handle.
+                match SetWindowsHookExW(WH_KEYBOARD_LL, Some(ptt_hook_proc), None, 0) {
+                    Ok(hook) => {
+                        voice_log("ptt global hook installed");
+                        let mut msg = MSG::default();
+                        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                        let _ = UnhookWindowsHookEx(hook);
+                    }
+                    Err(e) => {
+                        voice_log(&format!(
+                            "ptt global hook install failed (in-app PTT only): {e}"
+                        ));
+                    }
+                }
+            }
+            PTT_HOOK_STATE.with(|s| {
+                *s.borrow_mut() = None;
+            });
+        });
+        let tid = tid_rx.recv().unwrap_or(0);
+        self.ptt_hook_thread = Some((handle, tid));
+    }
+
+    fn stop_ptt_hook(&mut self) {
+        if let Some((handle, tid)) = self.ptt_hook_thread.take() {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
+                    tid,
+                    windows::Win32::UI::WindowsAndMessaging::WM_QUIT,
+                    windows::Win32::Foundation::WPARAM(0),
+                    windows::Win32::Foundation::LPARAM(0),
+                );
+            }
+            let _ = handle.join();
+        }
+    }
+}
+
 pub fn connect_voice(
     events: mpsc::UnboundedSender<VoiceEvent>,
 ) -> mpsc::UnboundedSender<VoiceCommand> {
@@ -3547,4 +3696,24 @@ pub fn connect_voice(
         runtime.block_on(run_loop(cmd_rx, events));
     });
     cmd_tx
+}
+
+#[cfg(test)]
+mod ptt_tests {
+    use super::ptt_key_vk;
+
+    #[test]
+    fn vk_mapping() {
+        assert_eq!(ptt_key_vk("v"), Some(0x56));
+        assert_eq!(ptt_key_vk("V"), Some(0x56));
+        assert_eq!(ptt_key_vk("5"), Some(0x35));
+        assert_eq!(ptt_key_vk("Space"), Some(0x20));
+        assert_eq!(ptt_key_vk("shift"), Some(0x10));
+        assert_eq!(ptt_key_vk("Ctrl"), Some(0x11));
+        assert_eq!(ptt_key_vk("F5"), Some(0x74));
+        assert_eq!(ptt_key_vk("F13"), None);
+        assert_eq!(ptt_key_vk(""), None);
+        assert_eq!(ptt_key_vk("!"), None);
+        assert_eq!(ptt_key_vk("arrowup"), None);
+    }
 }

@@ -3240,6 +3240,10 @@ impl RootView {
             let _ = tx.send(VoiceCommand::SetPttBlocked(
                 self.local_settings.ptt_enabled,
             ));
+            let _ = tx.send(VoiceCommand::SetPttGlobalHook {
+                enabled: self.local_settings.ptt_enabled,
+                key: self.local_settings.ptt_key.clone(),
+            });
             let _ = tx.send(VoiceCommand::SetDenoiseEnabled(
                 self.local_settings.noise_suppression,
             ));
