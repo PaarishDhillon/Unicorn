@@ -505,13 +505,22 @@ fn fmt_bytes(n: i64) -> String {
 }
 
 enum MdSeg {
-    Text(String, Vec<(std::ops::Range<usize>, gpui::HighlightStyle)>),
+    Text(
+        String,
+        Vec<(std::ops::Range<usize>, gpui::HighlightStyle)>,
+        Vec<(std::ops::Range<usize>, String)>,
+    ),
     Code(String),
 }
 
-fn md_inline(src: &str) -> (String, Vec<(std::ops::Range<usize>, gpui::HighlightStyle)>) {
+fn md_inline(src: &str) -> (
+    String,
+    Vec<(std::ops::Range<usize>, gpui::HighlightStyle)>,
+    Vec<(std::ops::Range<usize>, String)>,
+) {
     let mut out = String::new();
     let mut styles: Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> = Vec::new();
+    let mut links: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     let mut i = 0usize;
     while i < src.len() {
         let rest = &src[i..];
@@ -520,8 +529,13 @@ fn md_inline(src: &str) -> (String, Vec<(std::ops::Range<usize>, gpui::Highlight
             if let Some(close) = rest.find("](") {
                 if let Some(end_rel) = rest[close + 2..].find(')') {
                     let label = &rest[1..close];
+                    let url = &rest[close + 2..close + 2 + end_rel];
                     let start = out.len();
                     out.push_str(label);
+                    links.push((
+                        start..out.len(),
+                        normalize_url(url),
+                    ));
                     styles.push((
                         start..out.len(),
                         gpui::HighlightStyle {
@@ -545,6 +559,7 @@ fn md_inline(src: &str) -> (String, Vec<(std::ops::Range<usize>, gpui::Highlight
             let url = &rest[..end];
             let start = out.len();
             out.push_str(url);
+            links.push((start..out.len(), normalize_url(url)));
             styles.push((
                 start..out.len(),
                 gpui::HighlightStyle {
@@ -620,7 +635,15 @@ fn md_inline(src: &str) -> (String, Vec<(std::ops::Range<usize>, gpui::Highlight
         out.push_str(&rest[..ch_len]);
         i += ch_len;
     }
-    (out, styles)
+    (out, styles, links)
+}
+
+fn normalize_url(url: &str) -> String {
+    if url.starts_with("www.") {
+        format!("https://{url}")
+    } else {
+        url.to_string()
+    }
 }
 
 fn parse_markdown(content: &str) -> Vec<MdSeg> {
@@ -636,13 +659,13 @@ fn parse_markdown(content: &str) -> Vec<MdSeg> {
             };
             segs.push(MdSeg::Code(body.trim_end_matches('\n').to_string()));
         } else if !part.is_empty() {
-            let (text, styles) = md_inline(part);
-            segs.push(MdSeg::Text(text, styles));
+            let (text, styles, links) = md_inline(part);
+            segs.push(MdSeg::Text(text, styles, links));
         }
         is_code = !is_code;
     }
     if segs.is_empty() {
-        segs.push(MdSeg::Text(String::new(), Vec::new()));
+        segs.push(MdSeg::Text(String::new(), Vec::new(), Vec::new()));
     }
     segs
 }
@@ -10878,7 +10901,8 @@ impl RootView {
                                                     .children(
                                                         parse_markdown(&m.content)
                                                             .into_iter()
-                                                            .map(|seg| match seg {
+                                                            .enumerate()
+                                                            .map(|(seg_ix, seg)| match seg {
                                                                 MdSeg::Code(code) => div()
                                                                     .w_full()
                                                                     .rounded_md()
@@ -10889,14 +10913,34 @@ impl RootView {
                                                                     .text_color(rgb(theme::text_body()))
                                                                     .child(code)
                                                                     .into_any(),
-                                                                MdSeg::Text(text, highlights) => div()
-                                                                    .text_size(px(15.0))
-                                                                    .text_color(rgb(theme::text_body()))
-                                                                    .child(
+                                                                MdSeg::Text(text, highlights, links) => {
+                                                                    let body = if links.is_empty() {
                                                                         gpui::StyledText::new(text)
-                                                                            .with_highlights(highlights),
-                                                                    )
-                                                                    .into_any(),
+                                                                            .with_highlights(highlights)
+                                                                            .into_any()
+                                                                    } else {
+                                                                        let ranges: Vec<std::ops::Range<usize>> =
+                                                                            links.iter().map(|(r, _)| r.clone()).collect();
+                                                                        let urls: Vec<String> =
+                                                                            links.iter().map(|(_, u)| u.clone()).collect();
+                                                                        gpui::InteractiveText::new(
+                                                                            format!("msg-{}-seg-{seg_ix}", m.id),
+                                                                            gpui::StyledText::new(text)
+                                                                                .with_highlights(highlights),
+                                                                        )
+                                                                        .on_click(ranges, move |ix, _window, cx| {
+                                                                            if let Some(url) = urls.get(ix) {
+                                                                                cx.open_url(url);
+                                                                            }
+                                                                        })
+                                                                        .into_any()
+                                                                    };
+                                                                    div()
+                                                                        .text_size(px(15.0))
+                                                                        .text_color(rgb(theme::text_body()))
+                                                                        .child(body)
+                                                                        .into_any()
+                                                                }
                                                             })
                                                             .collect::<Vec<_>>(),
                                                     ),
