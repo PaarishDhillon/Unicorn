@@ -934,6 +934,18 @@ test('Unicorn server REST + DB + rooms integration', async (t) => {
       avatarColor: 'not-a-color'
     });
     assert.equal(badColor.status, 400);
+
+    // 22. Search only returns messages from channels the user can access
+    const searchHost = await call('GET', '/search?q=websocket', hostData.token);
+    assert.equal(searchHost.status, 200);
+    assert.ok(
+      (searchHost.json.results as { content: string }[]).some((m) =>
+        m.content.includes('websocket')
+      )
+    );
+    const searchOutsider = await call('GET', '/search?q=websocket', friendData.token);
+    assert.equal(searchOutsider.status, 200);
+    assert.equal((searchOutsider.json.results as unknown[]).length, 0);
   } finally {
     voiceHostWs.close();
     voiceOutsiderWs.close();

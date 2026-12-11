@@ -754,6 +754,18 @@ export function createApiRouter(options: {
     res.json({ messages });
   });
 
+  router.get('/search', requireAuth, (req: AuthenticatedRequest, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    if (!q.trim()) {
+      res.json({ results: [] });
+      return;
+    }
+    const results = db
+      .searchMessages(req.authUser!.id, q)
+      .map((m) => ({ ...m, author: withLivePresence(m.author, rooms) }));
+    res.json({ results });
+  });
+
   router.post('/upload', requireAuth, upload.single('file'), (req: AuthenticatedRequest, res) => {
     if (!req.file) {
       res.status(400).json({ error: 'No file provided' });

@@ -1449,6 +1449,35 @@ export class UnicornDatabase {
     return rows.reverse().map((r) => this.hydrateMessage(r));
   }
 
+  searchMessages(userId: string, query: string, limit = 25): Message[] {
+    const q = query.trim();
+    if (!q) return [];
+    const channelIds: string[] = [];
+    for (const detail of this.listUserServers(userId)) {
+      for (const c of detail.channels) {
+        if (c.type === 'text') channelIds.push(c.id);
+      }
+    }
+    for (const t of this.listDmThreads(userId)) {
+      channelIds.push(t.channelId);
+    }
+    if (!channelIds.length) return [];
+    const escaped = q.replace(/[\\%_]/g, '\\$&');
+    const placeholders = channelIds.map(() => '?').join(',');
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM messages
+         WHERE channel_id IN (${placeholders}) AND content LIKE ? ESCAPE '\\'
+         ORDER BY created_at DESC LIMIT ?`
+      )
+      .all(
+        ...channelIds,
+        `%${escaped}%`,
+        Math.min(50, Math.max(1, limit))
+      ) as unknown as MessageRow[];
+    return rows.map((r) => this.hydrateMessage(r));
+  }
+
   editMessage(messageId: string, actorUserId: string, newContent: string): Message | null {
     const row = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId) as
       | MessageRow
