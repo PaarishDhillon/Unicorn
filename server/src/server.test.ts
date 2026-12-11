@@ -1336,6 +1336,18 @@ test('Unicorn server REST + DB + rooms integration', async (t) => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const dmUnpinned: any = await dmUnpinnedPromise;
     assert.equal(dmUnpinned.messageId, dmMessageId);
+
+    // The other DM participant may pin the host's message too.
+    const dmPeerPinPromise = wsNextEvent(dmPinHostWs, 'message:pinned');
+    const dmPeerPinRes = await call(
+      'POST',
+      `/channels/${dmChannelId}/messages/${dmMessageId}/pin`,
+      outsider.token
+    );
+    assert.equal(dmPeerPinRes.status, 201);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const dmPeerPinned: any = await dmPeerPinPromise;
+    assert.equal(dmPeerPinned.id, dmMessageId);
   } finally {
     dmPinHostWs.close();
     dmPinOutWs.close();

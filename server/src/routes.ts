@@ -778,10 +778,12 @@ export function createApiRouter(options: {
     }
     const channel = db.getChannelById(channelId);
     const isAuthor = message.authorId === userId;
+    // In DMs either participant may pin (access already verified above).
+    const isDmParticipant = channel?.type === 'dm';
     const canManage = channel?.serverId
       ? db.hasPermission(channel.serverId, userId, PERMISSIONS.MANAGE_CHANNELS)
       : false;
-    if (!isAuthor && !canManage) {
+    if (!isAuthor && !canManage && !isDmParticipant) {
       return { ok: false, status: 403, error: 'Only the author or channel managers can pin' };
     }
     return { ok: true, message };
