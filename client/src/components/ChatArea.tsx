@@ -15,6 +15,7 @@ import {
   PhoneCall,
   Pin,
   Reply,
+  Search,
   Send,
   SmilePlus,
   Trash2,
@@ -141,7 +142,9 @@ export function ChatArea() {
     startDirectCall,
     openUserContextMenu,
     openUserProfile,
-    showToast
+    showToast,
+    setActiveModal,
+    pendingJump
   } = useAppStore();
 
   const [input, setInput] = useState('');
@@ -214,6 +217,43 @@ export function ChatArea() {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [activeTextChannelId, messages.length]);
+
+  const [highlightId, setHighlightId] = useState<string | null>(null);
+  const jumpPagesRef = useRef(0);
+  useEffect(() => {
+    if (!pendingJump || pendingJump.channelId !== activeTextChannelId) return;
+    const el = document.getElementById(`msg-${pendingJump.messageId}`);
+    if (el) {
+      el.scrollIntoView({ block: 'center' });
+      setHighlightId(pendingJump.messageId);
+      useAppStore.setState({ pendingJump: null });
+      jumpPagesRef.current = 0;
+      const t = window.setTimeout(() => setHighlightId(null), 3000);
+      return () => window.clearTimeout(t);
+    }
+    if (messages.length > 0 && jumpPagesRef.current < 20) {
+      jumpPagesRef.current += 1;
+      const oldest = messages[0];
+      void api
+        .listMessages(activeTextChannelId!, oldest.createdAt + 1)
+        .then(({ messages: older }) => {
+          if (older.length === 0) return;
+          useAppStore.setState((state) => ({
+            messagesByChannel: {
+              ...state.messagesByChannel,
+              [activeTextChannelId!]: [
+                ...older.filter(
+                  (m) => !state.messagesByChannel[activeTextChannelId!]?.some((x) => x.id === m.id)
+                ),
+                ...(state.messagesByChannel[activeTextChannelId!] ?? [])
+              ]
+            }
+          }));
+        })
+        .catch(() => undefined);
+    }
+    return undefined;
+  }, [pendingJump, messages, activeTextChannelId]);
 
   // @mention autocomplete (mirrors the desktop app): token ends at cursor.
   const mentionMatch = useMemo(() => {
@@ -390,6 +430,14 @@ export function ChatArea() {
               <Pin className="h-4 w-4" />
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setActiveModal('search')}
+            title="Search messages"
+            className="rounded-lg p-1.5 text-[var(--nx-text-muted)] transition hover:bg-white/10 hover:text-white cursor-pointer"
+          >
+            <Search className="h-4 w-4" />
+          </button>
           {viewMode === 'server' && (
             <button
               type="button"
@@ -479,7 +527,10 @@ export function ChatArea() {
           return (
             <div
               key={msg.id}
+              id={`msg-${msg.id}`}
               className={`group relative rounded-md px-2 py-1 hover:bg-[#2e3035] ${
+                highlightId === msg.id ? 'bg-[var(--nx-accent)]/25' : ''
+              } ${
                 isGrouped ? 'mt-0' : 'mt-3 pt-1'
               }`}
             >

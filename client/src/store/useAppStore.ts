@@ -65,7 +65,8 @@ export type ActiveModal =
   | 'createCategory'
   | 'channelSettings'
   | 'serverSettings'
-  | 'invite';
+  | 'invite'
+  | 'search';
 
 interface TypingEntry {
   userId: string;
@@ -102,6 +103,7 @@ interface AppState {
   messagesByChannel: Record<string, Message[]>;
   unreadChannels: Record<string, number>;
   mentionCounts: Record<string, number>;
+  pendingJump: { channelId: string; messageId: string } | null;
   typingByChannel: Record<string, TypingEntry[]>;
   replyingTo: Message | null;
 
@@ -172,6 +174,7 @@ interface AppState {
   deleteMessage: (messageId: string, channelId: string) => void;
   toggleReaction: (messageId: string, channelId: string, emoji: string) => void;
   togglePin: (message: Message) => Promise<void>;
+  jumpToMessage: (message: Message) => void;
   emitTyping: () => void;
   updatePresence: (presence: Exclude<PresenceStatus, 'offline'>, statusText?: string) => Promise<void>;
 
@@ -686,6 +689,7 @@ export const useAppStore = create<AppState>((set, get) => {
     messagesByChannel: {},
     unreadChannels: {},
     mentionCounts: {},
+    pendingJump: null,
     typingByChannel: {},
     replyingTo: null,
 
@@ -998,6 +1002,26 @@ export const useAppStore = create<AppState>((set, get) => {
         await api.setPin(message.channelId, message.id, !message.pinned);
       } catch (err) {
         get().showToast((err as Error).message, 'error');
+      }
+    },
+
+    jumpToMessage: (message) => {
+      const state = get();
+      const thread = state.dmThreads.find((t) => t.channelId === message.channelId);
+      set({ pendingJump: { channelId: message.channelId, messageId: message.id } });
+      if (thread) {
+        set({ viewMode: 'home', showVoiceStage: false });
+        void state.selectChannel(message.channelId);
+        return;
+      }
+      const server = state.servers.find((s) =>
+        s.channels.some((c) => c.id === message.channelId)
+      );
+      if (server) {
+        if (state.activeServerId !== server.server.id) {
+          state.selectServer(server.server.id);
+        }
+        void state.selectChannel(message.channelId);
       }
     },
 

@@ -122,6 +122,12 @@ export class UnicornApiClient {
     });
   }
 
+  searchMessages(query: string): Promise<Message[]> {
+    return this.request<{ results: Message[] }>(
+      `/api/search?q=${encodeURIComponent(query)}`
+    ).then((r) => r.results);
+  }
+
   listPins(channelId: string): Promise<Message[]> {
     return this.request<{ pins: Message[] }>(`/channels/${channelId}/pins`).then(
       (r) => r.pins
