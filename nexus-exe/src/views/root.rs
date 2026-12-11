@@ -239,6 +239,7 @@ pub struct RootView {
     camera_devices: Vec<String>,
     golive_windows: Vec<String>,
     golive_monitors: Vec<(usize, String, u32, u32)>,
+    golive_thumbnails: HashMap<String, Arc<gpui::RenderImage>>,
     golive_source: Option<crate::services::screen::CaptureSource>,
     encoder_probe_running: bool,
     unread_counts: HashMap<String, u32>,
@@ -1236,6 +1237,7 @@ impl RootView {
             camera_devices: Vec::new(),
             golive_windows: Vec::new(),
             golive_monitors: Vec::new(),
+            golive_thumbnails: HashMap::new(),
             golive_source: None,
             encoder_probe_running: false,
             unread_counts: HashMap::new(),
@@ -4747,6 +4749,54 @@ impl RootView {
                 .golive_monitors
                 .first()
                 .map(|(i, _, _, _)| crate::services::screen::CaptureSource::Display(*i));
+            // Best-effort picker thumbnails, captured off-thread.
+            self.golive_thumbnails.clear();
+            let thumb_sources: Vec<(String, crate::services::screen::CaptureSource)> = self
+                .golive_monitors
+                .iter()
+                .map(|(i, _, _, _)| {
+                    (
+                        format!("display:{i}"),
+                        crate::services::screen::CaptureSource::Display(*i),
+                    )
+                })
+                .chain(self.golive_windows.iter().take(12).map(|t| {
+                    (
+                        format!("window:{t}"),
+                        crate::services::screen::CaptureSource::Window(t.clone()),
+                    )
+                }))
+                .collect();
+            let rx = run_blocking(move || {
+                let mut out: Vec<(String, u32, u32, Vec<u8>)> = Vec::new();
+                for (key, src) in thumb_sources {
+                    if let Some(f) = crate::services::screen::capture_thumbnail(&src) {
+                        out.push((key, f.width, f.height, f.rgba));
+                    }
+                }
+                Ok(out)
+            });
+            cx.spawn(async move |this, cx| {
+                if let Ok(Ok(thumbs)) = rx.await {
+                    let _ = this.update(cx, |view, cx| {
+                        for (key, w, h, rgba) in thumbs {
+                            let tw = 160u32.min(w);
+                            let th = ((h as u64 * tw as u64) / w.max(1) as u64).max(1) as u32;
+                            let small = crate::services::screen::downscale_rgba_nearest(
+                                &rgba, w, h, tw,
+                            );
+                            if let Some(img) = image::ImageBuffer::from_raw(tw, th, small) {
+                                view.golive_thumbnails.insert(
+                                    key,
+                                    Arc::new(gpui::RenderImage::new(vec![image::Frame::new(img)])),
+                                );
+                            }
+                        }
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
             self.modal = Modal::GoLive;
         }
         cx.notify();
@@ -8151,7 +8201,22 @@ impl RootView {
                                         );
                                         cx.notify();
                                     }))
-                                    .child(div().text_size(px(26.0)).child("🖥️"))
+                                    .child(
+                                        if let Some(thumb) = self
+                                            .golive_thumbnails
+                                            .get(&format!("display:{idx}"))
+                                        {
+                                            gpui::img(gpui::ImageSource::Render(thumb.clone()))
+                                                .w_full()
+                                                .h(px(64.0))
+                                                .into_any()
+                                        } else {
+                                            div()
+                                                .text_size(px(26.0))
+                                                .child("🖥️")
+                                                .into_any()
+                                        },
+                                    )
                                     .child(
                                         div()
                                             .text_sm()
@@ -8241,17 +8306,28 @@ impl RootView {
                                         }
                                     }))
                                     .child(
-                                        div()
-                                            .size(px(34.0))
-                                            .rounded_xl()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .bg(rgb(theme::accent()))
-                                            .text_sm()
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(gpui::white())
-                                            .child(initial),
+                                        if let Some(thumb) =
+                                            self.golive_thumbnails.get(&format!("window:{title}"))
+                                        {
+                                            gpui::img(gpui::ImageSource::Render(thumb.clone()))
+                                                .w_full()
+                                                .h(px(64.0))
+                                                .rounded_xl()
+                                                .into_any()
+                                        } else {
+                                            div()
+                                                .size(px(34.0))
+                                                .rounded_xl()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .bg(rgb(theme::accent()))
+                                                .text_sm()
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(gpui::white())
+                                                .child(initial)
+                                                .into_any()
+                                        },
                                     )
                                     .child(
                                         div()

@@ -123,6 +123,80 @@ pub fn capture_one_frame_spike() {
     });
 }
 
+struct ThumbCapture {
+    tx: std::sync::mpsc::SyncSender<CapturedFrame>,
+}
+
+impl GraphicsCaptureApiHandler for ThumbCapture {
+    type Flags = std::sync::mpsc::SyncSender<CapturedFrame>;
+    type Error = Box<dyn StdError + Send + Sync>;
+
+    fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
+        Ok(Self { tx: ctx.flags })
+    }
+
+    fn on_frame_arrived(
+        &mut self,
+        frame: &mut Frame,
+        capture_control: InternalCaptureControl,
+    ) -> Result<(), Self::Error> {
+        if let Ok(mut buffer) = frame.buffer() {
+            let (width, height) = (buffer.width(), buffer.height());
+            if let Ok(bytes) = buffer.as_nopadding_buffer() {
+                let _ = self.tx.try_send(CapturedFrame {
+                    width,
+                    height,
+                    rgba: bytes.to_vec(),
+                });
+            }
+        }
+        capture_control.stop();
+        Ok(())
+    }
+}
+
+/// Best-effort one-frame thumbnail for a picker source. Blocks the
+/// calling (background) thread up to ~900ms; None on any failure.
+pub fn capture_thumbnail(source: &CaptureSource) -> Option<CapturedFrame> {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<CapturedFrame>(1);
+
+    match source {
+        CaptureSource::Display(idx) => {
+            let monitor = Monitor::from_index(*idx).ok()?;
+            let settings = Settings::new(
+                monitor,
+                CursorCaptureSettings::Default,
+                DrawBorderSettings::Default,
+                SecondaryWindowSettings::Default,
+                MinimumUpdateIntervalSettings::Default,
+                DirtyRegionSettings::Default,
+                ColorFormat::Rgba8,
+                tx,
+            );
+            std::thread::spawn(move || {
+                let _ = ThumbCapture::start(settings);
+            });
+        }
+        CaptureSource::Window(title) => {
+            let window = windows_capture::window::Window::from_name(title).ok()?;
+            let settings = Settings::new(
+                window,
+                CursorCaptureSettings::Default,
+                DrawBorderSettings::Default,
+                SecondaryWindowSettings::Default,
+                MinimumUpdateIntervalSettings::Default,
+                DirtyRegionSettings::Default,
+                ColorFormat::Rgba8,
+                tx,
+            );
+            std::thread::spawn(move || {
+                let _ = ThumbCapture::start(settings);
+            });
+        }
+    }
+    rx.recv_timeout(std::time::Duration::from_millis(900)).ok()
+}
+
 // ---- Continuous capture for screen sharing ----
 
 pub struct CapturedFrame {
