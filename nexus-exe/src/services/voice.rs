@@ -828,7 +828,24 @@ impl VoiceService {
             .to_string();
         let is_screen = stream_kind == "screen";
         let key = if is_screen {
-            format!("screen:{peer_id}")
+            // Directional screen peers (mirrors web slot keys): our send
+            // peer is screen-out:, the peer streaming to us is screen-in:.
+            // Offers land on the recv peer; answers belong to our send peer;
+            // ICE candidates have no direction on the wire (see arm below).
+            match event {
+                "rtc:answer" => format!("screen-out:{peer_id}"),
+                "rtc:ice-candidate" => {
+                    let recv_key = format!("screen-in:{peer_id}");
+                    if self.peers.contains_key(&recv_key)
+                        || !self.peers.contains_key(&format!("screen-out:{peer_id}"))
+                    {
+                        recv_key
+                    } else {
+                        format!("screen-out:{peer_id}")
+                    }
+                }
+                _ => format!("screen-in:{peer_id}"),
+            }
         } else {
             peer_id.clone()
         };
@@ -972,7 +989,7 @@ impl VoiceService {
                 } else {
                     voice_log(&format!("[{peer_id}] ice candidate in malformed: {cand}"));
                 }
-                let init = RTCIceCandidateInit {
+                let make_init = || RTCIceCandidateInit {
                     candidate: cand.get("candidate").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                     sdp_mid: cand.get("sdpMid").and_then(|v| v.as_str()).map(|s| s.to_string()),
                     sdp_mline_index: cand
@@ -981,25 +998,42 @@ impl VoiceService {
                         .map(|n| n as u16),
                     ..Default::default()
                 };
-                if let Some(peer) = self.peers.get_mut(&key) {
-                    if peer.remote_description_set {
-                        let pc = peer.pc.clone();
-                        let pid = key.clone();
-                        tokio::spawn(async move {
-                            if let Err(e) = pc.add_ice_candidate(init).await {
-                                voice_log(&format!("[{pid}] add_ice_candidate failed: {e}"));
-                            }
-                        });
-                    } else {
-                        voice_log(&format!("[{peer_id}] ice queued pending remote desc"));
-                        peer.pending_ice.push(init);
+                // Screen ICE carries no direction on the wire: when both
+                // the send and recv peers for this user exist (mutual
+                // streaming), offer the candidate to both — the wrong
+                // session rejects it, the right one connects.
+                let mut target_keys: Vec<String> = vec![key.clone()];
+                if is_screen {
+                    let recv_key = format!("screen-in:{peer_id}");
+                    let send_key = format!("screen-out:{peer_id}");
+                    if self.peers.contains_key(&recv_key)
+                        && self.peers.contains_key(&send_key)
+                    {
+                        target_keys = vec![recv_key, send_key];
                     }
-                } else {
-                    voice_log(&format!("[{peer_id}] ice for unknown peer stashed"));
-                    self.pending_ice_unknown
-                        .entry(key.clone())
-                        .or_default()
-                        .push(init);
+                }
+                for tk in target_keys {
+                    let init = make_init();
+                    if let Some(peer) = self.peers.get_mut(&tk) {
+                        if peer.remote_description_set {
+                            let pc = peer.pc.clone();
+                            let pid = tk.clone();
+                            tokio::spawn(async move {
+                                if let Err(e) = pc.add_ice_candidate(init).await {
+                                    voice_log(&format!("[{pid}] add_ice_candidate failed: {e}"));
+                                }
+                            });
+                        } else {
+                            voice_log(&format!("[{peer_id}] ice queued pending remote desc"));
+                            peer.pending_ice.push(init);
+                        }
+                    } else {
+                        voice_log(&format!("[{peer_id}] ice for unknown peer stashed"));
+                        self.pending_ice_unknown
+                            .entry(tk.clone())
+                            .or_default()
+                            .push(init);
+                    }
                 }
             }
             _ => {}
@@ -1308,7 +1342,7 @@ impl VoiceService {
         let watchers: Vec<String> = self
             .peers
             .keys()
-            .filter(|k| k.starts_with("screen:"))
+            .filter(|k| k.starts_with("screen-out:"))
             .map(|k| k.trim_start_matches("screen:").to_string())
             .collect();
         for watcher in watchers {
@@ -1521,7 +1555,7 @@ impl VoiceService {
         let ids: Vec<String> = self
             .peers
             .keys()
-            .filter(|k| k.starts_with("screen:"))
+            .filter(|k| k.starts_with("screen-out:"))
             .cloned()
             .collect();
         for id in ids {
@@ -1537,7 +1571,7 @@ impl VoiceService {
     }
 
     async fn create_screen_peer(&mut self, user_id: &str) -> Result<(), String> {
-        let key = format!("screen:{user_id}");
+        let key = format!("screen-out:{user_id}");
         if self.peers.contains_key(&key) {
             return Ok(());
         }
@@ -1653,7 +1687,7 @@ impl VoiceService {
         if self.watched_users.is_empty() {
             self.stop_screen_recv();
         }
-        self.close_peer(&format!("screen:{user_id}")).await;
+        self.close_peer(&format!("screen-in:{user_id}")).await;
     }
 
     fn stop_screen_recv(&mut self) {
@@ -1769,7 +1803,7 @@ impl VoiceService {
         user_id: &str,
         offer_sdp: &str,
     ) -> Result<String, String> {
-        let key = format!("screen:{user_id}");
+        let key = format!("screen-in:{user_id}");
         if self.peers.contains_key(&key) {
             return Err("screen peer already exists".to_string());
         }
@@ -1908,7 +1942,11 @@ impl VoiceService {
         self.screen_writers.lock().unwrap().remove(peer_id);
         self.screen_audio_writers.lock().unwrap().remove(peer_id);
         self.mixer.lock().unwrap().remove(peer_id);
-        if let Some(uid) = peer_id.strip_prefix("screen:") {
+        let screen_uid = peer_id
+            .strip_prefix("screen-in:")
+            .or_else(|| peer_id.strip_prefix("screen-out:"))
+            .or_else(|| peer_id.strip_prefix("screen:"));
+        if let Some(uid) = screen_uid {
             self.mixer
                 .lock()
                 .unwrap()
@@ -2388,7 +2426,7 @@ async fn run_loop(
                 let existing: Vec<String> = service.peers.keys().cloned().collect();
                 for id in existing {
                     // Screen peers are managed by watch events, not voice sync.
-                    if id.starts_with("screen:") {
+                    if id.starts_with("screen-") {
                         continue;
                     }
                     if !wanted.contains(&id) {
