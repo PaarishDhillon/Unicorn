@@ -934,6 +934,11 @@ test('Unicorn server REST + DB + rooms integration', async (t) => {
       avatarColor: 'not-a-color'
     });
     assert.equal(badColor.status, 400);
+    const avatarUrlRes = await call('PATCH', '/users/me', hostData.token, {
+      avatarUrl: '/uploads/test-avatar.png'
+    });
+    assert.equal(avatarUrlRes.status, 200);
+    assert.equal(avatarUrlRes.json.user.avatarUrl, '/uploads/test-avatar.png');
 
     // 22. Search only returns messages from channels the user can access
     const searchHost = await call('GET', '/search?q=websocket', hostData.token);

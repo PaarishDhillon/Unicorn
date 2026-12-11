@@ -312,7 +312,8 @@ export function createApiRouter(options: {
     avatarColor: z
       .string()
       .regex(/^#[0-9a-fA-F]{6}$/)
-      .optional()
+      .optional(),
+    avatarUrl: z.string().max(2048).nullable().optional()
   });
 
   router.patch('/users/me', requireAuth, (req: AuthenticatedRequest, res) => {

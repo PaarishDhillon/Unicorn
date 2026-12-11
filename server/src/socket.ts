@@ -985,7 +985,25 @@ export function attachSocketHandlers(
       const emitter = io.to(`user:${toUserId}`) as unknown as {
         emit: (e: string, p: unknown) => void;
       };
-      emitter.emit('relay:voice', relayPayload);
+      // GPUI sends opus bytes as a JSON number array; convert to a real
+      // Buffer so Socket.IO delivers binary the web AudioDecoder accepts.
+      const rawPcm = (payload as { pcm?: unknown }).pcm;
+      const byteArray = Array.isArray(rawPcm)
+        ? rawPcm
+        : Array.isArray((rawPcm as { data?: unknown })?.data)
+          ? ((rawPcm as { data: unknown[] }).data as unknown[])
+          : null;
+      const ioPayload = byteArray
+        ? {
+            ...relayPayload,
+            pcm: Buffer.from(
+              byteArray
+                .map((n) => (typeof n === 'number' ? n : 0))
+                .map((n) => n & 0xff)
+            )
+          }
+        : relayPayload;
+      emitter.emit('relay:voice', ioPayload);
       wsPublishToUsers([toUserId], 'relay:voice', relayPayload);
       return;
     }
