@@ -58,6 +58,7 @@ enum Modal {
     Roles,
     CreateCategory,
     GoLive,
+    Lightbox,
 }
 
 pub struct RootView {
@@ -162,6 +163,9 @@ pub struct RootView {
     profile_user: Option<UserDto>,
     context_menu: Option<(UserDto, gpui::Point<gpui::Pixels>)>,
     context_menu_servers: bool,
+    pending_attachments: Vec<crate::services::api::AttachmentDto>,
+    lightbox_url: Option<String>,
+    lightbox_name: String,
 }
 
 fn parse_hex_color(s: &str) -> u32 {
@@ -366,6 +370,18 @@ fn save_settings(s: &LocalSettings) {
     });
     if let Ok(text) = serde_json::to_string(&text) {
         let _ = std::fs::write(&path, text);
+    }
+}
+
+fn fmt_bytes(n: i64) -> String {
+    if n < 1024 {
+        format!("{n} B")
+    } else if n < 1024 * 1024 {
+        format!("{:.1} KB", n as f64 / 1024.0)
+    } else if n < 1024 * 1024 * 1024 {
+        format!("{:.1} MB", n as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.1} GB", n as f64 / (1024.0 * 1024.0 * 1024.0))
     }
 }
 
@@ -625,6 +641,9 @@ impl RootView {
             profile_user: None,
             context_menu: None,
             context_menu_servers: false,
+            pending_attachments: Vec::new(),
+            lightbox_url: None,
+            lightbox_name: String::new(),
         };
         view.restore_session(cx);
         view
@@ -655,16 +674,69 @@ impl RootView {
         }
     }
 
+    fn pick_attachments(&mut self, cx: &mut Context<Self>) {
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let base = self.base_url.clone();
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Choose files to attach".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let paths = match rx.await {
+                Ok(Ok(Some(paths))) => paths,
+                _ => return,
+            };
+            if paths.is_empty() {
+                return;
+            }
+            let client = ApiClient::new(base, Some(token));
+            let rx2 = run_blocking(move || {
+                let mut uploaded = Vec::new();
+                let mut errs: Vec<String> = Vec::new();
+                for p in &paths {
+                    match client.upload_file(p) {
+                        Ok(a) => uploaded.push(a),
+                        Err(e) => errs.push(e),
+                    }
+                }
+                Ok::<_, String>((uploaded, errs))
+            });
+            let result = rx2
+                .await
+                .unwrap_or_else(|_| Err("Request cancelled".into()));
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok((uploaded, errs)) => {
+                        view.pending_attachments.extend(uploaded);
+                        if let Some(e) = errs.into_iter().next() {
+                            view.status = SharedString::from(e);
+                        }
+                    }
+                    Err(e) => {
+                        view.status = SharedString::from(e);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn send_message(&mut self, cx: &mut Context<Self>) {
         let Some(channel_id) = self.active_channel.clone() else {
             return;
         };
         let text = self.composer.read(cx).text().trim().to_string();
-        if text.is_empty() {
+        if text.is_empty() && self.pending_attachments.is_empty() {
             return;
         }
         self.composer.update(cx, |field, cx| field.clear(cx));
         if let Some(message_id) = self.editing_message.take() {
+            self.pending_attachments.clear();
             self.send_ws(
                 "message:edit",
                 json!({ "messageId": message_id, "content": text }),
@@ -675,6 +747,21 @@ impl RootView {
         }
         let ack_id = format!("msg-{}", now_ms());
         let mut payload = json!({ "channelId": channel_id, "content": text });
+        if !self.pending_attachments.is_empty() {
+            payload["attachments"] = json!(
+                self.pending_attachments
+                    .iter()
+                    .map(|a| json!({
+                        "id": a.id,
+                        "filename": a.filename,
+                        "mimeType": a.mime_type,
+                        "size": a.size,
+                        "url": a.url,
+                    }))
+                    .collect::<Vec<_>>()
+            );
+            self.pending_attachments.clear();
+        }
         if let Some((reply_id, _, _)) = self.replying_to.take() {
             payload["replyToId"] = json!(reply_id);
         }
@@ -1596,6 +1683,7 @@ impl RootView {
         self.reset_composer(&placeholder, cx);
         self.messages.clear();
         self.typing.clear();
+        self.pending_attachments.clear();
         self.send_ws("channel:join", json!(channel_id), None);
         self.load_messages(cx);
         cx.notify();
@@ -1637,6 +1725,7 @@ impl RootView {
 
     fn close_modal(&mut self, cx: &mut Context<Self>) {
         self.modal = Modal::None;
+        self.lightbox_url = None;
         cx.notify();
     }
 
@@ -3164,6 +3253,7 @@ impl RootView {
         self.reset_composer(&placeholder, cx);
         self.messages.clear();
         self.typing.clear();
+        self.pending_attachments.clear();
         self.send_ws("channel:join", json!(channel_id), None);
         self.load_messages(cx);
         cx.notify();
@@ -4943,6 +5033,43 @@ impl RootView {
                             )),
                     ),
             ),
+            Modal::Lightbox => (
+                "Image",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .items_center()
+                    .child(
+                        div()
+                            .id("lightbox-image")
+                            .w(px(680.0))
+                            .h(px(440.0))
+                            .rounded_lg()
+                            .overflow_hidden()
+                            .bg(rgb(0x000000))
+                            .child(
+                                match &self.lightbox_url {
+                                    Some(url) => gpui::img(url.clone()).size_full().into_any(),
+                                    None => div().into_any(),
+                                },
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child(self.lightbox_name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_end()
+                            .w_full()
+                            .child(self.modal_cancel_button(cx)),
+                    ),
+            ),
             Modal::None => ("", div()),
         };
 
@@ -4956,12 +5083,12 @@ impl RootView {
             Modal::Search => 480.0,
             Modal::Roles => 560.0,
             Modal::GoLive => 400.0,
+            Modal::Lightbox => 560.0,
             _ => 220.0,
         };
-        let panel_w = if self.modal == Modal::Settings {
-            px(780.0)
-        } else {
-            px(440.0)
+        let panel_w = match self.modal {
+            Modal::Settings | Modal::Lightbox => px(780.0),
+            _ => px(440.0),
         };
         div()
             .id("modal-overlay")
@@ -8561,30 +8688,95 @@ impl RootView {
                                                 d.child(
                                                     div()
                                                         .flex()
-                                                        .flex_row()
-                                                        .gap_1()
+                                                        .flex_col()
+                                                        .gap_2()
                                                         .mt_1()
                                                         .children(m.attachments.iter().map(|a| {
-                                                            let url = a.url.clone();
-                                                            div()
-                                                                .id(format!("att-{}-{}", m.id, a.id))
-                                                                .rounded_md()
-                                                                .px_2()
-                                                                .py_1()
-                                                                .bg(rgb(theme::BG_ELEVATED))
-                                                                .text_xs()
-                                                                .cursor_pointer()
-                                                                .text_color(rgb(theme::TEXT_MUTED))
-                                                                .hover(|s| s.text_color(gpui::white()))
-                                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                                    this.status = SharedString::from(url.clone());
-                                                                    cx.notify();
-                                                                }))
-                                                                .child(format!("📎 {}", a.filename))
+                                                            let full_url = if a.url.starts_with("http") {
+                                                                a.url.clone()
+                                                            } else {
+                                                                format!("{}{}", self.base_url.trim_end_matches('/'), a.url)
+                                                            };
+                                                            let lower = a.filename.to_ascii_lowercase();
+                                                            let is_image = a.mime_type.starts_with("image/")
+                                                                || [".png", ".jpg", ".jpeg", ".gif", ".webp"]
+                                                                    .iter()
+                                                                    .any(|e| lower.ends_with(e));
+                                                            let is_video = a.mime_type.starts_with("video/")
+                                                                || [".mp4", ".webm", ".mov", ".mkv"]
+                                                                    .iter()
+                                                                    .any(|e| lower.ends_with(e));
+                                                            if is_image {
+                                                                let url = full_url.clone();
+                                                                let name = a.filename.clone();
+                                                                div()
+                                                                    .id(format!("att-img-{}-{}", m.id, a.id))
+                                                                    .w(px(320.0))
+                                                                    .h(px(200.0))
+                                                                    .flex_none()
+                                                                    .rounded_lg()
+                                                                    .overflow_hidden()
+                                                                    .bg(rgb(theme::BG_ELEVATED))
+                                                                    .cursor_pointer()
+                                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                                        this.lightbox_url = Some(url.clone());
+                                                                        this.lightbox_name = name.clone();
+                                                                        this.modal = Modal::Lightbox;
+                                                                        cx.notify();
+                                                                    }))
+                                                                    .child(gpui::img(full_url).size_full())
+                                                                    .into_any()
+                                                            } else {
+                                                                let url = full_url.clone();
+                                                                div()
+                                                                    .id(format!("att-file-{}-{}", m.id, a.id))
+                                                                    .flex()
+                                                                    .flex_row()
+                                                                    .items_center()
+                                                                    .gap_2()
+                                                                    .rounded_md()
+                                                                    .px_3()
+                                                                    .py_2()
+                                                                    .bg(rgb(theme::BG_ELEVATED))
+                                                                    .cursor_pointer()
+                                                                    .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                                        cx.open_url(&url);
+                                                                    }))
+                                                                    .child(if is_video { "▶" } else { "📎" })
+                                                                    .child(
+                                                                        div()
+                                                                            .flex()
+                                                                            .flex_col()
+                                                                            .min_w_0()
+                                                                            .child(
+                                                                                div()
+                                                                                    .truncate()
+                                                                                    .text_sm()
+                                                                                    .text_color(rgb(theme::TEXT_BODY))
+                                                                                    .child(a.filename.clone()),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .text_xs()
+                                                                                    .text_color(rgb(theme::TEXT_FAINT))
+                                                                                    .child(format!(
+                                                                                        "{} • {}",
+                                                                                        fmt_bytes(a.size),
+                                                                                        if is_video {
+                                                                                            "Video — opens in browser"
+                                                                                        } else {
+                                                                                            "File — opens in browser"
+                                                                                        }
+                                                                                    )),
+                                                                            ),
+                                                                    )
+                                                                    .into_any()
+                                                            }
                                                         })),
                                                 )
                                             })
-                                            .when(!m.reactions.is_empty(), |d| {
+                                                                                        .when(!m.reactions.is_empty(), |d| {
                                                 d.child(
                                                     div()
                                                         .flex()
@@ -8869,6 +9061,54 @@ impl RootView {
                                                             ),
                                                     )
                                                 })
+                                                .when(!self.pending_attachments.is_empty(), |d| {
+                                                    d.child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_row()
+                                                            .flex_wrap()
+                                                            .gap_1()
+                                                            .px_1()
+                                                            .children(
+                                                                self.pending_attachments
+                                                                    .iter()
+                                                                    .enumerate()
+                                                                    .map(|(ix, a)| {
+                                                                        let fname = a.filename.clone();
+                                                                        let fsize = a.size;
+                                                                        div()
+                                                                            .id(format!("pending-att-{ix}"))
+                                                                            .flex()
+                                                                            .flex_row()
+                                                                            .items_center()
+                                                                            .gap_1()
+                                                                            .rounded_md()
+                                                                            .bg(rgb(theme::BG_MAIN))
+                                                                            .px_2()
+                                                                            .py_1()
+                                                                            .text_xs()
+                                                                            .child(format!(
+                                                                                "📎 {fname} ({})",
+                                                                                fmt_bytes(fsize)
+                                                                            ))
+                                                                            .child(
+                                                                                div()
+                                                                                    .id(format!("pending-att-x-{ix}"))
+                                                                                    .cursor_pointer()
+                                                                                    .text_color(rgb(theme::TEXT_MUTED))
+                                                                                    .hover(|s| s.text_color(rgb(theme::RED)))
+                                                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                        if ix < this.pending_attachments.len() {
+                                                                                            this.pending_attachments.remove(ix);
+                                                                                        }
+                                                                                        cx.notify();
+                                                                                    }))
+                                                                                    .child("✕"),
+                                                                            )
+                                                                    }),
+                                                            ),
+                                                    )
+                                                })
                                                 .child(self.composer.clone())
                                                 .child(
                                                     div()
@@ -8876,6 +9116,17 @@ impl RootView {
                                                         .flex_row()
                                                         .items_center()
                                                         .gap_2()
+                                                        .child(
+                                                            div()
+                                                                .id("composer-attach")
+                                                                .flex_none()
+                                                                .cursor_pointer()
+                                                                .text_base()
+                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                    this.pick_attachments(cx);
+                                                                }))
+                                                                .child("📎"),
+                                                        )
                                                         .child(
                                                             div()
                                                                 .id("composer-emoji")

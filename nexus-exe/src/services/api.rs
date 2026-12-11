@@ -140,6 +140,10 @@ pub struct AttachmentDto {
     pub filename: String,
     #[serde(default)]
     pub url: String,
+    #[serde(default, rename = "mimeType")]
+    pub mime_type: String,
+    #[serde(default)]
+    pub size: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
