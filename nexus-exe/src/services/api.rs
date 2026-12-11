@@ -267,6 +267,13 @@ pub struct AuthData {
 
 // ---- Blocking client (call from a background thread only) ----
 
+/// Canonical key form for a server URL, used identically for REST/WS
+/// base URLs and OS-keychain credential keys (write and read MUST match
+/// or session restore silently fails for non-default servers).
+pub fn normalize_server_url(s: &str) -> String {
+    s.trim().trim_end_matches('/').to_string()
+}
+
 #[derive(Clone)]
 pub struct ApiClient {
     base_url: String,
@@ -276,7 +283,7 @@ pub struct ApiClient {
 impl ApiClient {
     pub fn new(base_url: impl Into<String>, token: Option<String>) -> Self {
         Self {
-            base_url: base_url.into().trim_end_matches('/').to_string(),
+            base_url: normalize_server_url(&base_url.into()),
             token,
         }
     }

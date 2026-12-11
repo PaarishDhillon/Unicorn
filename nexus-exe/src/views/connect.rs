@@ -2,7 +2,7 @@ use gpui::prelude::*;
 use gpui::{EventEmitter, TaskExt, div, px, rgb, Entity, FontWeight, SharedString};
 
 use crate::components::text_field::TextField;
-use crate::services::api::{ApiClient, UserDto, run_blocking};
+use crate::services::api::{ApiClient, UserDto, normalize_server_url, run_blocking};
 use crate::theme;
 
 /// Emitted on successful sign-in/registration; the root view subscribes.
@@ -102,8 +102,12 @@ impl ConnectView {
             let _ = this.update(cx, |view, cx| {
                 match result {
                     Ok(auth) => {
-                        cx.write_credentials(&server, &auth.user.id, auth.token.as_bytes())
-                            .detach_and_log_err(cx);
+                        cx.write_credentials(
+                            &normalize_server_url(&server),
+                            &auth.user.id,
+                            auth.token.as_bytes(),
+                        )
+                        .detach_and_log_err(cx);
                         view.status = "Signed in — opening workspace…".into();
                         cx.emit(LoginSuccess {
                             token: auth.token,

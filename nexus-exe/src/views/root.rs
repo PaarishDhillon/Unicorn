@@ -376,6 +376,10 @@ struct LocalSettings {
     custom_stun: String,
     notifications_enabled: bool,
     theme: String,
+    /// Last server URL used for login (keychain credential key); see
+    /// services::api::normalize_server_url. Session restore reads with
+    /// exactly this normalised key.
+    server_url: String,
 }
 
 impl Default for LocalSettings {
@@ -386,7 +390,9 @@ impl Default for LocalSettings {
             vad_percent: 10.0,
             ptt_enabled: false,
             ptt_key: "v".to_string(),
-            echo_cancellation: true,
+            // Echo cancellation is not implemented in this build (no APM;
+            // comms-device routing pending) — honest default OFF.
+            echo_cancellation: false,
             noise_suppression: true,
             auto_gain: true,
             sound_effects: true,
@@ -401,6 +407,7 @@ impl Default for LocalSettings {
             custom_stun: String::new(),
             notifications_enabled: true,
             theme: "unicorn".to_string(),
+            server_url: "http://127.0.0.1:3001".to_string(),
         }
     }
 }
@@ -459,7 +466,9 @@ fn load_settings() -> LocalSettings {
     if !key.is_empty() {
         s.ptt_key = key;
     }
-    s.echo_cancellation = get_bool("echoCancellation", true);
+    // EC is unavailable in this build: ignore any legacy stored `true`
+    // rather than showing a fake ON state. Default OFF (see above).
+    s.echo_cancellation = false;
     s.noise_suppression = get_bool("noiseSuppression", true);
     s.auto_gain = get_bool("autoGain", true);
     s.sound_effects = get_bool("soundEffects", true);
@@ -484,6 +493,10 @@ fn load_settings() -> LocalSettings {
     if !theme_id.is_empty() {
         s.theme = theme_id;
     }
+    let server_url = get_str("serverUrl");
+    if !server_url.is_empty() {
+        s.server_url = crate::services::api::normalize_server_url(&server_url);
+    }
     // One-time quality upgrade: installs saved before the native/highest
     // defaults existed get bumped from the old 720p30/2.5Mbps defaults.
     if map.get("qualityV2").and_then(|v| v.as_bool()) != Some(true) {
@@ -506,6 +519,7 @@ fn save_settings(s: &LocalSettings) {
         let _ = std::fs::create_dir_all(parent);
     }
     let text = json!({
+        "schemaVersion": 1,
         "inputDevice": s.input_device,
         "outputDevice": s.output_device,
         "vadPercent": s.vad_percent,
@@ -526,9 +540,46 @@ fn save_settings(s: &LocalSettings) {
         "notificationsEnabled": s.notifications_enabled,
         "streamSystemAudio": s.system_audio,
         "theme": s.theme,
+        "serverUrl": s.server_url,
         "qualityV2": true,
     });
     if let Ok(text) = serde_json::to_string(&text) {
+        let _ = std::fs::write(&path, text);
+    }
+}
+
+fn drafts_path() -> std::path::PathBuf {
+    std::env::var_os("APPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("Unicorn")
+        .join("drafts.json")
+}
+
+fn load_drafts() -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    if let Ok(text) = std::fs::read_to_string(drafts_path()) {
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&text) {
+            for (k, v) in map {
+                if let Some(s) = v.as_str() {
+                    out.insert(k, s.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn save_drafts(drafts: &std::collections::HashMap<String, String>) {
+    let path = drafts_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let obj: serde_json::Map<String, Value> = drafts
+        .iter()
+        .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+        .collect();
+    if let Ok(text) = serde_json::to_string(&Value::Object(obj)) {
         let _ = std::fs::write(&path, text);
     }
 }
@@ -880,7 +931,10 @@ impl RootView {
             &connect,
             |this, _emitter, event: &LoginSuccess, cx| {
                 this.token = Some(event.token.clone());
-                this.base_url = event.server_url.clone();
+                this.base_url =
+                    crate::services::api::normalize_server_url(&event.server_url);
+                this.local_settings.server_url = this.base_url.clone();
+                this.persist_local_settings();
                 this.user = Some(event.user.clone());
                 this.screen = Screen::Workspace;
                 this.start_ws(cx);
@@ -1112,7 +1166,7 @@ impl RootView {
             output_devices_open: false,
             pins_list: Vec::new(),
             pending_jump: None,
-            composer_drafts: HashMap::new(),
+            composer_drafts: load_drafts(),
             highlight_message: None,
             channel_participants: HashMap::new(),
             emoji_open: false,
@@ -1519,6 +1573,7 @@ impl RootView {
         } else {
             self.composer_drafts.insert(cid, text);
         }
+        save_drafts(&self.composer_drafts);
     }
 
     fn reset_composer(&mut self, placeholder: &str, cx: &mut Context<Self>) {
@@ -1539,6 +1594,7 @@ impl RootView {
         if let Some(cid) = self.current_text_channel_id() {
             if let Some(draft) = self.composer_drafts.remove(&cid) {
                 self.composer.update(cx, |field, cx| field.set_text(cx, &draft));
+                save_drafts(&self.composer_drafts);
             }
         }
     }
@@ -2478,11 +2534,17 @@ impl RootView {
         cx.notify();
     }
 
-    /// Restore a keychain-stored session for the default local server.
+    /// Restore a keychain-stored session for the last used server
+    /// (persisted in settings.json `serverUrl`, normalised identically
+    /// to the write side in connect.rs — the old hard-coded default URL
+    /// silently broke restore for any non-default server).
     fn restore_session(&mut self, cx: &mut Context<Self>) {
+        let server = crate::services::api::normalize_server_url(
+            &self.local_settings.server_url,
+        );
         cx.spawn(async move |this, cx| {
             let creds = cx
-                .update(|cx| cx.read_credentials("http://127.0.0.1:3001"))
+                .update(|cx| cx.read_credentials(&server))
                 .await;
             let token = match creds {
                 Ok(Some((_username, token_bytes))) => {
@@ -2490,12 +2552,12 @@ impl RootView {
                 }
                 _ => return,
             };
-            let client = ApiClient::new("http://127.0.0.1:3001", Some(token.clone()));
+            let client = ApiClient::new(server.clone(), Some(token.clone()));
             let rx = run_blocking(move || client.me());
             if let Ok(Ok(user)) = rx.await {
                 let _ = this.update(cx, |view, cx| {
                     view.token = Some(token.clone());
-                    view.base_url = "http://127.0.0.1:3001".into();
+                    view.base_url = server.clone();
                     view.user = Some(user);
                     view.screen = Screen::Workspace;
                     view.start_ws(cx);
@@ -3084,6 +3146,10 @@ impl RootView {
             let _ = tx.send(VoiceCommand::SetPttBlocked(
                 self.local_settings.ptt_enabled,
             ));
+            let _ = tx.send(VoiceCommand::SetDenoiseEnabled(
+                self.local_settings.noise_suppression,
+            ));
+            let _ = tx.send(VoiceCommand::SetAgcEnabled(self.local_settings.auto_gain));
         }
     }
 
@@ -3148,15 +3214,22 @@ impl RootView {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         match kind {
                             PrefToggle::EchoCancellation => {
-                                this.local_settings.echo_cancellation =
-                                    !this.local_settings.echo_cancellation;
+                                // Honestly unavailable in this build: no
+                                // APM/AEC pipeline exists yet. Keep it OFF
+                                // instead of flipping a stored-preference lie.
+                                this.local_settings.echo_cancellation = false;
+                                this.status =
+                                    "Echo cancellation is unavailable in this build — use headphones"
+                                        .into();
                             }
                             PrefToggle::NoiseSuppression => {
                                 this.local_settings.noise_suppression =
                                     !this.local_settings.noise_suppression;
+                                this.apply_voice_settings();
                             }
                             PrefToggle::AutoGain => {
                                 this.local_settings.auto_gain = !this.local_settings.auto_gain;
+                                this.apply_voice_settings();
                             }
                             PrefToggle::SoundEffects => {
                                 this.local_settings.sound_effects =
@@ -6409,7 +6482,7 @@ impl RootView {
                                     cx,
                                     "settings-echo",
                                     "Echo Cancellation",
-                                    "Reduces speaker feedback (stored preference)",
+                                    "Unavailable in this build — use headphones to avoid echo",
                                     PrefToggle::EchoCancellation,
                                 ),
                             )
@@ -6418,7 +6491,7 @@ impl RootView {
                                     cx,
                                     "settings-noise",
                                     "Noise Suppression",
-                                    "Filters background fan/keyboard noise (stored preference)",
+                                    "RNNoise filtering of fan/keyboard noise on your mic",
                                     PrefToggle::NoiseSuppression,
                                 ),
                             )
@@ -6427,7 +6500,7 @@ impl RootView {
                                     cx,
                                     "settings-agc",
                                     "Automatic Gain Control",
-                                    "Balances mic loudness (stored preference)",
+                                    "Normalises mic loudness toward -18 dBFS",
                                     PrefToggle::AutoGain,
                                 ),
                             )

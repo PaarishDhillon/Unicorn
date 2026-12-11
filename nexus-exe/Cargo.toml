@@ -19,6 +19,7 @@ rtc = "0.21"
 cpal = "0.18"
 webrtc = "0.21"
 opus = "0.4"
+nnnoiseless = { version = "0.5.2", default-features = false }
 ringbuf = "0.6"
 windows-capture = "1.5"
 image = "0.25"

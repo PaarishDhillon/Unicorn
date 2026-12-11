@@ -91,6 +91,10 @@ pub enum VoiceCommand {
     SetVadThreshold(f32),
     /// Push-to-talk gate: while true, the mic is blocked (like mute).
     SetPttBlocked(bool),
+    /// RNNoise denoise on the mic path (see services::audiofx).
+    SetDenoiseEnabled(bool),
+    /// AGC (RMS normalisation) on the mic path (see services::audiofx).
+    SetAgcEnabled(bool),
     /// Switch audio devices by cpal device name (empty = system default).
     SetDevices { input: String, output: String },
     /// Screen-share capture/encode defaults for the next share session.
@@ -658,6 +662,8 @@ struct VoiceService {
     ice_servers: Vec<RTCIceServer>,
     vad_threshold: Arc<AtomicU32>,
     ptt_blocked: Arc<AtomicBool>,
+    denoise_enabled: Arc<AtomicBool>,
+    agc_enabled: Arc<AtomicBool>,
     input_device: String,
     output_device: String,
     stream_width: u32,
@@ -794,6 +800,8 @@ impl VoiceService {
             watched_users: HashSet::new(),
             ice_servers: default_ice_servers(),
             vad_threshold: Arc::new(AtomicU32::new(0.02f32.to_bits())),
+            denoise_enabled: Arc::new(AtomicBool::new(true)),
+            agc_enabled: Arc::new(AtomicBool::new(true)),
             ptt_blocked: Arc::new(AtomicBool::new(false)),
             input_device: String::new(),
             output_device: String::new(),
@@ -1459,6 +1467,8 @@ impl VoiceService {
                             return;
                         }
                     };
+                let _ = encoder.set_bitrate(opus::Bitrate::Bits(64_000));
+                let _ = encoder.set_inband_fec(true);
                 let mut frames_sent: u64 = 0;
                 let mut write_errors: u32 = 0;
                 while let Some(pcm) = frame_rx.recv().await {
@@ -2472,6 +2482,8 @@ impl VoiceService {
                     self.channel_id.clone(),
                     self.vad_threshold.clone(),
                     self.ptt_blocked.clone(),
+                    self.denoise_enabled.clone(),
+                    self.agc_enabled.clone(),
                 ));
             }
             Err(e) => {
@@ -2583,6 +2595,8 @@ async fn run_loop(
                             service.channel_id.clone(),
                             service.vad_threshold.clone(),
                             service.ptt_blocked.clone(),
+                            service.denoise_enabled.clone(),
+                            service.agc_enabled.clone(),
                         ));
                     }
                     Err(e) => {
@@ -2688,6 +2702,12 @@ async fn run_loop(
             }
             VoiceCommand::SetPttBlocked(blocked) => {
                 service.ptt_blocked.store(blocked, Ordering::Relaxed);
+            }
+            VoiceCommand::SetDenoiseEnabled(enabled) => {
+                service.denoise_enabled.store(enabled, Ordering::Relaxed);
+            }
+            VoiceCommand::SetAgcEnabled(enabled) => {
+                service.agc_enabled.store(enabled, Ordering::Relaxed);
             }
             VoiceCommand::SetDevices { input, output } => {
                 service.input_device = input;
@@ -2810,6 +2830,8 @@ fn spawn_mic_pump(
     channel_id: String,
     vad_threshold: Arc<AtomicU32>,
     ptt_blocked: Arc<AtomicBool>,
+    denoise_enabled: Arc<AtomicBool>,
+    agc_enabled: Arc<AtomicBool>,
 ) -> tokio::task::AbortHandle {
     tokio::spawn(async move {
         use ringbuf::traits::Consumer as _;
@@ -2820,6 +2842,13 @@ fn spawn_mic_pump(
                 return;
             }
         };
+        // Explicit voice Opus config: 32kbps + inband FEC. DTX stays OFF
+        // while the VAD gate below exists (double gating clips onsets).
+        let _ = encoder.set_bitrate(opus::Bitrate::Bits(32_000));
+        let _ = encoder.set_inband_fec(true);
+        let _ = encoder.set_dtx(false);
+        let mut fx = crate::services::audiofx::MicProcessor::new();
+        let mut below_frames: u32 = 0;
         let mut first_frame_logged = false;
         let mut write_errors_logged = 0u32;
         let mut relay_hangover: u32 = 0;
@@ -2839,20 +2868,24 @@ fn spawn_mic_pump(
             while (acc.len() as f64 - 1.0 - frac) >= ratio * 960.0 {
                 // Linear-interpolate one 20ms 48kHz mono frame
                 let mut frame = [0f32; 960];
-                let mut energy = 0f32;
                 for i in 0..960 {
                     let src = frac + i as f64 * ratio;
                     let i0 = src.floor() as usize;
                     let f = (src - i0 as f64) as f32;
-                    let s = acc[i0] * (1.0 - f) + acc[i0 + 1] * f;
-                    frame[i] = s;
-                    energy += s * s;
+                    frame[i] = acc[i0] * (1.0 - f) + acc[i0 + 1] * f;
                 }
                 frac += 960.0 * ratio;
                 let consumed = frac.floor() as usize;
                 acc.drain(..consumed);
                 frac -= consumed as f64;
                 produced_any = true;
+                // Denoise/AGC after resample (always 48k), before VAD.
+                fx.set_flags(
+                    denoise_enabled.load(Ordering::Relaxed),
+                    agc_enabled.load(Ordering::Relaxed),
+                );
+                fx.process_frame(&mut frame);
+                let energy: f32 = frame.iter().map(|s| s * s).sum();
 
                 let is_muted = muted.load(Ordering::Relaxed)
                     || deafened.load(Ordering::Relaxed)
@@ -2860,10 +2893,27 @@ fn spawn_mic_pump(
                 let rms = (energy / 960.0).sqrt();
                 let threshold =
                     f32::from_bits(vad_threshold.load(Ordering::Relaxed)).clamp(0.001, 0.5);
-                let now_speaking = !is_muted && rms > threshold;
-                if now_speaking != speaking {
-                    speaking = now_speaking;
-                    let _ = out.send(VoiceEvent::LocalSpeaking(speaking));
+                // VAD hysteresis: ON above threshold, OFF only after
+                // ~240ms below it (12 frames) so the ring doesn't flicker.
+                if is_muted {
+                    below_frames = 0;
+                    if speaking {
+                        speaking = false;
+                        let _ = out.send(VoiceEvent::LocalSpeaking(false));
+                    }
+                } else if rms > threshold {
+                    below_frames = 0;
+                    if !speaking {
+                        speaking = true;
+                        let _ = out.send(VoiceEvent::LocalSpeaking(true));
+                    }
+                } else if speaking {
+                    below_frames += 1;
+                    if below_frames >= 12 {
+                        below_frames = 0;
+                        speaking = false;
+                        let _ = out.send(VoiceEvent::LocalSpeaking(false));
+                    }
                 }
                 // Live meter level (throttled to ~10 Hz) for settings UI.
                 if last_level.elapsed() >= Duration::from_millis(100) {
