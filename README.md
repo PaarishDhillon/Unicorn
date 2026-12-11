@@ -38,3 +38,4 @@ From the project root:
 - **Same Wi-Fi / LAN**: Open **Settings → Host & Network** and copy your `LAN` URL (`http://192.168.x.x:3001`).
 - **Over the Internet (Easiest & Secure)**: Install [Tailscale](https://tailscale.com/) (free for personal use) on your PCs; Unicorn automatically detects your `100.x.y.z` Tailscale IP in **Settings → Host & Network** so friends can connect from anywhere without router port-forwarding.
 - **Port Forwarding / Tunnel**: Forward TCP `3001` on your router (or point a tunnel like Cloudflare Tunnel at `http://localhost:3001`).
+- **TURN Relay (optional)**: Calls across symmetric NATs fall back to a built-in relay automatically. For direct relayed media, run a TURN server (e.g. coturn) and set `UNICORN_TURN_URL=turn:host:3478`, `UNICORN_TURN_USERNAME`, `UNICORN_TURN_CREDENTIAL` (and optionally `UNICORN_STUN_URL`) in the server environment — clients pick them up from `/api/server-info` and merge them into every peer connection.
