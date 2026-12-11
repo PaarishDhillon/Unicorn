@@ -2246,7 +2246,7 @@ impl RootView {
             px(216.0)
         };
         let voice_bar_h = if self.voice_channel_id.is_some() {
-            px(56.0)
+            px(92.0)
         } else {
             px(0.0)
         };
@@ -2501,7 +2501,6 @@ impl RootView {
                                             .map(|s| s.server.name.clone())
                                             .unwrap_or_default()
                                     }))
-                            .child(div().flex_1())
                             .when(!self.show_friends && !invite_code.is_empty(), |d| {
                                 let code_for_clip = invite_code.clone();
                                 let label = invite_code.clone();
@@ -2528,21 +2527,7 @@ impl RootView {
                                         .child(label),
                                 )
                             })
-                            .when(!self.show_friends && is_server_owner_view, |d| {
-                                d.child(
-                                    div()
-                                        .id("invite-regen")
-                                        .px_1()
-                                        .text_xs()
-                                        .cursor_pointer()
-                                        .text_color(rgb(theme::TEXT_FAINT))
-                                        .hover(|s| s.text_color(gpui::white()))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.regenerate_invite(cx);
-                                        }))
-                                        .child("↻"),
-                                )
-                            })
+
                             .when(!self.show_friends, |d| {
                                 d.child(
                                     div()
@@ -3258,8 +3243,7 @@ impl RootView {
                             div()
                                 .flex_none()
                                 .flex()
-                                .flex_row()
-                                .items_center()
+                                .flex_col()
                                 .gap_2()
                                 .px_3()
                                 .py_2()
@@ -3271,7 +3255,7 @@ impl RootView {
                                         .flex()
                                         .flex_col()
                                         .min_w_0()
-                                        .flex_1()
+                                        .w_full()
                                         .child(
                                             div()
                                                 .flex()
@@ -3307,7 +3291,17 @@ impl RootView {
                                 )
                                 .child(
                                     div()
+                                        .flex()
+                                        .flex_row()
+                                        .gap_2()
+                                        .w_full()
+                                        .child(
+                                    div()
                                         .id("voice-mute")
+                                        .flex_1()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
                                         .rounded_md()
                                         .px_2()
                                         .py_1()
@@ -3335,6 +3329,10 @@ impl RootView {
                                 .child(
                                     div()
                                         .id("voice-deafen")
+                                        .flex_1()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
                                         .rounded_md()
                                         .px_2()
                                         .py_1()
@@ -3359,6 +3357,10 @@ impl RootView {
                                 .child(
                                     div()
                                         .id("voice-share")
+                                        .flex_1()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
                                         .rounded_md()
                                         .px_2()
                                         .py_1()
@@ -3375,14 +3377,18 @@ impl RootView {
                                             this.toggle_share_screen(cx);
                                         }))
                                         .child(if self.sharing_screen {
-                                            "Stop Share"
+                                            "Stop"
                                         } else {
-                                            "🖥 Share"
+                                            "Share"
                                         }),
                                 )
                                 .child(
                                     div()
                                         .id("voice-leave")
+                                        .flex_1()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
                                         .rounded_md()
                                         .px_2()
                                         .py_1()
@@ -3395,6 +3401,7 @@ impl RootView {
                                             this.leave_voice(cx);
                                         }))
                                         .child("Leave"),
+                                )
                                 ),
                         )
                     })
