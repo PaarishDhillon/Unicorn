@@ -188,30 +188,64 @@ impl GraphicsCaptureApiHandler for ContinuousCapture {
 /// (checked per frame) or the receiver is dropped.
 pub fn start_capture_stream(
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    source_title: Option<String>,
 ) -> std::sync::mpsc::Receiver<CapturedFrame> {
     let (tx, rx) = std::sync::mpsc::sync_channel::<CapturedFrame>(8);
     std::thread::spawn(move || {
-        let monitor = match Monitor::primary() {
-            Ok(m) => m,
-            Err(e) => {
-                screen_log(&format!("continuous Monitor::primary failed: {e}"));
-                return;
+        let run_monitor = |tx, stop| {
+            let monitor = match Monitor::primary() {
+                Ok(m) => m,
+                Err(e) => {
+                    screen_log(&format!("continuous Monitor::primary failed: {e}"));
+                    return;
+                }
+            };
+            let settings = Settings::new(
+                monitor,
+                CursorCaptureSettings::Default,
+                DrawBorderSettings::Default,
+                SecondaryWindowSettings::Default,
+                MinimumUpdateIntervalSettings::Default,
+                DirtyRegionSettings::Default,
+                ColorFormat::Rgba8,
+                (tx, stop),
+            );
+            screen_log("continuous capture starting (primary display)");
+            match ContinuousCapture::start(settings) {
+                Ok(()) => screen_log("continuous capture finished"),
+                Err(e) => screen_log(&format!("continuous capture failed: {e}")),
             }
         };
-        let settings = Settings::new(
-            monitor,
-            CursorCaptureSettings::Default,
-            DrawBorderSettings::Default,
-            SecondaryWindowSettings::Default,
-            MinimumUpdateIntervalSettings::Default,
-            DirtyRegionSettings::Default,
-            ColorFormat::Rgba8,
-            (tx, stop),
-        );
-        screen_log("continuous capture starting");
-        match ContinuousCapture::start(settings) {
-            Ok(()) => screen_log("continuous capture finished"),
-            Err(e) => screen_log(&format!("continuous capture failed: {e}")),
+        match &source_title {
+            Some(title) => {
+                use windows_capture::window::Window as CaptureWindow;
+                match CaptureWindow::from_name(title) {
+                    Ok(window) => {
+                        let settings = Settings::new(
+                            window,
+                            CursorCaptureSettings::Default,
+                            DrawBorderSettings::Default,
+                            SecondaryWindowSettings::Default,
+                            MinimumUpdateIntervalSettings::Default,
+                            DirtyRegionSettings::Default,
+                            ColorFormat::Rgba8,
+                            (tx, stop),
+                        );
+                        screen_log(&format!("continuous capture starting (window: {title})"));
+                        match ContinuousCapture::start(settings) {
+                            Ok(()) => screen_log("continuous capture finished"),
+                            Err(e) => screen_log(&format!("continuous window capture failed: {e}")),
+                        }
+                    }
+                    Err(e) => {
+                        screen_log(&format!(
+                            "window '{title}' not found ({e}); falling back to primary display"
+                        ));
+                        run_monitor(tx, stop);
+                    }
+                }
+            }
+            None => run_monitor(tx, stop),
         }
     });
     rx

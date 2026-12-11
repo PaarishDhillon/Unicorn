@@ -189,6 +189,8 @@ pub struct RootView {
     /// (title, body, expires_at_ms, open_channel_id) toast notifications.
     notifications: Vec<(String, String, i64, Option<String>)>,
     sharing_screen: bool,
+    golive_windows: Vec<String>,
+    golive_source: Option<String>,
     unread_counts: HashMap<String, u32>,
     last_read_ids: HashMap<String, String>,
     voice_counts: HashMap<String, usize>,
@@ -951,6 +953,8 @@ impl RootView {
             user_volumes: load_volumes(),
             notifications: Vec::new(),
             sharing_screen: false,
+            golive_windows: Vec::new(),
+            golive_source: None,
             unread_counts: HashMap::new(),
             last_read_ids: HashMap::new(),
             voice_counts: HashMap::new(),
@@ -3821,6 +3825,20 @@ impl RootView {
             self.status = "Audience members can't stream — ask the host to promote you".into();
         } else {
             // Open the GoLive picker (defaults from Settings → Stream).
+            // Enumerate capturable windows (exclude our own Unicorn windows).
+            self.golive_windows = windows_capture::window::Window::enumerate()
+                .map(|wins| {
+                    let mut seen: std::collections::HashSet<String> =
+                        std::collections::HashSet::new();
+                    wins.iter()
+                        .filter_map(|w| w.title().ok())
+                        .filter(|t| {
+                            !t.is_empty() && !t.contains("Unicorn") && seen.insert(t.clone())
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            self.golive_source = None;
             self.modal = Modal::GoLive;
         }
         cx.notify();
@@ -3840,16 +3858,24 @@ impl RootView {
                 "codec": "H264",
                 "degradationPreference": "maintain-framerate",
                 "includeSystemAudio": false,
-                "sourceName": "Screen"
+                "sourceName": self
+                    .golive_source
+                    .clone()
+                    .unwrap_or_else(|| "Primary Display".to_string())
             }),
             None,
         );
         if let Some(tx) = &self.voice_tx {
-            let _ = tx.send(VoiceCommand::StartScreenShare);
+            let _ = tx.send(VoiceCommand::StartScreenShare {
+                source_title: self.golive_source.clone(),
+            });
         }
         self.sharing_screen = true;
         self.modal = Modal::None;
-        self.status = "Sharing your screen".into();
+        self.status = match &self.golive_source {
+            Some(t) => format!("Sharing window: {t}").into(),
+            None => "Sharing your screen".into(),
+        };
         cx.notify();
     }
 
@@ -6487,7 +6513,51 @@ impl RootView {
                         div()
                             .text_xs()
                             .text_color(rgb(theme::text_muted()))
-                            .child("Share your primary screen with H.264 (MediaFoundation). Defaults come from Settings → Stream and can be changed per share below."),
+                            .child("Share your primary display or a specific window with H.264 (MediaFoundation). Defaults come from Settings → Stream and can be changed per share below."),
+                    )
+                    .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::text_faint())).child("SOURCE"))
+                    .child(
+                        div()
+                            .id("golive-source-scroll")
+                            .max_h(px(118.0))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(self.settings_chip(
+                                cx,
+                                "golive-source-monitor".to_string(),
+                                "🖥 Primary Display".to_string(),
+                                self.golive_source.is_none(),
+                                move |this, cx| {
+                                    this.golive_source = None;
+                                    cx.notify();
+                                },
+                            ))
+                            .children(self.golive_windows.iter().take(12).map(|title| {
+                                let title = title.clone();
+                                self.settings_chip(
+                                    cx,
+                                    format!("golive-source-{title}"),
+                                    format!("🪟 {}", {
+                                        let t = title.as_str();
+                                        if t.chars().count() > 34 {
+                                            format!("{}…", t.chars().take(33).collect::<String>())
+                                        } else {
+                                            t.to_string()
+                                        }
+                                    }),
+                                    self.golive_source.as_deref() == Some(title.as_str()),
+                                    {
+                                        let title = title.clone();
+                                        move |this, cx| {
+                                            this.golive_source = Some(title.clone());
+                                            cx.notify();
+                                        }
+                                    },
+                                )
+                            })),
                     )
                     .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::text_faint())).child("RESOLUTION"))
                     .child(
@@ -6835,7 +6905,7 @@ impl RootView {
             Modal::Profile => 520.0,
             Modal::Search => 480.0,
             Modal::Roles => 560.0,
-            Modal::GoLive => 400.0,
+            Modal::GoLive => 660.0,
             Modal::CreateChannel => 640.0,
             Modal::Lightbox => 560.0,
             Modal::Invite => 480.0,
@@ -9686,23 +9756,6 @@ impl RootView {
                                         this.open_settings(cx);
                                     }))
                                     .child("⚙"),
-                            )
-                            .child(
-                                div()
-                                    .id("screen-spike")
-                                    .rounded_md()
-                                    .px_1()
-                                    .py_1()
-                                    .text_xs()
-                                    .cursor_pointer()
-                                    .text_color(rgb(theme::text_muted()))
-                                    .hover(|s| s.bg(rgb(theme::bg_hover())).text_color(rgb(theme::text_body())))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.status = "Screen-capture spike: grabbing one frame (see %APPDATA%\\Unicorn\\screen.log)".into();
-                                        crate::services::screen::capture_one_frame_spike();
-                                        cx.notify();
-                                    }))
-                                    .child("🖥"),
                             )
                             .child(
                                 div()

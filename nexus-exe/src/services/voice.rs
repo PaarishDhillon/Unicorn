@@ -102,7 +102,7 @@ pub enum VoiceCommand {
     },
     /// One relayed (relayed-over-socket) encoded screen frame for a watched user.
     RelayScreenFrame { user_id: String, data: Vec<u8> },
-    StartScreenShare,
+    StartScreenShare { source_title: Option<String> },
     StopScreenShare,
     ScreenWatcherJoined { user_id: String },
     ScreenWatcherLeft { user_id: String },
@@ -949,14 +949,15 @@ impl VoiceService {
         }
     }
 
-    async fn start_screen_share(&mut self) -> Result<(), String> {
+    async fn start_screen_share(&mut self, source_title: Option<String>) -> Result<(), String> {
         if self.screen_sharing {
             return Ok(());
         }
         self.screen_sharing = true;
         self.screen_stop.store(false, Ordering::Relaxed);
         let stop = self.screen_stop.clone();
-        let frame_rx = crate::services::screen::start_capture_stream(stop.clone());
+        let frame_rx =
+            crate::services::screen::start_capture_stream(stop.clone(), source_title);
         let (enc_tx, mut enc_rx) = mpsc::unbounded_channel::<(u32, u32, Vec<u8>)>();
         let (mut out_w, mut out_h) = (self.stream_width, self.stream_height);
         let fps = self.stream_fps.max(1);
@@ -2112,8 +2113,8 @@ async fn run_loop(
                     source
                 ));
             }
-            VoiceCommand::StartScreenShare => {
-                if let Err(e) = service.start_screen_share().await {
+            VoiceCommand::StartScreenShare { source_title } => {
+                if let Err(e) = service.start_screen_share(source_title).await {
                     voice_log(&format!("start_screen_share failed: {e}"));
                     let _ = out.send(VoiceEvent::Error(format!(
                         "Screen share failed: {e}"
