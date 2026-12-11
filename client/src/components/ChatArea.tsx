@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  MAX_MESSAGE_LENGTH,
   PERMISSIONS,
   QUICK_REACTIONS,
   hasPermission,
@@ -1041,6 +1042,21 @@ export function ChatArea() {
             }
             className="max-h-36 flex-1 resize-none bg-transparent text-[15px] text-white placeholder-[var(--nx-text-placeholder)] outline-none disabled:opacity-60"
           />
+
+          {MAX_MESSAGE_LENGTH - input.length < 1000 && (
+            <span
+              className={`text-xs tabular-nums ${
+                MAX_MESSAGE_LENGTH - input.length < 100
+                  ? 'font-semibold text-[var(--nx-red-bright)]'
+                  : MAX_MESSAGE_LENGTH - input.length < 500
+                    ? 'text-[var(--nx-amber)]'
+                    : 'text-[var(--nx-text-faint)]'
+              }`}
+              title="Characters remaining"
+            >
+              {MAX_MESSAGE_LENGTH - input.length}
+            </span>
+          )}
 
           <button
             type="button"
