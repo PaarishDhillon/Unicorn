@@ -622,7 +622,7 @@ impl gpui::Element for TextElement {
             content.clone()
         };
         let text_color = if is_empty {
-            hsla(0., 0., 0., 0.2)
+            hsla(0., 0., 1., 0.45)
         } else {
             style.color
         };
@@ -781,18 +781,19 @@ impl gpui::Render for TextField {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
-            .rounded_md()
-            .bg(rgb(theme::BG_INPUT))
+            .rounded_lg()
+            .bg(rgb(0x3E4048))
             .border_1()
-            .border_color(rgb(0x111214))
+            .border_color(rgb(0x1F2023))
             .line_height(px(20.))
             .text_size(px(14.))
             .text_color(rgb(theme::TEXT_BODY))
             .child(
                 div()
-                    .h(px(20. + 4. * 2.))
+                    .h(px(36.))
                     .w_full()
-                    .p(px(4.))
+                    .flex()
+                    .items_center()
                     .px_3()
                     .child(TextElement { input: cx.entity() }),
             )

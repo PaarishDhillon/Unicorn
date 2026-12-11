@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 
 use crate::components::text_field::{TextField, TextFieldEvent};
 use crate::services::api::{
-    ApiClient, DmThreadDto, FriendEntryDto, MessageDto, RoleDto, ServerDetailDto, UserDto,
-    VoiceParticipantDto, run_blocking,
+    ApiClient, ChannelDto, DmThreadDto, FriendEntryDto, MessageDto, RoleDto, ServerDetailDto,
+    UserDto, VoiceParticipantDto, run_blocking,
 };
 use crate::services::voice::{VoiceCommand, VoiceEvent, connect_voice};
 use crate::services::ws::{WsCommand, connect_ws};
@@ -102,6 +102,7 @@ pub struct RootView {
     confirm_delete_channel: Option<String>,
     watching_user: Option<String>,
     watching_name: String,
+    emoji_open: bool,
     screen_image: Option<Arc<gpui::RenderImage>>,
     new_channel_kind: String,
     user_volumes: HashMap<String, f32>,
@@ -352,6 +353,7 @@ impl RootView {
             confirm_delete_channel: None,
             watching_user: None,
             watching_name: String::new(),
+            emoji_open: false,
             screen_image: None,
             new_channel_kind: "text".to_string(),
             user_volumes: load_volumes(),
@@ -460,6 +462,25 @@ impl RootView {
         );
         self.replying_to = None;
         self.editing_message = None;
+    }
+
+    fn toggle_channel_lock(&mut self, channel_id: String, locked: bool, cx: &mut Context<Self>) {
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let client = ApiClient::new(self.base_url.clone(), Some(token));
+        let rx = run_blocking(move || client.update_channel_lock(&channel_id, locked));
+        cx.spawn(async move |this, cx| {
+            let result = rx.await.unwrap_or_else(|_| Err("Request cancelled".into()));
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(()) => view.load_servers(cx),
+                    Err(e) => view.status = SharedString::from(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn delete_channel(&mut self, channel_id: String, cx: &mut Context<Self>) {
@@ -762,6 +783,17 @@ impl RootView {
                         event: event.to_string(),
                         payload: payload.clone(),
                     });
+                } else if event == "rtc:offer"
+                    && payload.get("streamKind").and_then(|v| v.as_str()) == Some("voice")
+                {
+                    self.push_notification(
+                        "Incoming call",
+                        "Tap to open the conversation and answer",
+                        payload
+                            .get("channelId")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string()),
+                    );
                 }
             }
             "voice:moved" => {
@@ -1212,8 +1244,16 @@ impl RootView {
         let now = now_ms();
         self.notifications.retain(|(_, _, expires, _)| *expires > now);
         let body: String = body.chars().take(90).collect();
+        let is_message_toast = channel_id.is_some();
         self.notifications
             .push((title.to_string(), body, now + 6_000, channel_id));
+        if is_message_toast {
+            std::thread::spawn(|| unsafe {
+                let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(
+                    windows::Win32::UI::WindowsAndMessaging::MB_OK,
+                );
+            });
+        }
         while self.notifications.len() > 4 {
             self.notifications.remove(0);
         }
@@ -2832,7 +2872,7 @@ impl RootView {
                                     }))
                             .when(!self.show_friends && !invite_code.is_empty(), |d| {
                                 let code_for_clip = invite_code.clone();
-                                let label = invite_code.clone();
+                                let label = "🔑".to_string();
                                 d.child(
                                     div()
                                         .id("server-invite")
@@ -2850,7 +2890,9 @@ impl RootView {
                                                     code_for_clip.clone(),
                                                 ),
                                             );
-                                            this.status = "Invite code copied".into();
+                                            this.status =
+                                                format!("Invite code copied: {code_for_clip}")
+                                                    .into();
                                             cx.notify();
                                         }))
                                         .child(label),
@@ -3074,17 +3116,75 @@ impl RootView {
                                             .text_xs()
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(rgb(theme::TEXT_FAINT))
-                                            .child(if self.show_friends {
-                                                ""
-                                            } else {
-                                                "TEXT CHANNELS"
-                                            }),
+                                            .child(
+                                                if self.show_friends
+                                                    || sidebar_server
+                                                        .map(|s| !s.categories.is_empty())
+                                                        .unwrap_or(false)
+                                                {
+                                                    ""
+                                                } else {
+                                                    "TEXT CHANNELS"
+                                                },
+                                            ),
                                     )
                                     .children(sidebar_server.map(|s| {
-                                        s.channels
+                                        let mut sorted_refs: Vec<&ChannelDto> = s
+                                            .channels
                                             .iter()
                                             .filter(|c| c.kind == "text")
-                                            .map(|c| {
+                                            .collect();
+                                        sorted_refs.sort_by_key(|c| {
+                                            c.category_id
+                                                .as_ref()
+                                                .and_then(|cid| {
+                                                    s.categories.iter().position(|cat| &cat.id == cid)
+                                                })
+                                                .unwrap_or(usize::MAX)
+                                        });
+                                        let grouped: Vec<(Option<(String, String)>, ChannelDto)> =
+                                            sorted_refs
+                                                .iter()
+                                                .enumerate()
+                                                .map(|(ix, c)| {
+                                                    let header =
+                                                        if ix == 0
+                                                            || sorted_refs[ix - 1].category_id
+                                                                != c.category_id
+                                                        {
+                                                            c.category_id
+                                                                .as_ref()
+                                                                .and_then(|cid| {
+                                                                    s.categories.iter().find(
+                                                                        |cat| &cat.id == cid,
+                                                                    )
+                                                                })
+                                                                .map(|cat| {
+                                                                    (
+                                                                        cat.id.clone(),
+                                                                        cat.name.to_uppercase(),
+                                                                    )
+                                                                })
+                                                        } else {
+                                                            None
+                                                        };
+                                                    (header, (*c).clone())
+                                                })
+                                                .collect();
+                                        grouped.into_iter().flat_map(|(header, c)| {
+                                            let mut out: Vec<gpui::Stateful<gpui::Div>> = Vec::new();
+                                            if let Some((cat_id, label)) = header {
+                                                out.push(
+                                                    div()
+                                                        .id(format!("cat-{cat_id}"))
+                                                        .px_2()
+                                                        .pt_2()
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::BOLD)
+                                                        .text_color(rgb(theme::TEXT_FAINT))
+                                                        .child(label),
+                                                );
+                                            }
                                                 let cid = c.id.clone();
                                                 let is_active = self.active_channel.as_deref() == Some(cid.as_str());
                                                 let unread = self.unread_counts.get(&cid).copied().unwrap_or(0);
@@ -3099,7 +3199,8 @@ impl RootView {
                                                     })
                                                     .unwrap_or(false);
                                                 let del_cid = cid.clone();
-                                                div()
+                                                let lock_cid = cid.clone();
+                                                let row = div()
                                                     .id(format!("channel-{cid}"))
                                                     .relative()
                                                     .flex()
@@ -3173,8 +3274,24 @@ impl RootView {
                                                                 .child("✕"),
                                                         )
                                                     })
-                                            })
-                                            .collect::<Vec<_>>()
+                                                    .when(is_owner_row, |d| {
+                                                        d.child(
+                                                            div()
+                                                                .id(format!("lock-{lock_cid}"))
+                                                                .flex_none()
+                                                                .text_xs()
+                                                                .cursor_pointer()
+                                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                                .hover(|s| s.text_color(rgb(theme::TEXT_PRIMARY)))
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    this.toggle_channel_lock(lock_cid.clone(), !c.is_locked, cx);
+                                                                }))
+                                                                .child(if c.is_locked { "🔒" } else { "🔓" }),
+                                                        )
+                                                    });
+                                            out.push(row);
+                                            out
+                                        }).collect::<Vec<_>>()
                                     }).unwrap_or_default()),
                             )
                             .child(
@@ -4170,12 +4287,7 @@ impl RootView {
                                                 .flex()
                                                 .flex_col()
                                                 .gap_2()
-                                                .child(
-                                                    div()
-                                                        .w(px(560.0))
-                                                        .flex_none()
-                                                        .child(self.friend_input.clone()),
-                                                )
+                                                .child(self.friend_input.clone())
                                                 .child(
                                                     div()
                                                         .flex()
@@ -5112,15 +5224,43 @@ impl RootView {
                                                 .flex_col()
                                                 .gap_1()
                                                 .rounded_xl()
-                                                .bg(rgb(theme::BG_INPUT))
+                                                .bg(rgb(theme::BG_ELEVATED))
+                                                .border_1()
+                                                .border_color(rgb(0x1F2023))
                                                 .px_3()
                                                 .py_2()
-                                                .child(
-                                                    div()
-                                                        .w(px(560.0))
-                                                        .flex_none()
-                                                        .child(self.composer.clone()),
-                                                )
+                                                .when(self.emoji_open, |d| {
+                                                    d.child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_row()
+                                                            .gap_1()
+                                                            .px_1()
+                                                            .pb_1()
+                                                            .children(
+                                                                ["😀", "😂", "❤️", "👍", "🔥", "🎉", "👀", "💯"]
+                                                                    .iter()
+                                                                    .enumerate()
+                                                                    .map(|(ix, e)| {
+                                                                        let emoji = e.to_string();
+                                                                        div()
+                                                                            .id(format!("emoji-{ix}"))
+                                                                            .rounded_md()
+                                                                            .px_1()
+                                                                            .text_base()
+                                                                            .cursor_pointer()
+                                                                            .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                this.composer.update(cx, |field, cx| {
+                                                                                    field.append_text(cx, &emoji);
+                                                                                });
+                                                                            }))
+                                                                            .child(e.to_string())
+                                                                    }),
+                                                            ),
+                                                    )
+                                                })
+                                                .child(self.composer.clone())
                                                 .child(
                                                     div()
                                                         .flex()
@@ -5134,9 +5274,8 @@ impl RootView {
                                                                 .cursor_pointer()
                                                                 .text_base()
                                                                 .on_click(cx.listener(|this, _, _, cx| {
-                                                                    this.composer.update(cx, |field, cx| {
-                                                                        field.append_text(cx, "🙂");
-                                                                    });
+                                                                    this.emoji_open = !this.emoji_open;
+                                                                    cx.notify();
                                                                 }))
                                                                 .child("🙂"),
                                                         )

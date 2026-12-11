@@ -441,6 +441,15 @@ impl ApiClient {
             .map_err(|e| format!("Invalid profile response: {e}"))
     }
 
+    pub fn update_channel_lock(&self, channel_id: &str, locked: bool) -> Result<(), String> {
+        self.request(
+            reqwest::Method::PATCH,
+            &format!("/api/channels/{channel_id}"),
+            Some(serde_json::json!({ "isLocked": locked })),
+        )?;
+        Ok(())
+    }
+
     pub fn delete_channel(&self, channel_id: &str) -> Result<(), String> {
         self.request(
             reqwest::Method::DELETE,
