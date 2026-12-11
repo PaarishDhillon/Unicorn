@@ -93,6 +93,8 @@ pub struct RootView {
     _search_subscription: Subscription,
     search_results: Vec<MessageDto>,
     notifications_enabled: bool,
+    members_online_only: bool,
+    window_title_cache: String,
     new_channel_kind: String,
     user_volumes: HashMap<String, f32>,
     /// (title, body, expires_at_ms) toast notifications.
@@ -289,6 +291,8 @@ impl RootView {
             _search_subscription: search_subscription,
             search_results: Vec::new(),
             notifications_enabled: true,
+            members_online_only: false,
+            window_title_cache: String::new(),
             new_channel_kind: "text".to_string(),
             user_volumes: HashMap::new(),
             notifications: Vec::new(),
@@ -2185,6 +2189,11 @@ impl RootView {
                     .cmp(&rank(&b.presence))
                     .then(a.display_name.cmp(&b.display_name))
             });
+            if self.members_online_only {
+                members.retain(|m| {
+                    m.presence == "online" || m.presence == "idle" || m.presence == "dnd"
+                });
+            }
             members
         };
         let reply_banner = self.replying_to.clone();
@@ -2479,6 +2488,8 @@ impl RootView {
                             .border_color(rgb(0x1F2023))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .text_base()
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(rgb(theme::TEXT_BODY))
@@ -3151,12 +3162,43 @@ impl RootView {
                                 .border_color(rgb(0x1F2023))
                                 .child(
                                     div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
                                         .px_2()
                                         .pb_1()
-                                        .text_xs()
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(rgb(theme::TEXT_FAINT))
-                                        .child(format!("MEMBERS — {}", sorted_members.len())),
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                .child(format!("MEMBERS — {}", sorted_members.len())),
+                                        )
+                                        .child(div().flex_1())
+                                        .child(
+                                            div()
+                                                .id("members-filter")
+                                                .rounded_full()
+                                                .px_2()
+                                                .py_0()
+                                                .text_xs()
+                                                .cursor_pointer()
+                                                .when(self.members_online_only, |b| {
+                                                    b.bg(rgb(theme::ACCENT))
+                                                        .text_color(gpui::white())
+                                                })
+                                                .when(!self.members_online_only, |b| {
+                                                    b.bg(rgb(theme::BG_MAIN))
+                                                        .text_color(rgb(theme::TEXT_FAINT))
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.members_online_only =
+                                                        !this.members_online_only;
+                                                    cx.notify();
+                                                }))
+                                                .child("Online only"),
+                                        ),
                                 )
                                 .children(sorted_members.iter().map(|member| {
                                     let profile = member.clone();
@@ -4142,7 +4184,7 @@ impl RootView {
                                             })
                                             .child(
                                                 div()
-                                                    .text_sm()
+                                                    .text_size(px(15.0))
                                                     .text_color(rgb(theme::TEXT_BODY))
                                                     .child(m.content.clone()),
                                             )
@@ -4481,6 +4523,29 @@ impl gpui::Render for RootView {
     ) -> impl IntoElement {
         let now = now_ms();
         self.notifications.retain(|(_, _, expires)| *expires > now);
+        let desired_title = if self.screen == Screen::Connect {
+            "Unicorn".to_string()
+        } else if self.show_friends {
+            match &self.active_dm {
+                Some((_, _, name)) => format!("Unicorn — @{name}"),
+                None => "Unicorn — Friends".to_string(),
+            }
+        } else {
+            self.active_channel
+                .as_ref()
+                .and_then(|cid| {
+                    self.servers
+                        .iter()
+                        .flat_map(|s| s.channels.iter())
+                        .find(|c| &c.id == cid)
+                        .map(|c| format!("Unicorn — #{}", c.name))
+                })
+                .unwrap_or_else(|| "Unicorn".to_string())
+        };
+        if desired_title != self.window_title_cache {
+            window.set_window_title(&desired_title);
+            self.window_title_cache = desired_title;
+        }
         div()
             .id("app")
             .size_full()
