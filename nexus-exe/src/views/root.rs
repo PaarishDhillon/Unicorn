@@ -9610,6 +9610,14 @@ impl RootView {
                     .unwrap_or(false)
             })
             .unwrap_or(false);
+        let can_manage_channels_view = active_server
+            .map(|s| {
+                self.user
+                    .as_ref()
+                    .map(|u| effective_perms(s, &u.id, None) & 16 != 0)
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false);
         let channel_topic = if self.show_friends {
             String::new()
         } else {
@@ -10271,7 +10279,7 @@ impl RootView {
                                 )
                             })
 
-                            .when(!self.show_friends && is_server_owner_view, |d| {
+                            .when(!self.show_friends && can_manage_server_view, |d| {
                                 d.child(
                                     div()
                                         .id("nav-roles")
@@ -10539,7 +10547,7 @@ impl RootView {
                                                 },
                                             )
                                             .child(div().flex_1())
-                                            .when(!self.show_friends && is_server_owner_view, |d| {
+                                            .when(!self.show_friends && can_manage_channels_view, |d| {
                                                 d.child(
                                                     div()
                                                         .id("nav-create-category")
