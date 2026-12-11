@@ -94,6 +94,7 @@ pub struct RootView {
     notifications: Vec<(String, String, i64)>,
     sharing_screen: bool,
     unread_counts: HashMap<String, u32>,
+    last_read_ids: HashMap<String, String>,
     voice_counts: HashMap<String, usize>,
     editing_message: Option<String>,
     profile_user: Option<UserDto>,
@@ -137,7 +138,7 @@ fn fmt_time(ms: i64) -> String {
 
 /// YYYY-MM-DD for a millisecond epoch timestamp (UTC).
 fn fmt_date(ms: i64) -> String {
-    let days = (ms / 86_400_000).max(0);
+    let days = ((ms + local_offset_minutes() * 60_000) / 86_400_000).max(0);
     // Civil-from-days algorithm (Howard Hinnant).
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -274,6 +275,7 @@ impl RootView {
             notifications: Vec::new(),
             sharing_screen: false,
             unread_counts: HashMap::new(),
+            last_read_ids: HashMap::new(),
             voice_counts: HashMap::new(),
             editing_message: None,
             profile_user: None,
@@ -982,6 +984,7 @@ impl RootView {
         peer_name: String,
         cx: &mut Context<Self>,
     ) {
+        self.record_last_read();
         let prev_channel = self.active_channel.clone();
         if let Some(prev) = prev_channel {
             if prev != channel_id {
@@ -1390,7 +1393,17 @@ impl RootView {
         cx.notify();
     }
 
+    fn record_last_read(&mut self) {
+        if let Some(cid) = self.active_channel.clone() {
+            if let Some(last) = self.messages.last() {
+                let last_id = last.id.clone();
+                self.last_read_ids.insert(cid, last_id);
+            }
+        }
+    }
+
     fn select_channel(&mut self, channel_id: String, cx: &mut Context<Self>) {
+        self.record_last_read();
         let prev_channel = self.active_channel.clone();
         if let Some(prev) = prev_channel {
             if prev != channel_id {
@@ -1984,6 +1997,30 @@ impl RootView {
             members
         };
         let reply_banner = self.replying_to.clone();
+        let new_divider_id: Option<String> = {
+            let self_id = self.user.as_ref().map(|u| u.id.clone());
+            self.active_channel
+                .as_ref()
+                .and_then(|cid| self.last_read_ids.get(cid))
+                .and_then(|last_id| {
+                    let start = self
+                        .messages
+                        .iter()
+                        .position(|m| &m.id == last_id)
+                        .map(|ix| ix + 1)
+                        .unwrap_or(0);
+                    self.messages
+                        .iter()
+                        .skip(start)
+                        .find(|m| {
+                            self_id
+                                .as_ref()
+                                .map(|sid| &m.author_id != sid)
+                                .unwrap_or(true)
+                        })
+                        .map(|m| m.id.clone())
+                })
+        };
         let invite_code = active_server
             .map(|s| s.server.invite_code.clone())
             .unwrap_or_default();
@@ -2248,7 +2285,7 @@ impl RootView {
                             .child(div().flex_1())
                             .when(!self.show_friends && !invite_code.is_empty(), |d| {
                                 let code_for_clip = invite_code.clone();
-                                let label = format!("code {invite_code}");
+                                let label = invite_code.clone();
                                 d.child(
                                     div()
                                         .id("server-invite")
@@ -2506,6 +2543,7 @@ impl RootView {
                                                 let del_cid = cid.clone();
                                                 div()
                                                     .id(format!("channel-{cid}"))
+                                                    .relative()
                                                     .flex()
                                                     .flex_row()
                                                     .items_center()
@@ -2529,6 +2567,18 @@ impl RootView {
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.select_channel(cid.clone(), cx);
                                                     }))
+                                                    .when(is_active, |d| {
+                                                        d.child(
+                                                            div()
+                                                                .absolute()
+                                                                .left_0()
+                                                                .top(px(6.0))
+                                                                .w(px(3.0))
+                                                                .h(px(20.0))
+                                                                .rounded_full()
+                                                                .bg(rgb(theme::ACCENT)),
+                                                        )
+                                                    })
                                                     .child(
                                                         div()
                                                             .flex_1()
@@ -2613,6 +2663,7 @@ impl RootView {
                                                     .child(
                                                         div()
                                                             .id(format!("voice-{cid}"))
+                                                            .relative()
                                                             .flex()
                                                             .flex_row()
                                                             .items_center()
@@ -2632,6 +2683,18 @@ impl RootView {
                                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                                 this.join_voice(cid.clone(), cx);
                                                             }))
+                                                            .when(is_joined, |d| {
+                                                                d.child(
+                                                                    div()
+                                                                        .absolute()
+                                                                        .left_0()
+                                                                        .top(px(6.0))
+                                                                        .w(px(3.0))
+                                                                        .h(px(20.0))
+                                                                        .rounded_full()
+                                                                        .bg(rgb(theme::GREEN)),
+                                                                )
+                                                            })
                                                             .child(
                                                                 div()
                                                                     .flex_1()
@@ -3193,6 +3256,7 @@ impl RootView {
                     .h_full()
                     .flex()
                     .flex_col()
+                    .relative()
                     .bg(rgb(theme::BG_MAIN))
                     .child(
                         div()
@@ -3264,6 +3328,7 @@ impl RootView {
                         div()
                             .id("messages-scroll")
                             .track_scroll(&self.scroll)
+                            .on_scroll(cx.listener(|this, _, _, cx| cx.notify()))
                             .flex_none()
                             .h(messages_h)
                             .overflow_y_scroll()
@@ -3670,13 +3735,17 @@ impl RootView {
                                 )
                             })
                             .when(!friends_mgmt, |d| {
-                                d.children(self.messages.iter().enumerate().map(|(ix, m)| {
+                                d.children(self.messages.iter().enumerate().flat_map(|(ix, m)| {
+                                let date_changed = ix == 0
+                                    || fmt_date(m.created_at)
+                                        != fmt_date(self.messages[ix - 1].created_at);
                                 let grouped = ix > 0 && {
                                     let prev = &self.messages[ix - 1];
                                     prev.author_id == m.author_id
                                         && m.created_at >= prev.created_at
                                         && m.created_at - prev.created_at < 300_000
                                         && m.reply_to.is_none()
+                                        && !date_changed
                                 };
                                 let is_own = self
                                     .user
@@ -3705,7 +3774,53 @@ impl RootView {
                                         r.content.chars().take(80).collect::<String>()
                                     )
                                 });
-                                div()
+                                let mut out: Vec<gpui::Stateful<gpui::Div>> = Vec::new();
+                                let is_new_divider =
+                                    new_divider_id.as_deref() == Some(m.id.as_str());
+                                if is_new_divider || date_changed {
+                                    let (label, is_new) = if is_new_divider {
+                                        ("New".to_string(), true)
+                                    } else {
+                                        let d = fmt_date(m.created_at);
+                                        let label = if d == fmt_date(now_ms()) {
+                                            "Today".to_string()
+                                        } else if d == fmt_date(now_ms() - 86_400_000) {
+                                            "Yesterday".to_string()
+                                        } else {
+                                            d
+                                        };
+                                        (label, false)
+                                    };
+                                    let line_color = if is_new {
+                                        rgb(theme::RED)
+                                    } else {
+                                        rgb(0x3F4147)
+                                    };
+                                    out.push(
+                                        div()
+                                            .id(format!("divider-{}", m.id))
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .mt_4()
+                                            .mb_2()
+                                            .child(div().flex_1().h(px(1.0)).bg(line_color))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(if is_new {
+                                                        rgb(theme::RED)
+                                                    } else {
+                                                        rgb(theme::TEXT_FAINT)
+                                                    })
+                                                    .child(label),
+                                            )
+                                            .child(div().flex_1().h(px(1.0)).bg(line_color)),
+                                    );
+                                }
+                                let row = div()
                                     .id(format!("msg-{}", m.id))
                                     .flex()
                                     .flex_row()
@@ -3719,7 +3834,12 @@ impl RootView {
                                             .flex_none()
                                             .rounded_full()
                                             .bg(rgb(parse_hex_color(&m.author.avatar_color)))
-                                            .when(grouped, |d| d.bg(gpui::hsla(0.0, 0.0, 0.0, 0.0)))
+                                            .border_2()
+                                            .border_color(rgb(presence_color(&m.author.presence)))
+                                            .when(grouped, |d| {
+                                                d.bg(gpui::hsla(0.0, 0.0, 0.0, 0.0))
+                                                    .border_color(gpui::hsla(0.0, 0.0, 0.0, 0.0))
+                                            })
                                             .flex()
                                             .items_center()
                                             .justify_center()
@@ -3908,7 +4028,9 @@ impl RootView {
                                                     }),
                                                 )
                                             }),
-                                    )
+                                    );
+                                out.push(row);
+                                out
                             }))
                             })
                             .when(self.messages.is_empty() && !friends_mgmt, |d| {
@@ -3920,6 +4042,29 @@ impl RootView {
                                 )
                             }),
                     )
+                    .when(!friends_mgmt && self.scroll.offset().y < px(-80.0), |d| {
+                        d.child(
+                            div()
+                                .id("jump-bottom")
+                                .absolute()
+                                .bottom(px(104.0))
+                                .right(px(16.0))
+                                .rounded_full()
+                                .px_3()
+                                .py_1()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .cursor_pointer()
+                                .bg(rgb(theme::ACCENT))
+                                .text_color(gpui::white())
+                                .hover(|s| s.bg(rgb(theme::ACCENT_HOVER)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.scroll.scroll_to_bottom();
+                                    cx.notify();
+                                }))
+                                .child("↓ New messages"),
+                        )
+                    })
                     .child(
                         div()
                             .flex_none()
