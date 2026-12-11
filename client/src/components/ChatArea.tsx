@@ -606,7 +606,7 @@ export function ChatArea() {
                   setEditDraft(msg.content);
                 }
               }}
-              className={`group relative rounded-md px-2 py-1 hover:bg-[#2e3035] ${
+              className={`group relative rounded-md px-2 py-1 hover:bg-[var(--nx-bg-hover)] ${
                 highlightId === msg.id ? 'bg-[var(--nx-accent)]/25' : ''
               } ${
                 isGrouped ? 'mt-0' : 'mt-3 pt-1'

@@ -3466,9 +3466,9 @@ impl RootView {
             .top(top)
             .w(px(224.0))
             .rounded_xl()
-            .bg(rgb(0x120B26))
+            .bg(rgb(theme::bg_rail()))
             .border_1()
-            .border_color(rgb(0x46337E))
+            .border_color(rgb(theme::bg_active()))
             .p_2()
             .flex()
             .flex_col()
@@ -3501,7 +3501,7 @@ impl RootView {
                             .child(format!("@{}", user.username)),
                     ),
             )
-            .child(div().h(px(1.0)).bg(rgb(0x46337E)));
+            .child(div().h(px(1.0)).bg(rgb(theme::bg_active())));
         let uid = user.id.clone();
         menu = menu.child({
             let u = user.clone();
@@ -3580,7 +3580,7 @@ impl RootView {
             let minus_id = uid.clone();
             let plus_id = uid.clone();
             menu = menu
-                .child(div().h(px(1.0)).bg(rgb(0x46337E)))
+                .child(div().h(px(1.0)).bg(rgb(theme::bg_active())))
                 .child(
                     div()
                         .flex()
@@ -3681,7 +3681,7 @@ impl RootView {
         if !is_self {
             let id = uid.clone();
             menu = menu
-                .child(div().h(px(1.0)).bg(rgb(0x46337E)))
+                .child(div().h(px(1.0)).bg(rgb(theme::bg_active())))
                 .child(self.user_menu_item(
                     cx,
                     "ctx-block".into(),
@@ -3934,7 +3934,7 @@ impl RootView {
                     .w(px(288.0))
                     .rounded_2xl()
                     .border_1()
-                    .border_color(rgb(0x46337E))
+                    .border_color(rgb(theme::bg_active()))
                     .bg(rgb(theme::bg_rail()))
                     .px_4()
                     .py_3()
@@ -5943,7 +5943,7 @@ impl RootView {
                                     .gap_3()
                                     .rounded_lg()
                                     .border_1()
-                                    .border_color(rgb(0x46337E))
+                                    .border_color(rgb(theme::bg_active()))
                                     .bg(rgb(theme::bg_sidebar()))
                                     .p_3()
                                     .child(
@@ -6360,7 +6360,7 @@ impl RootView {
                                             .border_color(rgb(if selected {
                                                 theme::horn_gold()
                                             } else {
-                                                0x46337E
+                                                theme::bg_active()
                                             }))
                                             .bg(rgb(theme::bg_sidebar()))
                                             .p_3()
@@ -6446,7 +6446,7 @@ impl RootView {
                                     .gap_3()
                                     .rounded_lg()
                                     .border_1()
-                                    .border_color(rgb(0x46337E))
+                                    .border_color(rgb(theme::bg_active()))
                                     .bg(rgb(theme::bg_sidebar()))
                                     .p_3()
                                     .child(
@@ -8081,7 +8081,7 @@ impl RootView {
             .bottom_0()
             .w_full()
             .h_full()
-            .bg(rgb(0x120B26))
+            .bg(rgb(theme::bg_rail()))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.modal = Modal::None;
                 cx.notify();
@@ -8308,7 +8308,7 @@ impl RootView {
             .flex_col()
             .bg(rgb(theme::bg_main()))
             .border_l_1()
-            .border_color(rgb(0x352364))
+            .border_color(rgb(theme::bg_hover()))
             .child(
                 div()
                     .h(px(48.0))
@@ -8319,7 +8319,7 @@ impl RootView {
                     .gap_2()
                     .px_4()
                     .border_b_1()
-                    .border_color(rgb(0x352364))
+                    .border_color(rgb(theme::bg_hover()))
                     .child(
                         div()
                             .text_sm()
@@ -8557,7 +8557,7 @@ impl RootView {
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .when(transport_label.contains("Relay"), |b| {
-                                    b.bg(rgb(theme::amber())).text_color(rgb(0x352364))
+                                    b.bg(rgb(theme::amber())).text_color(rgb(theme::bg_hover()))
                                 })
                                 .when(!transport_label.contains("Relay"), |b| {
                                     b.bg(rgb(theme::green())).text_color(gpui::white())
@@ -8701,7 +8701,7 @@ impl RootView {
                     .rounded_xl()
                     .bg(rgb(theme::bg_sidebar()))
                     .border_1()
-                    .border_color(rgb(0x352364))
+                    .border_color(rgb(theme::bg_hover()))
                     .cursor_pointer()
                     .hover(|s| s.border_color(rgb(theme::accent())))
                     .on_click({
@@ -9013,7 +9013,7 @@ impl RootView {
                                     .border_color(rgb(if p.speaking {
                                         theme::green()
                                     } else {
-                                        0x352364
+                                        theme::bg_hover()
                                     }))
                                     .p_3()
                                     .flex()
@@ -9977,7 +9977,7 @@ impl RootView {
                             .items_center()
                             .px_4()
                             .border_b_1()
-                            .border_color(rgb(0x352364))
+                            .border_color(rgb(theme::bg_hover()))
                             .child(
                                 div()
                                     .flex_1()
@@ -10756,7 +10756,7 @@ impl RootView {
                                 .py_2()
                                 .bg(rgb(theme::bg_elevated()))
                                 .border_t_1()
-                                .border_color(rgb(0x352364))
+                                .border_color(rgb(theme::bg_hover()))
                                 .child(
                                     div()
                                         .flex()
@@ -11118,7 +11118,7 @@ impl RootView {
                             .gap_2()
                             .px_4()
                             .border_b_1()
-                            .border_color(rgb(0x352364))
+                            .border_color(rgb(theme::bg_hover()))
                             .text_sm()
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(theme::text_body()))
@@ -11992,7 +11992,7 @@ impl RootView {
                                     let line_color = if is_new {
                                         rgb(theme::red())
                                     } else {
-                                        rgb(0x46337E)
+                                        rgb(theme::bg_active())
                                     };
                                     out.push(
                                         div()
@@ -12025,7 +12025,7 @@ impl RootView {
                                     .flex_row()
                                     .gap_3()
                                     .when(!grouped && ix > 0, |d| d.mt_4())
-                                    .hover(|s| s.bg(rgb(0x2E3035)))
+                                    .hover(|s| s.bg(rgb(theme::bg_hover())))
                                     .when(is_own, |d| {
                                         d.on_mouse_down(
                                             gpui::MouseButton::Left,
@@ -12583,7 +12583,7 @@ impl RootView {
                         div()
                             .flex_none()
                             .border_t_1()
-                            .border_color(rgb(0x352364))
+                            .border_color(rgb(theme::bg_hover()))
                             .when(!typing_label.is_empty(), |d| {
                                 d.child(
                                     div()
@@ -12701,7 +12701,7 @@ impl RootView {
                                                 .rounded_xl()
                                                 .bg(rgb(theme::bg_elevated()))
                                                 .border_1()
-                                                .border_color(rgb(0x352364))
+                                                .border_color(rgb(theme::bg_hover()))
                                                 .when(self.file_drag_over, |d| {
                                                     d.border_color(rgb(theme::accent()))
                                                 })
@@ -12910,7 +12910,7 @@ impl RootView {
                                     .flex_col()
                                     .bg(rgb(theme::bg_sidebar()))
                                     .border_l_1()
-                                    .border_color(rgb(0x352364))
+                                    .border_color(rgb(theme::bg_hover()))
                                     .child(
                                         div()
                                             .flex()
@@ -12920,7 +12920,7 @@ impl RootView {
                                             .px_3()
                                             .py_2()
                                             .border_b_1()
-                                            .border_color(rgb(0x352364))
+                                            .border_color(rgb(theme::bg_hover()))
                                             .child(
                                                 div()
                                                     .text_xs()
