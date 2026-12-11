@@ -44,6 +44,7 @@ enum Modal {
     Search,
     ConfirmDelete,
     Roles,
+    CreateCategory,
 }
 
 pub struct RootView {
@@ -111,6 +112,8 @@ pub struct RootView {
     create_is_stage: bool,
     create_locked: bool,
     role_name_input: Entity<TextField>,
+    category_name_input: Entity<TextField>,
+    _category_subscription: Subscription,
     role_color: String,
     role_perms: i64,
     screen_image: Option<Arc<gpui::RenderImage>>,
@@ -301,6 +304,16 @@ impl RootView {
             cx.new(|cx| TextField::new(cx, "slowmode", "", "Slowmode seconds (0 = off)", false));
         let role_name_input =
             cx.new(|cx| TextField::new(cx, "role-name", "", "Role name", false));
+        let category_name_input =
+            cx.new(|cx| TextField::new(cx, "category-name", "", "Category name", false));
+        let category_subscription = cx.subscribe(
+            &category_name_input,
+            |this, _emitter, event: &TextFieldEvent, cx| {
+                if matches!(event, TextFieldEvent::EnterPressed) {
+                    this.submit_create_category(cx);
+                }
+            },
+        );
         let search_input =
             cx.new(|cx| TextField::new(cx, "search-query", "", "Search messages…", false));
         let search_subscription = cx.subscribe(
@@ -375,6 +388,8 @@ impl RootView {
             create_is_stage: false,
             create_locked: false,
             role_name_input,
+            category_name_input,
+            _category_subscription: category_subscription,
             role_color: "#5865F2".to_string(),
             role_perms: 0,
             screen_image: None,
@@ -485,6 +500,33 @@ impl RootView {
         );
         self.replying_to = None;
         self.editing_message = None;
+    }
+
+    fn open_create_category(&mut self, cx: &mut Context<Self>) {
+        self.category_name_input.update(cx, |field, cx| field.clear(cx));
+        self.modal = Modal::CreateCategory;
+        cx.notify();
+    }
+
+    fn submit_create_category(&mut self, cx: &mut Context<Self>) {
+        let name = self.category_name_input.read(cx).text().trim().to_string();
+        if name.is_empty() {
+            self.status = "Category name is required".into();
+            cx.notify();
+            return;
+        }
+        let Some(server_id) = self.active_server_id() else {
+            return;
+        };
+        self.mutation_task(
+            cx,
+            move |client| client.create_category(&server_id, &name),
+            |view, cx| {
+                view.modal = Modal::None;
+                view.status = "Category created".into();
+                view.load_servers(cx);
+            },
+        );
     }
 
     fn toggle_channel_lock(&mut self, channel_id: String, locked: bool, cx: &mut Context<Self>) {
@@ -2860,6 +2902,29 @@ impl RootView {
                             )),
                     ),
             ),
+            Modal::CreateCategory => (
+                "New category",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(self.category_name_input.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_end()
+                            .items_center()
+                            .gap_2()
+                            .child(self.modal_cancel_button(cx))
+                            .child(self.modal_primary_button(
+                                "modal-create-category-confirm",
+                                "Create",
+                                cx,
+                                Self::submit_create_category,
+                            )),
+                    ),
+            ),
             Modal::None => ("", div()),
         };
 
@@ -3277,7 +3342,15 @@ impl RootView {
                                                             .flex_1()
                                                             .min_w_0()
                                                             .truncate()
-                                                            .child(format!("# {}", c.name)),
+                                                            .child(format!(
+                                                                "# {}{}",
+                                                                c.name,
+                                                                if c.slowmode_seconds > 0 {
+                                                                    format!(" ⏳{}s", c.slowmode_seconds)
+                                                                } else {
+                                                                    String::new()
+                                                                }
+                                                            )),
                                                     )
                                                     .when(unread > 0, |d| {
                                                         d.child(
@@ -3821,6 +3894,9 @@ impl RootView {
                                     .gap_1()
                                     .child(
                                         div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
                                             .px_2()
                                             .text_xs()
                                             .font_weight(FontWeight::BOLD)
@@ -3835,7 +3911,22 @@ impl RootView {
                                                 } else {
                                                     "TEXT CHANNELS"
                                                 },
-                                            ),
+                                            )
+                                            .child(div().flex_1())
+                                            .when(!self.show_friends && is_server_owner_view, |d| {
+                                                d.child(
+                                                    div()
+                                                        .id("nav-create-category")
+                                                        .px_1()
+                                                        .cursor_pointer()
+                                                        .text_color(rgb(theme::TEXT_FAINT))
+                                                        .hover(|s| s.text_color(gpui::white()))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.open_create_category(cx);
+                                                        }))
+                                                        .child("+"),
+                                                )
+                                            }),
                                     )
                                     .children(text_channel_rows)
                             )
@@ -5737,6 +5828,7 @@ impl RootView {
                                     }),
                             ),
                     )
+            )
                     .when(
                         self.show_members && !self.show_friends && active_server.is_some(),
                         |d| {
@@ -5932,8 +6024,7 @@ impl RootView {
                                     ),
                             )
                         },
-                    ),
-            )
+                    )
     }
 }
 

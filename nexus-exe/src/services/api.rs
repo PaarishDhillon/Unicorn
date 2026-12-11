@@ -498,6 +498,15 @@ impl ApiClient {
             .map_err(|e| format!("Invalid create-role response: {e}"))
     }
 
+    pub fn create_category(&self, server_id: &str, name: &str) -> Result<(), String> {
+        self.request(
+            reqwest::Method::POST,
+            &format!("/api/servers/{server_id}/categories"),
+            Some(serde_json::json!({ "name": name })),
+        )?;
+        Ok(())
+    }
+
     pub fn delete_role(&self, server_id: &str, role_id: &str) -> Result<(), String> {
         self.request(
             reqwest::Method::DELETE,
