@@ -6,12 +6,12 @@
 
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 // ---- DTOs mirroring shared/src/types.ts wire shapes ----
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserDto {
     pub id: String,
@@ -30,7 +30,7 @@ pub struct UserDto {
     pub created_at: i64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelDto {
     pub id: String,
@@ -49,7 +49,7 @@ pub struct ChannelDto {
     pub is_locked: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerDto {
     pub id: String,
@@ -60,7 +60,7 @@ pub struct ServerDto {
     pub invite_code: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelOverrideDto {
     pub channel_id: String,
@@ -69,14 +69,14 @@ pub struct ChannelOverrideDto {
     pub allowed: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CategoryDto {
     pub id: String,
     pub name: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoleDto {
     pub id: String,
@@ -92,7 +92,7 @@ pub struct RoleDto {
     pub is_default: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerDetailDto {
     pub server: ServerDto,
@@ -110,7 +110,7 @@ pub struct ServerDetailDto {
     pub channel_overrides: Vec<ChannelOverrideDto>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerIceDto {
     pub urls: Vec<String>,
     #[serde(default)]
@@ -119,7 +119,7 @@ pub struct ServerIceDto {
     pub credential: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerUrlDto {
     pub label: String,
@@ -153,7 +153,7 @@ fn mime_guess(filename: &str) -> &'static str {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AttachmentDto {
     pub id: String,
@@ -166,7 +166,7 @@ pub struct AttachmentDto {
     pub size: i64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReactionDto {
     pub emoji: String,
@@ -176,7 +176,7 @@ pub struct ReactionDto {
     pub user_ids: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplyPreviewDto {
     #[serde(default)]
@@ -187,7 +187,7 @@ pub struct ReplyPreviewDto {
     pub content: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageDto {
     pub id: String,
@@ -209,7 +209,7 @@ pub struct MessageDto {
     pub pinned: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceParticipantDto {
     pub user_id: String,
@@ -228,7 +228,7 @@ pub struct VoiceParticipantDto {
 }
 
 /// DirectCallState from shared types (1-on-1 DM calls).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DirectCallDto {
     pub call_id: String,
@@ -238,7 +238,7 @@ pub struct DirectCallDto {
     pub status: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FriendEntryDto {
     pub id: String,
@@ -248,7 +248,7 @@ pub struct FriendEntryDto {
     pub dm_channel_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DmThreadDto {
     pub channel_id: String,
@@ -259,7 +259,7 @@ pub struct DmThreadDto {
     pub last_message_preview: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthData {
     pub token: String,
     pub user: UserDto,

@@ -1838,6 +1838,16 @@ impl RootView {
                             .entry(message.channel_id.clone())
                             .or_insert(0) += 1;
                     }
+                    {
+                        let m2 = message.clone();
+                        let rx = run_blocking(move || {
+                            crate::services::store::upsert_message(&m2)
+                        });
+                        cx.spawn(async move |_, _| {
+                            let _ = rx.await;
+                        })
+                        .detach();
+                    }
                     if is_active && !self.messages.iter().any(|m| m.id == message.id) {
                         self.messages.push(message);
                         self.scroll.scroll_to_bottom();
@@ -3064,7 +3074,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.stash_draft(cx);
-        self.record_last_read();
+        self.record_last_read(cx);
         let prev_channel = self.active_channel.clone();
         if let Some(prev) = prev_channel {
             if prev != channel_id {
@@ -5507,6 +5517,27 @@ impl RootView {
         let Some(token) = self.token.clone() else {
             return;
         };
+        // Stale-while-revalidate: paint cached servers instantly when we
+        // have none yet; the REST response below overwrites them.
+        if self.servers.is_empty() {
+            let rx = run_blocking(move || Ok(crate::services::store::load_servers()));
+            cx.spawn(async move |this, cx| {
+                if let Ok(Ok(cached)) = rx.await {
+                    if !cached.is_empty() {
+                        let _ = this.update(cx, |view, cx| {
+                            if view.servers.is_empty() {
+                                view.servers = cached;
+                                if view.active_server.is_none() {
+                                    view.active_server = Some(0);
+                                }
+                                cx.notify();
+                            }
+                        });
+                    }
+                }
+            })
+            .detach();
+        }
         if !self.server_ice_checked {
             self.server_ice_checked = true;
             let ice_client = ApiClient::new(self.base_url.clone(), Some(token.clone()));
@@ -5539,6 +5570,16 @@ impl RootView {
                         }
                         view.voice_counts = counts;
                         view.channel_participants = voices;
+                        {
+                            let cache_list = servers.clone();
+                            let crx = run_blocking(move || {
+                                crate::services::store::cache_servers(&cache_list)
+                            });
+                            cx.spawn(async move |_, _| {
+                                let _ = crx.await;
+                            })
+                            .detach();
+                        }
                         let prev_server_id = view
                             .active_server
                             .and_then(|i| view.servers.get(i))
@@ -5620,6 +5661,16 @@ impl RootView {
                     Ok(messages) => {
                         view.has_more_history = messages.len() >= 80;
                         view.loading_older = false;
+                        {
+                            let cache_list = messages.clone();
+                            let crx = run_blocking(move || {
+                                crate::services::store::cache_messages(&cache_list)
+                            });
+                            cx.spawn(async move |_, _| {
+                                let _ = crx.await;
+                            })
+                            .detach();
+                        }
                         view.messages = messages;
                         if view.pending_jump.is_some() {
                             view.check_jump(cx);
@@ -5742,11 +5793,19 @@ impl RootView {
         cx.notify();
     }
 
-    fn record_last_read(&mut self) {
+    fn record_last_read(&mut self, cx: &mut Context<Self>) {
         if let Some(cid) = self.active_channel.clone() {
             if let Some(last) = self.messages.last() {
                 let last_id = last.id.clone();
-                self.last_read_ids.insert(cid, last_id);
+                let last_ts = last.created_at;
+                self.last_read_ids.insert(cid.clone(), last_id);
+                let rx = run_blocking(move || {
+                    crate::services::store::set_read_state(&cid, last_ts)
+                });
+                cx.spawn(async move |_, _| {
+                    let _ = rx.await;
+                })
+                .detach();
             }
         }
     }
@@ -5754,7 +5813,7 @@ impl RootView {
     fn select_channel(&mut self, channel_id: String, cx: &mut Context<Self>) {
         self.stash_draft(cx);
         self.pending_jump = None;
-        self.record_last_read();
+        self.record_last_read(cx);
         let prev_channel = self.active_channel.clone();
         if let Some(prev) = prev_channel {
             if prev != channel_id {

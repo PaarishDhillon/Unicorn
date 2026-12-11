@@ -5,5 +5,6 @@ pub mod encoder_probe;
 pub mod notify;
 pub mod recorder;
 pub mod screen;
+pub mod store;
 pub mod voice;
 pub mod ws;
