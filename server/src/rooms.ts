@@ -183,6 +183,8 @@ export class LiveRoomManager {
     entry.watchers.clear();
     entry.streamMeta = {
       ...config,
+      // Sanitise the publish kind: only camera/screen are legitimate.
+      kind: config.kind === 'camera' ? 'camera' : 'screen',
       userId,
       channelId,
       startedAt: Date.now(),

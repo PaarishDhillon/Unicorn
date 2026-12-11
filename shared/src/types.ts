@@ -128,6 +128,8 @@ export type StreamCodec = 'auto' | 'H264' | 'AV1' | 'VP9';
 export type StreamDegradation = 'maintain-framerate' | 'maintain-resolution';
 
 export interface StreamQualityConfig {
+  /** What is being published: a screen share or the camera. Default screen. */
+  kind?: 'screen' | 'camera';
   resolution: StreamResolution;
   fps: StreamFps;
   maxBitrateKbps: number;
@@ -184,7 +186,7 @@ export interface StreamTelemetry {
   timestamp: number;
 }
 
-export type WebRtcStreamKind = 'voice' | 'screen';
+export type WebRtcStreamKind = 'voice' | 'screen' | 'camera';
 
 export interface DesktopSourceInfo {
   id: string;

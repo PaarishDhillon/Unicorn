@@ -155,6 +155,19 @@ test('Unicorn server REST + DB + rooms integration', async (t) => {
   });
   assert.equal(streamMeta?.fps, 60);
   assert.equal(streamMeta?.resolution, 'source');
+  assert.equal(streamMeta?.kind, 'screen');
+
+  const cameraMeta = unicorn.rooms.startStream(hostPublic.id, {
+    kind: 'camera',
+    resolution: '720p',
+    fps: 30,
+    maxBitrateKbps: 2500,
+    codec: 'H264',
+    degradationPreference: 'maintain-framerate',
+    includeSystemAudio: false,
+    sourceName: 'Camera'
+  });
+  assert.equal(cameraMeta?.kind, 'camera');
 
   const watched = unicorn.rooms.addStreamWatcher(voiceChannel.id, hostPublic.id, friendPublic.id);
   assert.equal(watched?.watcherCount, 1);
