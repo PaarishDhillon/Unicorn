@@ -19,7 +19,7 @@ enum Mode {
 }
 
 pub struct ConnectView {
-    pub(crate) server_url: Entity<TextField>,
+    pub server_url: Entity<TextField>,
     username: Entity<TextField>,
     display_name: Entity<TextField>,
     password: Entity<TextField>,

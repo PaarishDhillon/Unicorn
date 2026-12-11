@@ -104,7 +104,7 @@ struct QuickEntry {
 }
 
 pub struct RootView {
-    pub(crate) connect: Entity<ConnectView>,
+    pub connect: Entity<ConnectView>,
     screen: Screen,
     _subscription: Subscription,
     token: Option<String>,

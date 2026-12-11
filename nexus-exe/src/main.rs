@@ -1,23 +1,18 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-mod components;
-mod services;
-mod theme;
-mod views;
-
 use gpui::{
     App, AppContext, Bounds, Focusable, QuitMode, TaskExt, TitlebarOptions, WindowBounds,
     WindowOptions, px, size,
 };
 use gpui_platform::application;
 
-use views::root::RootView;
+use unicorn_desktop::views::root::RootView;
 
 fn main() {
     application()
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
-            components::text_field::bind_text_field_keys(cx);
+            unicorn_desktop::components::text_field::bind_text_field_keys(cx);
             let bounds = Bounds::centered(None, size(px(1280.0), px(780.0)), cx);
             cx.open_window(
                 WindowOptions {
