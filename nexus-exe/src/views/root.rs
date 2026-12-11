@@ -8031,8 +8031,16 @@ impl RootView {
             .w_full()
             .h_full()
             .bg(rgb(0x120B26))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.modal = Modal::None;
+                cx.notify();
+            }))
             .child(
                 div()
+                    .id("modal-panel")
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.stop_propagation();
+                    }))
                     .absolute()
                     .left((vw / 2.0 - panel_w / 2.0).max(px(8.0)))
                     .top((vh / 2.0 - px(est_h / 2.0)).max(px(8.0)))

@@ -455,7 +455,9 @@ export function ChatArea() {
       </header>
 
       {showPins && (
-        <div className="absolute right-3 top-14 z-30 flex max-h-[60vh] w-96 flex-col gap-1 overflow-y-auto rounded-xl border border-white/10 bg-[var(--nx-bg-elevated)] p-3 shadow-2xl">
+        <>
+          <div className="fixed inset-0 z-20" onClick={() => setShowPins(false)} />
+          <div className="absolute right-3 top-14 z-30 flex max-h-[60vh] w-96 flex-col gap-1 overflow-y-auto rounded-xl border border-white/10 bg-[var(--nx-bg-elevated)] p-3 shadow-2xl">
           <div className="pb-1 text-sm font-bold text-white">📌 Pinned Messages</div>
           {pinsList.length === 0 && (
             <div className="py-4 text-center text-sm text-[var(--nx-text-faint)]">
@@ -499,7 +501,8 @@ export function ChatArea() {
               </button>
             </div>
           ))}
-        </div>
+          </div>
+        </>
       )}
 
       {/* Messages Feed */}
