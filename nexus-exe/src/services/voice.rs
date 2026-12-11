@@ -131,6 +131,9 @@ pub enum VoiceCommand {
     /// Start publishing the webcam (720p30 H.264, direct peers v1).
     StartCamera { device: String, mirror: bool },
     StopCamera,
+    /// Start local MP4 clip recording of the outgoing screen share.
+    StartRecording,
+    StopRecording,
     StopScreenShare,
     ScreenWatcherJoined { user_id: String },
     ScreenWatcherLeft { user_id: String },
@@ -682,6 +685,7 @@ struct VoiceService {
     encoder_preference: Arc<Mutex<String>>,
     camera_sharing: bool,
     camera_stop: Arc<AtomicBool>,
+    recorder_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<crate::services::recorder::RecorderCmd>>>>,
     camera_writers: Arc<Mutex<HashMap<String, TrackWriter>>>,
 }
 
@@ -825,6 +829,7 @@ impl VoiceService {
             encoder_preference: Arc::new(Mutex::new("auto".to_string())),
             camera_sharing: false,
             camera_stop: Arc::new(AtomicBool::new(false)),
+            recorder_tx: Arc::new(Mutex::new(None)),
             camera_writers: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -1390,6 +1395,7 @@ impl VoiceService {
         });
         // Encoded samples -> every P2P watcher's video track + relay watchers.
         let screen_writers = self.screen_writers.clone();
+        let recorder_tx = self.recorder_tx.clone();
         let relay_watchers = self.relay_watchers.clone();
         let relay_out = self.out.clone();
         let sample_us = Duration::from_micros(1_000_000 / fps.max(1) as u64);
@@ -1417,6 +1423,18 @@ impl VoiceService {
                             });
                         }
                         relay_seq = relay_seq.wrapping_add(1);
+                    }
+                }
+                // Local clip recording tap (before P2P write; zero-copy
+                // share of the encoded AU when recording is active).
+                {
+                    let rec = recorder_tx.lock().unwrap();
+                    if let Some(tx) = rec.as_ref() {
+                        let _ = tx.send(crate::services::recorder::RecorderCmd::Au {
+                            width: enc_w,
+                            height: enc_h,
+                            data: data.clone(),
+                        });
                     }
                 }
                 // Monotonic synthetic timestamps: evenly spaced by frame
@@ -1754,7 +1772,38 @@ impl VoiceService {
         }
     }
 
+    fn start_recording(&mut self) {
+        if self.recorder_tx.lock().unwrap().is_some() {
+            return;
+        }
+        let (tx, rx) = crate::services::recorder::spawn_recorder(
+            self.stream_fps.max(1),
+            self.stream_bitrate_kbps,
+        );
+        *self.recorder_tx.lock().unwrap() = Some(tx);
+        let out = self.out.clone();
+        std::thread::spawn(move || match rx.recv() {
+            Ok(Ok(p)) => {
+                voice_log(&format!("recording saved: {}", p.display()));
+            }
+            Ok(Err(e)) => {
+                voice_log(&format!("recording failed: {e}"));
+                let _ = out.send(VoiceEvent::Error(format!("Recording failed: {e}")));
+            }
+            Err(_) => {}
+        });
+        voice_log("recording started");
+    }
+
+    fn stop_recording(&mut self) {
+        if let Some(tx) = self.recorder_tx.lock().unwrap().take() {
+            let _ = tx.send(crate::services::recorder::RecorderCmd::Stop);
+            voice_log("recording stop requested");
+        }
+    }
+
     async fn stop_screen_share(&mut self) {
+        self.stop_recording();
         self.relay_watchers.lock().unwrap().clear();
         if !self.screen_sharing && self.screen_writers.lock().unwrap().is_empty() {
             return;
@@ -3072,6 +3121,12 @@ async fn run_loop(
                         "Camera failed to start: {e}"
                     )));
                 }
+            }
+            VoiceCommand::StartRecording => {
+                service.start_recording();
+            }
+            VoiceCommand::StopRecording => {
+                service.stop_recording();
             }
             VoiceCommand::StopCamera => {
                 voice_log("camera stop requested");

@@ -231,8 +231,11 @@ pub struct RootView {
     user_volumes: HashMap<String, f32>,
     /// (title, body, expires_at_ms, open_channel_id) toast notifications.
     notifications: Vec<(String, String, i64, Option<String>)>,
+    /// Last rendered window-active state (drives OS notifications).
+    window_is_active: bool,
     sharing_screen: bool,
     sharing_camera: bool,
+    recording: bool,
     camera_devices: Vec<String>,
     golive_windows: Vec<String>,
     golive_monitors: Vec<(usize, String, u32, u32)>,
@@ -1219,8 +1222,10 @@ impl RootView {
             new_channel_kind: "text".to_string(),
             user_volumes: load_volumes(),
             notifications: Vec::new(),
+            window_is_active: true,
             sharing_screen: false,
             sharing_camera: false,
+            recording: false,
             camera_devices: Vec::new(),
             golive_windows: Vec::new(),
             golive_monitors: Vec::new(),
@@ -1814,7 +1819,7 @@ impl RootView {
                         } else {
                             message.author.display_name.clone()
                         };
-                        self.push_notification(
+                        self.push_notification(cx, 
                             &title,
                             &message.content,
                             Some(message.channel_id.clone()),
@@ -1856,7 +1861,7 @@ impl RootView {
                     *self.mention_counts.entry(channel_id.clone()).or_insert(0) += 1;
                 }
                 if !is_active && !covered_by_message_toast && !channel_id.is_empty() {
-                    self.push_notification(
+                    self.push_notification(cx, 
                         &format!("{author_name} mentioned you"),
                         &content,
                         Some(channel_id),
@@ -2247,7 +2252,7 @@ impl RootView {
                 } else if event == "rtc:offer"
                     && payload.get("streamKind").and_then(|v| v.as_str()) == Some("voice")
                 {
-                    self.push_notification(
+                    self.push_notification(cx, 
                         "Incoming call",
                         "Tap to open the conversation and answer",
                         payload
@@ -2265,7 +2270,7 @@ impl RootView {
             }
             "friend:updated" => {
                 self.load_social(cx);
-                self.push_notification(
+                self.push_notification(cx, 
                     "Friends",
                     "Your friends list changed",
                     Some("__friends__".to_string()),
@@ -2322,7 +2327,7 @@ impl RootView {
                                 })
                         })
                         .unwrap_or_else(|| "Someone".to_string());
-                    self.push_notification(
+                    self.push_notification(cx, 
                         &format!("{streamer_name} is live"),
                         "Started sharing their screen — click to join",
                         payload
@@ -2359,7 +2364,7 @@ impl RootView {
                     if let Some(tx) = &self.voice_tx {
                         let _ = tx.send(VoiceCommand::StopScreenShare);
                     }
-                    self.push_notification("Screen share", "Your screen share ended", None);
+                    self.push_notification(cx, "Screen share", "Your screen share ended", None);
                 }
             }
             "server:deleted" => {
@@ -2434,7 +2439,7 @@ impl RootView {
             "call:declined" => {
                 self.stop_ring();
                 self.outgoing_call = None;
-                self.push_notification("Call declined", "", None);
+                self.push_notification(cx, "Call declined", "", None);
             }
             "call:ended" => {
                 self.stop_ring();
@@ -3070,6 +3075,7 @@ impl RootView {
 
     fn push_notification(
         &mut self,
+        cx: &mut Context<Self>,
         title: &str,
         body: &str,
         channel_id: Option<String>,
@@ -3078,20 +3084,18 @@ impl RootView {
             return;
         }
         let now = now_ms();
-        self.notifications.retain(|(_, _, expires, _)| *expires > now);
-        let body: String = body.chars().take(90).collect();
-        let is_message_toast = channel_id.is_some();
-        self.notifications
-            .push((title.to_string(), body, now + 6_000, channel_id));
+        let is_message_toast = crate::services::notify::push_toast(
+            &mut self.notifications,
+            title,
+            body,
+            channel_id,
+            now,
+        );
         if is_message_toast && self.local_settings.sound_effects {
-            std::thread::spawn(|| unsafe {
-                let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(
-                    windows::Win32::UI::WindowsAndMessaging::MB_OK,
-                );
-            });
+            crate::services::notify::beep_async();
         }
-        while self.notifications.len() > 4 {
-            self.notifications.remove(0);
+        if !self.window_is_active {
+            crate::services::notify::show_os(cx, title, body, &format!("unicorn-{now}"));
         }
     }
 
@@ -4804,6 +4808,28 @@ impl RootView {
             }
             self.sharing_camera = true;
             self.status = "Camera on".into();
+        }
+        cx.notify();
+    }
+
+    /// Toggle local MP4 clip recording of the outgoing screen share
+    /// (video-only v1; saved under %APPDATA%\Unicorn\clips).
+    fn toggle_recording(&mut self, cx: &mut Context<Self>) {
+        if !self.sharing_screen {
+            self.status = "Start a screen share before recording a clip".into();
+            cx.notify();
+            return;
+        }
+        if let Some(tx) = &self.voice_tx {
+            if self.recording {
+                let _ = tx.send(VoiceCommand::StopRecording);
+                self.recording = false;
+                self.status = "Recording stopped — saved to clips folder".into();
+            } else {
+                let _ = tx.send(VoiceCommand::StartRecording);
+                self.recording = true;
+                self.status = "Recording…".into();
+            }
         }
         cx.notify();
     }
@@ -9234,6 +9260,27 @@ impl RootView {
                             } else {
                                 "🖥 Share Screen"
                             }),
+                    )
+                    .child(
+                        div()
+                            .id("arena-record")
+                            .rounded_md()
+                            .px_2()
+                            .py_1()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .cursor_pointer()
+                            .when(self.recording, |b| {
+                                b.bg(rgb(theme::red())).text_color(gpui::white())
+                            })
+                            .when(!self.recording, |b| {
+                                b.bg(rgb(theme::bg_main())).text_color(rgb(theme::text_body()))
+                                    .hover(|s| s.bg(rgb(theme::bg_hover())))
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_recording(cx);
+                            }))
+                            .child(if self.recording { "⏹ REC" } else { "● REC" }),
                     )
                     .child(
                         div()
@@ -14148,6 +14195,7 @@ impl gpui::Render for RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        self.window_is_active = window.is_window_active();
         let now = now_ms();
         self.notifications.retain(|(_, _, expires, _)| *expires > now);
         let base_title = if self.screen == Screen::Connect {
