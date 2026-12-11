@@ -41,6 +41,7 @@ enum Modal {
     Settings,
     Profile,
     Search,
+    ConfirmDelete,
 }
 
 pub struct RootView {
@@ -95,6 +96,8 @@ pub struct RootView {
     notifications_enabled: bool,
     members_online_only: bool,
     window_title_cache: String,
+    confirm_delete_message: Option<String>,
+    confirm_delete_channel: Option<String>,
     new_channel_kind: String,
     user_volumes: HashMap<String, f32>,
     /// (title, body, expires_at_ms) toast notifications.
@@ -293,6 +296,8 @@ impl RootView {
             notifications_enabled: true,
             members_online_only: false,
             window_title_cache: String::new(),
+            confirm_delete_message: None,
+            confirm_delete_channel: None,
             new_channel_kind: "text".to_string(),
             user_volumes: HashMap::new(),
             notifications: Vec::new(),
@@ -403,12 +408,31 @@ impl RootView {
     }
 
     fn delete_channel(&mut self, channel_id: String, cx: &mut Context<Self>) {
-        self.run_social_action(cx, move |client| {
-            client.delete_channel(&channel_id)
-        });
-        self.status = "Channel deleted".into();
-        // run_social_action reloads friends; also reload servers.
-        self.load_servers(cx);
+        self.confirm_delete_channel = Some(channel_id);
+        self.modal = Modal::ConfirmDelete;
+        cx.notify();
+    }
+
+    fn confirm_delete(&mut self, cx: &mut Context<Self>) {
+        if let Some(channel_id) = self.confirm_delete_channel.take() {
+            self.modal = Modal::None;
+            self.run_social_action(cx, move |client| {
+                client.delete_channel(&channel_id)
+            });
+            self.status = "Channel deleted".into();
+            self.load_servers(cx);
+            return;
+        }
+        if let Some(message_id) = self.confirm_delete_message.take() {
+            self.modal = Modal::None;
+            self.delete_message(message_id, cx);
+        }
+    }
+
+    fn start_delete_message_confirm(&mut self, message_id: String, cx: &mut Context<Self>) {
+        self.confirm_delete_message = Some(message_id);
+        self.modal = Modal::ConfirmDelete;
+        cx.notify();
     }
 
     fn regenerate_invite(&mut self, cx: &mut Context<Self>) {
@@ -2030,6 +2054,49 @@ impl RootView {
                                         .child("Type a query and press Enter — searches messages you can access."),
                                 )
                             }),
+                    ),
+            ),
+            Modal::ConfirmDelete => (
+                "Delete?",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child(if self.confirm_delete_channel.is_some() {
+                                "This channel will be permanently deleted. This cannot be undone."
+                            } else {
+                                "This message will be permanently deleted. This cannot be undone."
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_end()
+                            .items_center()
+                            .gap_2()
+                            .child(self.modal_cancel_button(cx))
+                            .child(
+                                div()
+                                    .id("confirm-delete-btn")
+                                    .rounded_md()
+                                    .px_4()
+                                    .py_2()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .cursor_pointer()
+                                    .bg(rgb(theme::RED))
+                                    .text_color(gpui::white())
+                                    .hover(|s| s.bg(rgb(theme::RED_HOVER)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm_delete(cx);
+                                    }))
+                                    .child("Delete"),
+                            ),
                     ),
             ),
             Modal::None => ("", div()),
@@ -4093,6 +4160,7 @@ impl RootView {
                                     );
                                 }
                                 let row = div()
+                                    .group(format!("msg-row-{}", m.id))
                                     .id(format!("msg-{}", m.id))
                                     .flex()
                                     .flex_row()
@@ -4122,16 +4190,36 @@ impl RootView {
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.open_profile(maid.clone(), cx);
                                             }))
+                                            .overflow_hidden()
                                             .child(
                                                 if grouped {
-                                                    String::new()
+                                                    div().into_any()
+                                                } else if let Some(url) = m
+                                                    .author
+                                                    .avatar_url
+                                                    .as_ref()
+                                                    .filter(|u| !u.is_empty())
+                                                {
+                                                    gpui::img(format!(
+                                                        "{}{}",
+                                                        self.base_url.trim_end_matches('/'),
+                                                        url
+                                                    ))
+                                                    .size_full()
+                                                    .into_any()
                                                 } else {
-                                                    m.author
-                                                        .display_name
-                                                        .chars()
-                                                        .next()
-                                                        .map(|c| c.to_string())
-                                                        .unwrap_or_else(|| "?".to_string())
+                                                    div()
+                                                        .child(
+                                                            m.author
+                                                                .display_name
+                                                                .chars()
+                                                                .next()
+                                                                .map(|c| c.to_string())
+                                                                .unwrap_or_else(|| {
+                                                                    "?".to_string()
+                                                                }),
+                                                        )
+                                                        .into_any()
                                                 },
                                             ),
                                     )
@@ -4267,6 +4355,11 @@ impl RootView {
                                                         .flex_row()
                                                         .gap_3()
                                                         .mt_1()
+                                                        .opacity(if is_own { 1.0 } else { 0.0 })
+                                                        .group_hover(
+                                                            format!("msg-row-{}", m.id),
+                                                            |s| s.opacity(1.0),
+                                                        )
                                                         .child(
                                                             div()
                                                                 .id(format!("msg-react-{mid}"))
@@ -4324,7 +4417,7 @@ impl RootView {
                                                                 .text_color(rgb(theme::TEXT_FAINT))
                                                                 .hover(|s| s.text_color(rgb(theme::RED)))
                                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                                    this.delete_message(mid_del.clone(), cx);
+                                                                    this.start_delete_message_confirm(mid_del.clone(), cx);
                                                                 }))
                                                                 .child("Delete"),
                                                         )
