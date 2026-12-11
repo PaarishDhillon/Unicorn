@@ -200,6 +200,7 @@ pub struct RootView {
     mention_counts: HashMap<String, u32>,
     pins_list: Vec<MessageDto>,
     pending_jump: Option<(String, i64, u32)>,
+    composer_drafts: HashMap<String, String>,
     highlight_message: Option<(String, i64)>,
     channel_participants: HashMap<String, Vec<VoiceParticipantDto>>,
     emoji_open: bool,
@@ -1053,6 +1054,7 @@ impl RootView {
             mention_counts: HashMap::new(),
             pins_list: Vec::new(),
             pending_jump: None,
+            composer_drafts: HashMap::new(),
             highlight_message: None,
             channel_participants: HashMap::new(),
             emoji_open: false,
@@ -1435,6 +1437,31 @@ impl RootView {
         cx.notify();
     }
 
+    fn current_text_channel_id(&self) -> Option<String> {
+        if self.show_friends {
+            self.active_dm.as_ref().map(|(c, _, _)| c.clone())
+        } else {
+            self.active_channel.clone()
+        }
+    }
+
+    /// Stash the composer text under the channel it belongs to (called
+    /// just before switching text targets; edits are never drafted).
+    fn stash_draft(&mut self, cx: &mut Context<Self>) {
+        if self.editing_message.is_some() {
+            return;
+        }
+        let Some(cid) = self.current_text_channel_id() else {
+            return;
+        };
+        let text = self.composer.read(cx).text().to_string();
+        if text.trim().is_empty() {
+            self.composer_drafts.remove(&cid);
+        } else {
+            self.composer_drafts.insert(cid, text);
+        }
+    }
+
     fn reset_composer(&mut self, placeholder: &str, cx: &mut Context<Self>) {
         self.composer =
             cx.new(|cx| TextField::new(cx, "composer", "", placeholder, false));
@@ -1450,6 +1477,11 @@ impl RootView {
         );
         self.replying_to = None;
         self.editing_message = None;
+        if let Some(cid) = self.current_text_channel_id() {
+            if let Some(draft) = self.composer_drafts.remove(&cid) {
+                self.composer.update(cx, |field, cx| field.set_text(cx, &draft));
+            }
+        }
     }
 
     fn open_create_category(&mut self, cx: &mut Context<Self>) {
@@ -2767,6 +2799,7 @@ impl RootView {
         peer_name: String,
         cx: &mut Context<Self>,
     ) {
+        self.stash_draft(cx);
         self.record_last_read();
         let prev_channel = self.active_channel.clone();
         if let Some(prev) = prev_channel {
@@ -5099,6 +5132,7 @@ impl RootView {
     }
 
     fn select_channel(&mut self, channel_id: String, cx: &mut Context<Self>) {
+        self.stash_draft(cx);
         self.pending_jump = None;
         self.record_last_read();
         let prev_channel = self.active_channel.clone();

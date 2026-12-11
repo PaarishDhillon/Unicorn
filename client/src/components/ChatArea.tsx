@@ -149,6 +149,8 @@ export function ChatArea() {
   } = useAppStore();
 
   const [input, setInput] = useState('');
+  const draftsRef = useRef<Map<string, string>>(new Map());
+  const prevChannelRef = useRef<string | null>(null);
   const [cursorPos, setCursorPos] = useState(0);
   const [mentionSel, setMentionSel] = useState(0);
   const [mentionClosed, setMentionClosed] = useState(false);
@@ -218,6 +220,19 @@ export function ChatArea() {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [activeTextChannelId, messages.length]);
+
+  // Per-channel composer drafts: stash on switch away, restore on arrival.
+  useEffect(() => {
+    const prev = prevChannelRef.current;
+    if (prev && prev !== activeTextChannelId) {
+      if (input.trim()) draftsRef.current.set(prev, input);
+      else draftsRef.current.delete(prev);
+      setInput(draftsRef.current.get(activeTextChannelId ?? '') ?? '');
+    }
+    prevChannelRef.current = activeTextChannelId;
+    // input intentionally excluded: only channel switches move drafts
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTextChannelId]);
 
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const jumpPagesRef = useRef(0);
