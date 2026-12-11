@@ -95,6 +95,8 @@ pub enum VoiceCommand {
     SetPttGlobalHook { enabled: bool, key: String },
     /// RNNoise denoise on the mic path (see services::audiofx).
     SetDenoiseEnabled(bool),
+    /// Prefer Windows *Communications* audio endpoints (system AEC/AGC).
+    SetCommsDevices(bool),
     /// AGC (RMS normalisation) on the mic path (see services::audiofx).
     SetAgcEnabled(bool),
     /// Switch audio devices by cpal device name (empty = system default).
@@ -689,6 +691,7 @@ struct VoiceService {
     ptt_blocked: Arc<AtomicBool>,
     denoise_enabled: Arc<AtomicBool>,
     agc_enabled: Arc<AtomicBool>,
+    comms_devices: Arc<AtomicBool>,
     ptt_hook_enabled: Arc<AtomicBool>,
     ptt_hook_vk: Arc<AtomicU32>,
     ptt_hook_thread: Option<(std::thread::JoinHandle<()>, u32)>,
@@ -791,6 +794,44 @@ pub fn device_id_for_name(name: &str, input: bool) -> String {
         .unwrap_or_default()
 }
 
+/// Friendly names of the Windows *Communications* default endpoints
+/// (capture, render). With comms mode on, device picking prefers these
+/// so Windows applies its communications-mode AEC/AGC at the endpoint.
+/// Returns (None, None) on any failure (caller falls back gracefully).
+pub fn comms_device_names() -> (Option<String>, Option<String>) {
+    use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+    use windows::Win32::Media::Audio::{IMMDeviceEnumerator, eCapture, eCommunications, eRender};
+    use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoInitializeEx, COINIT_MULTITHREADED, STGM_READ};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let clsid = windows::core::GUID {
+            data1: 0xBCDE0395,
+            data2: 0xE52F,
+            data3: 0x467C,
+            data4: [0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E],
+        };
+        let enumerator: IMMDeviceEnumerator = match CoCreateInstance(&clsid, None, CLSCTX_ALL) {
+            Ok(e) => e,
+            Err(_) => return (None, None),
+        };
+        let friendly = |kind| -> Option<String> {
+            let dev = enumerator.GetDefaultAudioEndpoint(kind, eCommunications).ok()?;
+            let store = dev.OpenPropertyStore(STGM_READ).ok()?;
+            let val = store.GetValue(&PKEY_Device_FriendlyName).ok()?;
+            let pwstr = val.Anonymous.Anonymous.Anonymous.pwszVal;
+            if pwstr.is_null() {
+                None
+            } else {
+                match pwstr.to_string() {
+                    Ok(s) if !s.is_empty() => Some(s),
+                    _ => None,
+                }
+            }
+        };
+        (friendly(eCapture), friendly(eRender))
+    }
+}
+
 pub fn list_audio_devices() -> (Vec<String>, Vec<String>) {
     use cpal::traits::HostTrait;
     let host = cpal::default_host();
@@ -860,6 +901,7 @@ impl VoiceService {
             vad_threshold: Arc::new(AtomicU32::new(0.02f32.to_bits())),
             denoise_enabled: Arc::new(AtomicBool::new(true)),
             agc_enabled: Arc::new(AtomicBool::new(true)),
+            comms_devices: Arc::new(AtomicBool::new(false)),
             ptt_hook_enabled: Arc::new(AtomicBool::new(false)),
             ptt_hook_vk: Arc::new(AtomicU32::new(0)),
             ptt_hook_thread: None,
@@ -2644,14 +2686,27 @@ impl VoiceService {
         use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
         let host = cpal::default_host();
+        let (comms_in, comms_out) = if self.comms_devices.load(Ordering::Relaxed) {
+            comms_device_names()
+        } else {
+            (None, None)
+        };
         // Pick by persisted id first (stable across driver renames), then
-        // by display name, then system default. Returns (device, matched).
+        // communications-endpoint name (EC mode), then display name, then
+        // system default. Returns (device, matched).
         let pick_input = |host: &cpal::Host| -> (Option<cpal::Device>, bool) {
             if !input_id.is_empty() {
                 if let Ok(mut devices) = host.input_devices() {
                     if let Some(d) = devices.find(|d| {
                         d.id().map(|id| id.id() == input_id).unwrap_or(false)
                     }) {
+                        return (Some(d), true);
+                    }
+                }
+            }
+            if let Some(cn) = &comms_in {
+                if let Ok(mut devices) = host.input_devices() {
+                    if let Some(d) = devices.find(|d| d.to_string() == *cn) {
                         return (Some(d), true);
                     }
                 }
@@ -2671,6 +2726,13 @@ impl VoiceService {
                     if let Some(d) = devices.find(|d| {
                         d.id().map(|id| id.id() == output_id).unwrap_or(false)
                     }) {
+                        return (Some(d), true);
+                    }
+                }
+            }
+            if let Some(cn) = &comms_out {
+                if let Ok(mut devices) = host.output_devices() {
+                    if let Some(d) = devices.find(|d| d.to_string() == *cn) {
                         return (Some(d), true);
                     }
                 }
@@ -3206,6 +3268,9 @@ async fn run_loop(
                 } else {
                     service.stop_ptt_hook();
                 }
+            }
+            VoiceCommand::SetCommsDevices(enabled) => {
+                service.comms_devices.store(enabled, Ordering::Relaxed);
             }
             VoiceCommand::SetDenoiseEnabled(enabled) => {
                 service.denoise_enabled.store(enabled, Ordering::Relaxed);

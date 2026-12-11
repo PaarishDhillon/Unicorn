@@ -410,8 +410,7 @@ impl Default for LocalSettings {
             vad_percent: 10.0,
             ptt_enabled: false,
             ptt_key: "v".to_string(),
-            // Echo cancellation is not implemented in this build (no APM;
-            // comms-device routing pending) — honest default OFF.
+            // Echo cancellation via Windows communications endpoints.
             echo_cancellation: false,
             noise_suppression: true,
             auto_gain: true,
@@ -494,9 +493,9 @@ fn load_settings() -> LocalSettings {
     if !key.is_empty() {
         s.ptt_key = key;
     }
-    // EC is unavailable in this build: ignore any legacy stored `true`
-    // rather than showing a fake ON state. Default OFF (see above).
-    s.echo_cancellation = false;
+    // EC = prefer Windows communications endpoints (system AEC/AGC).
+    // Default OFF; honoured when the user enables it in Voice settings.
+    s.echo_cancellation = get_bool("echoCancellation", false);
     s.noise_suppression = get_bool("noiseSuppression", true);
     s.auto_gain = get_bool("autoGain", true);
     s.sound_effects = get_bool("soundEffects", true);
@@ -3244,6 +3243,9 @@ impl RootView {
                 enabled: self.local_settings.ptt_enabled,
                 key: self.local_settings.ptt_key.clone(),
             });
+            let _ = tx.send(VoiceCommand::SetCommsDevices(
+                self.local_settings.echo_cancellation,
+            ));
             let _ = tx.send(VoiceCommand::SetDenoiseEnabled(
                 self.local_settings.noise_suppression,
             ));
@@ -3315,13 +3317,9 @@ impl RootView {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         match kind {
                             PrefToggle::EchoCancellation => {
-                                // Honestly unavailable in this build: no
-                                // APM/AEC pipeline exists yet. Keep it OFF
-                                // instead of flipping a stored-preference lie.
-                                this.local_settings.echo_cancellation = false;
-                                this.status =
-                                    "Echo cancellation is unavailable in this build — use headphones"
-                                        .into();
+                                this.local_settings.echo_cancellation =
+                                    !this.local_settings.echo_cancellation;
+                                this.apply_voice_settings();
                             }
                             PrefToggle::NoiseSuppression => {
                                 this.local_settings.noise_suppression =
@@ -6745,7 +6743,7 @@ impl RootView {
                                     cx,
                                     "settings-echo",
                                     "Echo Cancellation",
-                                    "Unavailable in this build — use headphones to avoid echo",
+                                    "Use Windows communications devices (system echo cancellation)",
                                     PrefToggle::EchoCancellation,
                                 ),
                             )
