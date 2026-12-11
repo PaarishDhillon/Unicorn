@@ -59,7 +59,8 @@ use webrtc::peer_connection::{
 pub use webrtc::peer_connection::RTCIceServer;
 use rtc::media::Sample;
 use rtc::rtp_transceiver::rtp_sender::{
-    RTCRtpCodec, RTCRtpCodingParameters, RTCRtpEncodingParameters, RtpCodecKind,
+    RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters, RTCRtpEncodingParameters,
+    RtpCodecKind,
 };
 
 pub enum VoiceCommand {
@@ -428,6 +429,62 @@ fn parse_codec_payload_type(sdp: &str, codec_prefix: &str) -> Option<u8> {
 
 fn parse_opus_payload_type(sdp: &str) -> Option<u8> {
     parse_codec_payload_type(sdp, "opus")
+}
+
+/// Media engine for screen peers: ONLY the codecs our tracks use
+/// (H264 video + Opus audio). Registering all default codecs made our
+/// offer advertise VP8/VP9 too; Chrome could negotiate VP9 while we
+/// packetize H264 into that m-line — undecodable black video.
+fn screen_media_engine() -> Result<MediaEngine, String> {
+    let mut engine = MediaEngine::default();
+    engine
+        .register_codec(
+            RTCRtpCodecParameters {
+                rtp_codec: RTCRtpCodec {
+                    mime_type: "video/H264".to_string(),
+                    clock_rate: 90000,
+                    channels: 0,
+                    sdp_fmtp_line:
+                        "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
+                            .to_string(),
+                    rtcp_feedback: vec![],
+                },
+                payload_type: 102,
+            },
+            RtpCodecKind::Video,
+        )
+        .map_err(|e| e.to_string())?;
+    engine
+        .register_codec(
+            RTCRtpCodecParameters {
+                rtp_codec: RTCRtpCodec {
+                    mime_type: "video/rtx".to_string(),
+                    clock_rate: 90000,
+                    channels: 0,
+                    sdp_fmtp_line: "apt=102".to_string(),
+                    rtcp_feedback: vec![],
+                },
+                payload_type: 103,
+            },
+            RtpCodecKind::Video,
+        )
+        .map_err(|e| e.to_string())?;
+    engine
+        .register_codec(
+            RTCRtpCodecParameters {
+                rtp_codec: RTCRtpCodec {
+                    mime_type: "audio/opus".to_string(),
+                    clock_rate: 48000,
+                    channels: 2,
+                    sdp_fmtp_line: "minptime=10;useinbandfec=1".to_string(),
+                    rtcp_feedback: vec![],
+                },
+                payload_type: 111,
+            },
+            RtpCodecKind::Audio,
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(engine)
 }
 
 fn make_audio_track(ssrc: u32) -> Result<TrackLocalStaticSample, String> {
@@ -1363,7 +1420,7 @@ impl VoiceService {
             .peers
             .keys()
             .filter(|k| k.starts_with("screen-out:"))
-            .map(|k| k.trim_start_matches("screen:").to_string())
+            .map(|k| k.trim_start_matches("screen-out:").to_string())
             .collect();
         for watcher in watchers {
             let _ = self.create_screen_peer(&watcher).await;
@@ -1605,10 +1662,7 @@ impl VoiceService {
             connected: self.connected_peers.clone(),
             screen_au_tx: self.screen_recv_tx.clone(),
         });
-        let mut media_engine = MediaEngine::default();
-        media_engine
-            .register_default_codecs()
-            .map_err(|e| e.to_string())?;
+        let media_engine = screen_media_engine()?;
         let config = RTCConfigurationBuilder::default()
             .with_ice_servers(self.ice_servers.clone())
             .build();
@@ -1690,6 +1744,14 @@ impl VoiceService {
             "[screen:{user_id}] offer sent len={}",
             sdp_str.len()
         ));
+        for line in sdp_str.lines() {
+            if line.starts_with("m=")
+                || line.contains("rtpmap")
+                || line.contains("fmtp")
+            {
+                voice_log(&format!("[screen:{user_id}] offer sdp: {line}"));
+            }
+        }
         let _ = self.out.send(VoiceEvent::SignalOut {
             event: "rtc:offer".to_string(),
             payload: json!({
@@ -1840,10 +1902,7 @@ impl VoiceService {
             connected: self.connected_peers.clone(),
             screen_au_tx: self.screen_recv_tx.clone(),
         });
-        let mut media_engine = MediaEngine::default();
-        media_engine
-            .register_default_codecs()
-            .map_err(|e| e.to_string())?;
+        let media_engine = screen_media_engine()?;
         let config = RTCConfigurationBuilder::default()
             .with_ice_servers(self.ice_servers.clone())
             .build();
