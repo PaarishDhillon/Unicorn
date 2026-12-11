@@ -9156,6 +9156,9 @@ impl RootView {
                     .gap_4()
                     .p_5()
                     .rounded_lg()
+                    .border_1()
+                    .border_color(rgb(theme::bg_active()))
+                    .shadow_lg()
                     .bg(rgb(theme::bg_elevated()))
                     .child(
                         div()
