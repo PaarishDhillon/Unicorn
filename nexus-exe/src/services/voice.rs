@@ -102,6 +102,15 @@ pub enum VoiceCommand {
     },
     /// One relayed (relayed-over-socket) encoded screen frame for a watched user.
     RelayScreenFrame { user_id: String, data: Vec<u8> },
+    /// One relayed screen-audio chunk (system audio) for a watched user.
+    RelayScreenAudio {
+        user_id: String,
+        data: Vec<u8>,
+        codec_opus: bool,
+        sample_rate: u32,
+        channels: u16,
+    },
+    DropRelayScreenAudio { user_id: String },
     StartScreenShare {
         source_title: Option<String>,
         system_audio: bool,
@@ -140,6 +149,13 @@ pub enum VoiceEvent {
         user_id: String,
         stream_kind: String,
         transport: String,
+    },
+    /// One encoded system-audio frame to forward as relay:screen-audio.
+    RelayScreenAudioOut {
+        to_user_id: String,
+        data: Vec<u8>,
+        sample_rate: u32,
+        channels: u16,
     },
     /// One encoded access unit to forward as a relay:screen-frame.
     RelayFrameOut {
@@ -506,6 +522,9 @@ struct VoiceService {
     relay_speaking: HashMap<String, bool>,
     relay_logged: HashSet<String>,
     relay_screen_announced: HashSet<String>,
+    relay_screen_decoders: HashMap<String, (opus::Decoder, u32, u16)>,
+    relay_screen_producers: HashMap<String, ringbuf::HeapProd<f32>>,
+    relay_screen_audio_logged: HashSet<String>,
     relay_watchers: Arc<Mutex<HashSet<String>>>,
     screen_stop: Arc<AtomicBool>,
     screen_pump_handle: Option<tokio::task::AbortHandle>,
@@ -638,6 +657,9 @@ impl VoiceService {
             relay_speaking: HashMap::new(),
             relay_logged: HashSet::new(),
             relay_screen_announced: HashSet::new(),
+            relay_screen_decoders: HashMap::new(),
+            relay_screen_producers: HashMap::new(),
+            relay_screen_audio_logged: HashSet::new(),
             relay_watchers: Arc::new(Mutex::new(HashSet::new())),
             screen_stop: Arc::new(AtomicBool::new(false)),
             screen_pump_handle: None,
@@ -1191,6 +1213,8 @@ impl VoiceService {
                 }
             });
             let audio_writers = self.screen_audio_writers.clone();
+            let relay_watchers = self.relay_watchers.clone();
+            let relay_out = self.out.clone();
             let handle = tokio::spawn(async move {
                 let mut encoder =
                     match opus::Encoder::new(48_000, opus::Channels::Stereo, opus::Application::Voip) {
@@ -1212,6 +1236,21 @@ impl VoiceService {
                     frames_sent += 1;
                     if frames_sent == 1 {
                         voice_log(&format!("sysaudio first frame encoded bytes={n}"));
+                    }
+                    // Relay fan-out for watchers without a direct connection.
+                    {
+                        let watchers: Vec<String> = {
+                            let set = relay_watchers.lock().unwrap();
+                            set.iter().cloned().collect()
+                        };
+                        for watcher in watchers {
+                            let _ = relay_out.send(VoiceEvent::RelayScreenAudioOut {
+                                to_user_id: watcher,
+                                data: encoded.clone(),
+                                sample_rate: 48_000,
+                                channels: 2,
+                            });
+                        }
                     }
                     let mut sample = Sample::new(Instant::now());
                     sample.data = bytes::Bytes::copy_from_slice(&encoded);
@@ -1343,6 +1382,99 @@ impl VoiceService {
                 stream_kind: "voice".to_string(),
                 transport: "relay".to_string(),
             });
+        }
+    }
+
+    fn handle_relay_screen_audio(
+        &mut self,
+        user_id: &str,
+        data: &[u8],
+        codec_opus: bool,
+        sample_rate: u32,
+        channels: u16,
+    ) {
+        let ch = (channels.max(1)) as usize;
+        let rate = if sample_rate == 0 { 48_000 } else { sample_rate };
+        let mono_src: Vec<f32> = if codec_opus {
+            let need_new = self
+                .relay_screen_decoders
+                .get(user_id)
+                .map(|(_, r, c)| *r != rate || *c != channels)
+                .unwrap_or(true);
+            if need_new {
+                let decoder = if ch >= 2 {
+                    opus::Decoder::new(rate, opus::Channels::Stereo)
+                } else {
+                    opus::Decoder::new(rate, opus::Channels::Mono)
+                };
+                match decoder {
+                    Ok(d) => {
+                        self.relay_screen_decoders
+                            .insert(user_id.to_string(), (d, rate, channels));
+                    }
+                    Err(e) => {
+                        voice_log(&format!("[screen:{user_id}] relay audio decoder failed: {e:?}"));
+                        return;
+                    }
+                }
+            }
+            let mut pcm = vec![0f32; 960 * ch];
+            let decoded = match self.relay_screen_decoders.get_mut(user_id) {
+                Some((decoder, _, _)) => decoder.decode_float(data, &mut pcm, false),
+                None => return,
+            };
+            let Ok(n) = decoded else { return };
+            let frames = n.min(960);
+            (0..frames)
+                .map(|i| {
+                    let mut sum = 0f32;
+                    for c in 0..ch {
+                        sum += pcm[i * ch + c];
+                    }
+                    sum / ch as f32
+                })
+                .collect()
+        } else {
+            // PCM fallback: little-endian i16 at the given rate/channels.
+            let frame_bytes = 2 * ch;
+            let frames = data.len() / frame_bytes.max(1);
+            (0..frames)
+                .map(|i| {
+                    let mut sum = 0f32;
+                    for c in 0..ch {
+                        let o = (i * ch + c) * 2;
+                        sum += i16::from_le_bytes([data[o], data[o + 1]]) as f32 / 32768.0;
+                    }
+                    sum / ch as f32
+                })
+                .collect()
+        };
+        if mono_src.is_empty() {
+            return;
+        }
+        let frames = mono_src.len();
+        let mono48: Vec<f32> = if rate == 48_000 {
+            mono_src
+        } else {
+            let out_len = (frames as u64 * 48_000 / rate as u64) as usize;
+            (0..out_len)
+                .map(|i| mono_src[(i as u64 * rate as u64 / 48_000) as usize])
+                .collect()
+        };
+        let mixer_key = format!("screen-audio:{user_id}");
+        if !self.relay_screen_producers.contains_key(user_id) {
+            let (producer, consumer) = HeapRb::<f32>::new(48_000 * 2).split();
+            self.mixer.lock().unwrap().insert(mixer_key.clone(), consumer);
+            self.relay_screen_producers.insert(user_id.to_string(), producer);
+        }
+        if let Some(prod) = self.relay_screen_producers.get_mut(user_id) {
+            prod.push_slice(&mono48);
+        }
+        if self.relay_screen_audio_logged.insert(user_id.to_string()) {
+            voice_log(&format!(
+                "[screen:{user_id}] relay screen-audio first frame bytes={} rate={rate} ch={ch} opus={codec_opus}",
+                data.len()
+            ));
         }
     }
 
@@ -1714,6 +1846,9 @@ impl VoiceService {
         self.mixer.lock().unwrap().clear();
         self.pending_ice_unknown.clear();
         self.relay_decoders.clear();
+        self.relay_screen_decoders.clear();
+        self.relay_screen_producers.clear();
+        self.relay_screen_audio_logged.clear();
         self.relay_producers.clear();
         self.relay_speaking.clear();
         self.relay_logged.clear();
@@ -2287,6 +2422,31 @@ async fn run_loop(
             VoiceCommand::ScreenWatcherLeft { user_id } => {
                 voice_log(&format!("screen watcher left: {user_id}"));
                 service.close_screen_peer(&user_id).await;
+            }
+            VoiceCommand::RelayScreenAudio {
+                user_id,
+                data,
+                codec_opus,
+                sample_rate,
+                channels,
+            } => {
+                service.handle_relay_screen_audio(
+                    &user_id,
+                    &data,
+                    codec_opus,
+                    sample_rate,
+                    channels,
+                );
+            }
+            VoiceCommand::DropRelayScreenAudio { user_id } => {
+                service.relay_screen_decoders.remove(&user_id);
+                service.relay_screen_producers.remove(&user_id);
+                service.relay_screen_audio_logged.remove(&user_id);
+                service
+                    .mixer
+                    .lock()
+                    .unwrap()
+                    .remove(&format!("screen-audio:{user_id}"));
             }
             VoiceCommand::RelayWatcherJoined { user_id } => {
                 voice_log(&format!("relay watcher joined: {user_id}"));

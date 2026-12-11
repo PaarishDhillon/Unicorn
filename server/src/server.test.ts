@@ -1098,4 +1098,57 @@ test('Unicorn server REST + DB + rooms integration', async (t) => {
     relayHostWs.close();
     relayOutWs.close();
   }
+
+  // 27. Plain-WS relay screen-audio: ws->ws base64 round-trip + ws->socket.io binary
+  const audioHostWs = await wsConnect(hostData.token);
+  const audioOutWs = await wsConnect(outsider.token);
+  const { io: ioClient2 } = await import('socket.io-client');
+  const outSocket = ioClient2(`http://127.0.0.1:${port}`, {
+    auth: { token: outsider.token },
+    transports: ['websocket']
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      outSocket.on('connect', () => resolve());
+      outSocket.on('connect_error', (err: Error) => reject(err));
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const aj1: any = await wsRequest(audioHostWs, 'voice:join', loungeBId, 'aj-1');
+    assert.equal(aj1.ok, true);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const aj2: any = await wsRequest(audioOutWs, 'voice:join', loungeBId, 'aj-2');
+    assert.equal(aj2.ok, true);
+
+    const opusBytes = Buffer.from([0xfc, 0x9a, 0x11, 0x22, 200, 255, 0, 7]);
+    const audioPromise = wsNextEvent(audioOutWs, 'relay:screen-audio');
+    const audioSioPromise = new Promise<any>((resolve) => outSocket.once('relay:screen-audio', resolve));
+    audioHostWs.send(
+      JSON.stringify({
+        event: 'relay:screen-audio',
+        payload: {
+          toUserId: outsider.user.id,
+          channelId: loungeBId,
+          pcm: opusBytes.toString('base64'),
+          sampleRate: 48000,
+          channels: 2,
+          codec: 'opus',
+          timestamp: 99
+        }
+      })
+    );
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const relayAudio: any = await audioPromise;
+    assert.equal(relayAudio.fromUserId, hostData.user.id);
+    assert.equal(relayAudio.codec, 'opus');
+    assert.equal(relayAudio.sampleRate, 48000);
+    assert.deepEqual(Buffer.from(relayAudio.pcm, 'base64'), opusBytes);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const sioAudio: any = await audioSioPromise;
+    assert.equal(sioAudio.fromUserId, hostData.user.id);
+    assert.deepEqual(Buffer.from(sioAudio.pcm), opusBytes);
+  } finally {
+    outSocket.disconnect();
+    audioHostWs.close();
+    audioOutWs.close();
+  }
 });

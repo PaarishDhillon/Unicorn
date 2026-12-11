@@ -1631,6 +1631,54 @@ impl RootView {
                     }
                 }
             }
+            "relay:screen-audio" => {
+                let from = payload
+                    .get("fromUserId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if !from.is_empty() && self.watched_users.iter().any(|u| u == &from) {
+                    let p2p = self
+                        .peer_transports
+                        .get(&format!("screen:{from}"))
+                        .map(|s| s.as_str())
+                        == Some("p2p");
+                    if !p2p {
+                        let bytes = match payload.get("pcm") {
+                            Some(Value::String(b64)) => b64_decode(b64),
+                            Some(Value::Array(nums)) => Some(
+                                nums.iter()
+                                    .map(|n| n.as_u64().unwrap_or(0) as u8)
+                                    .collect::<Vec<u8>>(),
+                            ),
+                            _ => None,
+                        };
+                        if let Some(bytes) = bytes {
+                            let codec = payload
+                                .get("codec")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("opus");
+                            let sample_rate = payload
+                                .get("sampleRate")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(48_000) as u32;
+                            let channels = payload
+                                .get("channels")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(2) as u16;
+                            if let Some(tx) = &self.voice_tx {
+                                let _ = tx.send(VoiceCommand::RelayScreenAudio {
+                                    user_id: from.clone(),
+                                    data: bytes,
+                                    codec_opus: codec != "pcm",
+                                    sample_rate,
+                                    channels,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
             "relay:screen-frame" => {
                 let from = payload
                     .get("fromUserId")
@@ -2136,6 +2184,28 @@ impl RootView {
                         return;
                     }
                     self.last_frame_notify_ms = now;
+                }
+            }
+            VoiceEvent::RelayScreenAudioOut {
+                to_user_id,
+                data,
+                sample_rate,
+                channels,
+            } => {
+                if let Some(cid) = self.voice_channel_id.clone() {
+                    self.send_ws(
+                        "relay:screen-audio",
+                        json!({
+                            "toUserId": to_user_id,
+                            "channelId": cid,
+                            "pcm": b64_encode(&data),
+                            "sampleRate": sample_rate,
+                            "channels": channels,
+                            "codec": "opus",
+                            "timestamp": now_ms()
+                        }),
+                        None,
+                    );
                 }
             }
             VoiceEvent::RelayFrameOut {
@@ -4033,6 +4103,11 @@ impl RootView {
     /// Remove a user from the watch list and refocus the theater. Does not
     /// send signaling — callers handle stream:unwatch / CloseScreenPeer.
     fn stop_watching_user(&mut self, uid: &str, cx: &mut Context<Self>) {
+        if let Some(tx) = &self.voice_tx {
+            let _ = tx.send(VoiceCommand::DropRelayScreenAudio {
+                user_id: uid.to_string(),
+            });
+        }
         self.watch_started_ms.remove(uid);
         self.relay_rx_counts.remove(uid);
         if self.relay_requested.remove(uid) {

@@ -109,6 +109,17 @@ export function attachSocketHandlers(
     return null;
   }
 
+  function publishRelayScreenAudioToUser(toUserId: string, payload: unknown) {
+    (io.to(`user:${toUserId}`) as unknown as { emit: (e: string, p: unknown) => void }).emit(
+      'relay:screen-audio',
+      payload
+    );
+    const p = payload as { pcm?: unknown };
+    const b64 = relayBinaryToBase64(p.pcm);
+    const wsPayload = b64 ? { ...(payload as Record<string, unknown>), pcm: b64 } : payload;
+    wsPublishToRoom(`user:${toUserId}`, 'relay:screen-audio', wsPayload);
+  }
+
   function publishRelayFrameToUser(toUserId: string, payload: unknown) {
     (io.to(`user:${toUserId}`) as unknown as { emit: (e: string, p: unknown) => void }).emit(
       'relay:screen-frame',
@@ -846,7 +857,7 @@ export function attachSocketHandlers(
     socket.on('relay:screen-audio', (payload) => {
       if (rooms.getUserVoiceChannel(user.id) !== payload.channelId) return;
       if (rooms.getUserVoiceChannel(payload.toUserId) !== payload.channelId) return;
-      io.to(`user:${payload.toUserId}`).emit('relay:screen-audio', {
+      publishRelayScreenAudioToUser(payload.toUserId, {
         ...payload,
         fromUserId: user.id
       });
@@ -1066,6 +1077,39 @@ export function attachSocketHandlers(
       };
       emitter.emit('relay:screen-frame', buf ? { ...relayPayload, data: buf } : relayPayload);
       wsPublishToUsers([toUserId], 'relay:screen-frame', relayPayload);
+      return;
+    }
+    if (event === 'relay:screen-audio') {
+      const p = (payload ?? {}) as {
+        channelId?: string;
+        toUserId?: string;
+        pcm?: unknown;
+      };
+      const channelId = p.channelId ?? '';
+      const toUserId = p.toUserId ?? '';
+      if (rooms.getUserVoiceChannel(user.id) !== channelId) return;
+      if (rooms.getUserVoiceChannel(toUserId) !== channelId) return;
+      const relayPayload = { ...(payload as Record<string, unknown>), fromUserId: user.id };
+      const buf =
+        typeof p.pcm === 'string'
+          ? Buffer.from(p.pcm, 'base64')
+          : Array.isArray(p.pcm)
+            ? Buffer.from(
+                (p.pcm as unknown[]).map((n) => (typeof n === 'number' ? n & 0xff : 0))
+              )
+            : null;
+      const emitter = io.to(`user:${toUserId}`) as unknown as {
+        emit: (e: string, p: unknown) => void;
+      };
+      emitter.emit(
+        'relay:screen-audio',
+        buf ? { ...relayPayload, pcm: buf } : relayPayload
+      );
+      wsPublishToUsers(
+        [toUserId],
+        'relay:screen-audio',
+        buf ? { ...relayPayload, pcm: buf.toString('base64') } : relayPayload
+      );
       return;
     }
     if (event === 'relay:voice') {
