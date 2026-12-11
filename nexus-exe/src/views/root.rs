@@ -98,6 +98,7 @@ pub struct RootView {
     search_results: Vec<MessageDto>,
     notifications_enabled: bool,
     members_online_only: bool,
+    show_members: bool,
     window_title_cache: String,
     confirm_delete_message: Option<String>,
     confirm_delete_channel: Option<String>,
@@ -361,6 +362,7 @@ impl RootView {
             search_results: Vec::new(),
             notifications_enabled: true,
             members_online_only: false,
+            show_members: true,
             window_title_cache: String::new(),
             confirm_delete_message: None,
             confirm_delete_channel: None,
@@ -3083,18 +3085,18 @@ impl RootView {
         // GPUI flex_1 scroll areas size to content and overflow the window,
         // so budget explicit heights from the viewport (minus titlebar).
         let viewport_h = window.viewport_size().height / window.scale_factor() - px(32.0);
-        let members_h = if self.show_friends || sorted_members.is_empty() {
-            px(0.0)
+        let right_w: f32 = if self.show_members && !self.show_friends {
+            232.0
         } else {
-            px(216.0)
+            0.0
         };
+        let members_list_h = (viewport_h - px(64.0)).max(px(120.0));
         let voice_bar_h = if self.voice_channel_id.is_some() {
             px(92.0)
         } else {
             px(0.0)
         };
-        let channels_h =
-            (viewport_h - px(48.0) - px(54.0) - members_h - voice_bar_h).max(px(120.0));
+        let channels_h = (viewport_h - px(48.0) - px(54.0) - voice_bar_h).max(px(120.0));
         let messages_h = (viewport_h
             - px(48.0)
             - px(96.0)
@@ -3108,7 +3110,8 @@ impl RootView {
         // pushed off-screen); pin its width from the viewport instead of
         // flex_1 basis sizing.
         let main_w =
-            (window.viewport_size().width / window.scale_factor() - px(312.0)).max(px(320.0));
+            (window.viewport_size().width / window.scale_factor() - px(312.0 + right_w))
+                .max(px(320.0));
 
         let has_incoming = self.friends.iter().any(|f| f.status == "pending_incoming");
         let has_outgoing = self.friends.iter().any(|f| f.status == "pending_outgoing");
@@ -4226,172 +4229,6 @@ impl RootView {
                                     }).unwrap_or_default()),
                             ),
                     )
-                    .when(!self.show_friends && !sorted_members.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .id("members-scroll")
-                                .flex_none()
-                                .h(px(216.0))
-                                .overflow_y_scroll()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .px_2()
-                                .py_2()
-                                .border_t_1()
-                                .border_color(rgb(0x1F2023))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .px_2()
-                                        .pb_1()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_color(rgb(theme::TEXT_FAINT))
-                                                .child(format!("MEMBERS — {}", sorted_members.len())),
-                                        )
-                                        .child(div().flex_1())
-                                        .child(
-                                            div()
-                                                .id("members-filter")
-                                                .rounded_full()
-                                                .px_2()
-                                                .py_0()
-                                                .text_xs()
-                                                .cursor_pointer()
-                                                .when(self.members_online_only, |b| {
-                                                    b.bg(rgb(theme::ACCENT))
-                                                        .text_color(gpui::white())
-                                                })
-                                                .when(!self.members_online_only, |b| {
-                                                    b.bg(rgb(theme::BG_MAIN))
-                                                        .text_color(rgb(theme::TEXT_FAINT))
-                                                })
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.members_online_only =
-                                                        !this.members_online_only;
-                                                    cx.notify();
-                                                }))
-                                                .child("Online only"),
-                                        ),
-                                )
-                                .children(sorted_members.iter().map(|member| {
-                                    let profile = member.clone();
-                                    let name_color = {
-                                        let detail = active_server;
-                                        if detail
-                                            .map(|s| s.server.owner_id == member.id)
-                                            .unwrap_or(false)
-                                        {
-                                            0xA5B4FC
-                                        } else if let Some(role) =
-                                            detail.and_then(|s| top_role(s, &member.id))
-                                        {
-                                            parse_hex_color(&role.color)
-                                        } else if member.presence == "offline"
-                                            || member.presence.is_empty()
-                                        {
-                                            theme::TEXT_FAINT
-                                        } else {
-                                            theme::TEXT_BODY
-                                        }
-                                    };
-                                    div()
-                                        .id(format!("member-{}", member.id))
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap_2()
-                                        .rounded_md()
-                                        .px_2()
-                                        .py_1()
-                                        .text_sm()
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(rgb(theme::BG_HOVER)))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.open_profile(profile.clone(), cx);
-                                        }))
-                                        .child(
-                                            div()
-                                                .size(px(24.0))
-                                                .flex_none()
-                                                .rounded_full()
-                                                .bg(rgb(parse_hex_color(&member.avatar_color)))
-                                                .overflow_hidden()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .text_xs()
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_color(gpui::white())
-                                                .child(
-                                                    if let Some(url) = member
-                                                        .avatar_url
-                                                        .as_ref()
-                                                        .filter(|u| !u.is_empty())
-                                                    {
-                                                        gpui::img(format!(
-                                                            "{}{}",
-                                                            self.base_url
-                                                                .trim_end_matches('/'),
-                                                            url
-                                                        ))
-                                                        .size_full()
-                                                        .into_any()
-                                                    } else {
-                                                        div()
-                                                            .child(
-                                                                member
-                                                                    .display_name
-                                                                    .chars()
-                                                                    .next()
-                                                                    .map(|c| c.to_string())
-                                                                    .unwrap_or_else(|| {
-                                                                        "?".to_string()
-                                                                    }),
-                                                            )
-                                                            .into_any()
-                                                    },
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .child(
-                                                    div()
-                                                        .truncate()
-                                                        .text_sm()
-                                                        .text_color(rgb(name_color))
-                                                        .child(member.display_name.clone()),
-                                                )
-                                                .when(!member.status_text.is_empty(), |d| {
-                                                    d.child(
-                                                        div()
-                                                            .truncate()
-                                                            .text_xs()
-                                                            .text_color(rgb(theme::TEXT_FAINT))
-                                                            .child(member.status_text.clone()),
-                                                    )
-                                                }),
-                                        )
-                                        .child(
-                                            div()
-                                                .size(px(8.0))
-                                                .flex_none()
-                                                .rounded_full()
-                                                .bg(rgb(presence_color(&member.presence))),
-                                        )
-                                })),
-                        )
-                    })
                     .when(self.voice_channel_id.is_some(), |d| {
                         d.child(
                             div()
@@ -4732,6 +4569,29 @@ impl RootView {
                                     }))
                                     .child("🔍"),
                             )
+                            .when(!self.show_friends, |d| {
+                                d.child(
+                                    div()
+                                        .id("nav-members")
+                                        .rounded_md()
+                                        .px_2()
+                                        .py_1()
+                                        .text_sm()
+                                        .cursor_pointer()
+                                        .when(self.show_members, |b| {
+                                            b.text_color(rgb(theme::TEXT_BODY))
+                                        })
+                                        .when(!self.show_members, |b| {
+                                            b.text_color(rgb(theme::TEXT_FAINT))
+                                        })
+                                        .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.show_members = !this.show_members;
+                                            cx.notify();
+                                        }))
+                                        .child("👥"),
+                                )
+                            })
                             .when(self.active_dm.is_some(), |d| {
                                 d.child(
                                     div()
@@ -5876,6 +5736,202 @@ impl RootView {
                                         )
                                     }),
                             ),
+                    )
+                    .when(
+                        self.show_members && !self.show_friends && active_server.is_some(),
+                        |d| {
+                            d.child(
+                                div()
+                                    .id("members-panel")
+                                    .w(px(232.0))
+                                    .flex_none()
+                                    .h_full()
+                                    .flex()
+                                    .flex_col()
+                                    .bg(rgb(theme::BG_SIDEBAR))
+                                    .border_l_1()
+                                    .border_color(rgb(0x1F2023))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .px_3()
+                                            .py_2()
+                                            .border_b_1()
+                                            .border_color(rgb(0x1F2023))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(rgb(theme::TEXT_FAINT))
+                                                    .child(format!(
+                                                        "MEMBERS — {}",
+                                                        sorted_members.len()
+                                                    )),
+                                            )
+                                            .child(div().flex_1())
+                                            .child(
+                                                div()
+                                                    .id("members-filter")
+                                                    .rounded_full()
+                                                    .px_2()
+                                                    .py_0()
+                                                    .text_xs()
+                                                    .cursor_pointer()
+                                                    .when(self.members_online_only, |b| {
+                                                        b.bg(rgb(theme::ACCENT))
+                                                            .text_color(gpui::white())
+                                                    })
+                                                    .when(!self.members_online_only, |b| {
+                                                        b.bg(rgb(theme::BG_MAIN))
+                                                            .text_color(rgb(theme::TEXT_FAINT))
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.members_online_only =
+                                                            !this.members_online_only;
+                                                        cx.notify();
+                                                    }))
+                                                    .child("Online only"),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("members-right-scroll")
+                                            .h(members_list_h)
+                                            .overflow_y_scroll()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            .px_2()
+                                            .py_2()
+                                            .children(sorted_members.iter().map(|member| {
+                                                let profile = member.clone();
+                                                let name_color = {
+                                                    let detail = active_server;
+                                                    if detail
+                                                        .map(|s| s.server.owner_id == member.id)
+                                                        .unwrap_or(false)
+                                                    {
+                                                        0xA5B4FC
+                                                    } else if let Some(role) = detail
+                                                        .and_then(|s| top_role(s, &member.id))
+                                                    {
+                                                        parse_hex_color(&role.color)
+                                                    } else if member.presence == "offline"
+                                                        || member.presence.is_empty()
+                                                    {
+                                                        theme::TEXT_FAINT
+                                                    } else {
+                                                        theme::TEXT_BODY
+                                                    }
+                                                };
+                                                div()
+                                                    .id(format!("member-{}", member.id))
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .rounded_md()
+                                                    .px_2()
+                                                    .py_1()
+                                                    .text_sm()
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.open_profile(profile.clone(), cx);
+                                                    }))
+                                                    .child(
+                                                        div()
+                                                            .size(px(32.0))
+                                                            .flex_none()
+                                                            .rounded_full()
+                                                            .overflow_hidden()
+                                                            .bg(rgb(parse_hex_color(
+                                                                &member.avatar_color,
+                                                            )))
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(gpui::white())
+                                                            .child(
+                                                                if let Some(url) = member
+                                                                    .avatar_url
+                                                                    .as_ref()
+                                                                    .filter(|u| !u.is_empty())
+                                                                {
+                                                                    gpui::img(format!(
+                                                                        "{}{}",
+                                                                        self.base_url
+                                                                            .trim_end_matches('/'),
+                                                                        url
+                                                                    ))
+                                                                    .size_full()
+                                                                    .into_any()
+                                                                } else {
+                                                                    div()
+                                                                        .child(
+                                                                            member
+                                                                                .display_name
+                                                                                .chars()
+                                                                                .next()
+                                                                                .map(|c| c.to_string())
+                                                                                .unwrap_or_else(|| {
+                                                                                    "?".to_string()
+                                                                                }),
+                                                                        )
+                                                                        .into_any()
+                                                                },
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .child(
+                                                                div()
+                                                                    .truncate()
+                                                                    .text_sm()
+                                                                    .text_color(rgb(name_color))
+                                                                    .child(member.display_name.clone()),
+                                                            )
+                                                            .when(
+                                                                !member.status_text.is_empty(),
+                                                                |c| {
+                                                                    c.child(
+                                                                        div()
+                                                                            .truncate()
+                                                                            .text_xs()
+                                                                            .text_color(rgb(
+                                                                                theme::TEXT_FAINT,
+                                                                            ))
+                                                                            .child(
+                                                                                member
+                                                                                    .status_text
+                                                                                    .clone(),
+                                                                            ),
+                                                                    )
+                                                                },
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .size(px(8.0))
+                                                            .flex_none()
+                                                            .rounded_full()
+                                                            .bg(rgb(presence_color(
+                                                                &member.presence,
+                                                            ))),
+                                                    )
+                                            })),
+                                    ),
+                            )
+                        },
                     ),
             )
     }
@@ -5916,6 +5972,11 @@ impl gpui::Render for RootView {
             .id("app")
             .size_full()
             .font_family(theme::FONT_FAMILY)
+            .on_key_down(cx.listener(|_this, event: &gpui::KeyDownEvent, window, _cx| {
+                if event.keystroke.key == "f11" {
+                    window.toggle_fullscreen();
+                }
+            }))
             .when(self.screen == Screen::Connect, |d| d.child(self.connect.clone()))
             .when(self.screen == Screen::Workspace, |d| {
                 d.child(self.render_workspace(cx, window))
