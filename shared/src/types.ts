@@ -290,6 +290,8 @@ export interface RelayScreenFramePayload {
   toUserId: string;
   fromUserId?: string;
   channelId: string;
+  /** Which publish kind this frame belongs to (default screen). */
+  streamKind?: 'screen' | 'camera';
   kind: 'key' | 'delta';
   timestamp: number;
   width: number;
@@ -303,6 +305,7 @@ export interface RelayScreenAckPayload {
   toUserId: string;
   fromUserId?: string;
   channelId: string;
+  streamKind?: 'screen' | 'camera';
   timestamp: number;
   seq?: number;
   needsKeyframe?: boolean;

@@ -183,6 +183,8 @@ export class UnicornPeerManager {
   private relayRxFrameCounts = new Map<string, number>();
   private relaySender: RelayScreenSender | null = null;
   private relayReceivers = new Map<string, RelayScreenReceiver>();
+  private relayCameraReceivers = new Map<string, RelayScreenReceiver>();
+  private relayKind: 'screen' | 'camera' = 'screen';
 
   private statsTimer: number | null = null;
   private onRemoteScreensChange: ((streams: Map<string, MediaStream>) => void) | null = null;
@@ -545,6 +547,8 @@ export class UnicornPeerManager {
     }
     this.relayReceivers.get(remoteUserId)?.stop();
     this.relayReceivers.delete(remoteUserId);
+    this.relayCameraReceivers.get(remoteUserId)?.stop();
+    this.relayCameraReceivers.delete(remoteUserId);
     audioEngine.detachRemoteVoice(remoteUserId);
     audioEngine.clearRelayPlayback(`screen:${remoteUserId}`);
 
@@ -580,6 +584,10 @@ export class UnicornPeerManager {
       rx.stop();
     }
     this.relayReceivers.clear();
+    for (const rx of this.relayCameraReceivers.values()) {
+      rx.stop();
+    }
+    this.relayCameraReceivers.clear();
     audioEngine.detachAllRemoteVoices();
     this.remoteScreenStreams.clear();
     this.remoteCameraStreams.clear();
@@ -752,7 +760,9 @@ export class UnicornPeerManager {
   }
 
   handleRelayScreenRequest(payload: { fromUserId: string; active: boolean }): void {
-    if (!this.localScreenStream || !this.currentChannelId) return;
+    const relayStream = this.localScreenStream ?? this.localCameraStream;
+    if (!relayStream || !this.currentChannelId) return;
+    this.relayKind = this.localScreenStream ? 'screen' : 'camera';
     if (payload.active) {
       this.relayScreenWatchers.add(payload.fromUserId);
       if (!this.relayAckStates.has(payload.fromUserId)) {
@@ -768,7 +778,7 @@ export class UnicornPeerManager {
 
       if (!this.relaySender) {
         this.relaySender = new RelayScreenSender({
-          stream: this.localScreenStream,
+          stream: relayStream,
           config: this.activeStreamConfig,
           canSendFrame: () => this.evaluateRelayFlowState().canSend,
           getCongestionState: () => this.evaluateRelayFlowState().congestion,
@@ -790,6 +800,7 @@ export class UnicornPeerManager {
               emitSock.emit('relay:screen-frame', {
                 toUserId: watcherId,
                 channelId: this.currentChannelId,
+                streamKind: this.relayKind,
                 ...frame
               });
             }
@@ -847,10 +858,12 @@ export class UnicornPeerManager {
 
   handleRelayScreenFrame(payload: RelayScreenFramePayload & { fromUserId: string }): void {
     this.clearWatchSafetyTimer(payload.fromUserId);
-    const key = this.slotKey('screen', payload.fromUserId, 'in');
+    const isCamera = payload.streamKind === 'camera';
+    const key = this.slotKey(isCamera ? 'camera' : 'screen', payload.fromUserId, 'in');
     if (this.peerStatus.get(key) === 'p2p') return;
 
-    let rx = this.relayReceivers.get(payload.fromUserId);
+    const receivers = isCamera ? this.relayCameraReceivers : this.relayReceivers;
+    let rx = receivers.get(payload.fromUserId);
     if (!rx) {
       rx = new RelayScreenReceiver({
         onNeedKeyframe: () => {
@@ -858,15 +871,21 @@ export class UnicornPeerManager {
             this.socket.emit('relay:screen-ack', {
               toUserId: payload.fromUserId,
               channelId: this.currentChannelId,
+              ...(isCamera ? { streamKind: 'camera' as const } : {}),
               timestamp: Date.now(),
               needsKeyframe: true
             });
           }
         }
       });
-      this.relayReceivers.set(payload.fromUserId, rx);
-      this.remoteScreenStreams.set(payload.fromUserId, rx.stream);
-      this.onRemoteScreensChange?.(new Map(this.remoteScreenStreams));
+      receivers.set(payload.fromUserId, rx);
+      if (isCamera) {
+        this.remoteCameraStreams.set(payload.fromUserId, rx.stream);
+        this.onRemoteCamerasChange?.(new Map(this.remoteCameraStreams));
+      } else {
+        this.remoteScreenStreams.set(payload.fromUserId, rx.stream);
+        this.onRemoteScreensChange?.(new Map(this.remoteScreenStreams));
+      }
       this.setSlotStatus(key, 'relay');
     }
 
@@ -890,6 +909,7 @@ export class UnicornPeerManager {
       this.socket.emit('relay:screen-ack', {
         toUserId: payload.fromUserId,
         channelId: this.currentChannelId,
+        ...(isCamera ? { streamKind: 'camera' as const } : {}),
         timestamp: payload.timestamp,
         seq: payload.seq
       });
@@ -990,7 +1010,7 @@ export class UnicornPeerManager {
 
       if (kind === 'voice') {
         this.enableVoiceRelayFor(remoteUserId);
-      } else if (key.startsWith('screen:in:') && this.socket) {
+      } else if ((key.startsWith('screen:in:') || key.startsWith('camera:in:')) && this.socket) {
         this.setSlotStatus(key, 'relay');
         this.socket.emit('relay:screen-request', {
           streamerUserId: remoteUserId,
@@ -1025,6 +1045,14 @@ export class UnicornPeerManager {
           this.relayReceivers.get(remoteUserId)?.stop();
           this.relayReceivers.delete(remoteUserId);
           audioEngine.clearRelayPlayback(`screen:${remoteUserId}`);
+        } else if (key.startsWith('camera:in:') && this.relayCameraReceivers.has(remoteUserId)) {
+          this.socket?.emit('relay:screen-request', {
+            streamerUserId: remoteUserId,
+            channelId,
+            active: false
+          });
+          this.relayCameraReceivers.get(remoteUserId)?.stop();
+          this.relayCameraReceivers.delete(remoteUserId);
         }
       } else if (state === 'disconnected') {
         if (slot.disconnectTimer === null) {
