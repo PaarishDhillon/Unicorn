@@ -563,6 +563,13 @@ export function SettingsModal() {
                     Friends on your Wi-Fi/LAN or Tailscale mesh can paste any address below into Chrome,
                     Edge, or the Unicorn Desktop App to join free with P2P WebRTC media.
                   </p>
+                  <p className="mt-2 text-xs text-[var(--nx-text-muted)]">
+                    {serverNetworkInfo?.iceServers?.length
+                      ? `Server ICE relay configured: ${serverNetworkInfo.iceServers
+                          .flatMap((s) => s.urls)
+                          .join(', ')} — direct calls will use it across NATs.`
+                      : 'Server TURN relay: not configured on this host — cross-NAT calls use the built-in relay fallback. Hosts can set UNICORN_TURN_URL / UNICORN_TURN_USERNAME / UNICORN_TURN_CREDENTIAL (e.g. coturn) to enable direct relaying.'}
+                  </p>
                   <div className="mt-3 space-y-2">
                     {serverNetworkInfo?.urls.map((entry) => (
                       <div

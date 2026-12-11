@@ -5984,6 +5984,24 @@ impl RootView {
                                             .text_color(rgb(theme::text_muted()))
                                             .child("Friends on your Wi-Fi/LAN or Tailscale mesh can paste any address below into Chrome, Edge, or the Unicorn Desktop App to join free with P2P WebRTC media."),
                                     )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(theme::text_muted()))
+                                            .child(if self.server_ice.is_empty() {
+                                                "Server TURN relay: not configured on this host — cross-NAT calls use the built-in relay fallback. Hosts can set UNICORN_TURN_URL / UNICORN_TURN_USERNAME / UNICORN_TURN_CREDENTIAL (e.g. coturn) to enable direct relaying."
+                                                    .to_string()
+                                            } else {
+                                                format!(
+                                                    "Server ICE relay configured: {} — direct calls will use it across NATs.",
+                                                    self.server_ice
+                                                        .iter()
+                                                        .flat_map(|s| s.urls.iter().cloned())
+                                                        .collect::<Vec<_>>()
+                                                        .join(", ")
+                                                )
+                                            }),
+                                    )
                                     .when(self.server_urls.is_empty(), |d| {
                                         d.child(
                                             div()
@@ -7929,6 +7947,24 @@ impl RootView {
                     .get(&p.user_id)
                     .map(|img| format!("{}x{}", img.size(0).width.0, img.size(0).height.0))
                     .unwrap_or_else(|| "…".to_string());
+                let fps_now = self
+                    .stream_frame_stamps
+                    .get(&p.user_id)
+                    .map(|stamps| {
+                        let now = now_ms();
+                        stamps.iter().filter(|t| now - **t <= 1_000).count()
+                    })
+                    .unwrap_or(0);
+                let stats_line = {
+                    let mut parts = vec![format!("🔴 LIVE • {res}")];
+                    if fps_now > 0 {
+                        parts.push(format!("{fps_now} FPS"));
+                    }
+                    if let Some(kbps) = self.stream_bitrates.get(&p.user_id) {
+                        parts.push(format!("{:.1} Mbps", *kbps as f32 / 1000.0));
+                    }
+                    parts.join(" • ")
+                };
                 let profile = p.user.clone();
                 div()
                     .id(format!("stream-card-{uid}"))
@@ -8006,7 +8042,7 @@ impl RootView {
                                         div()
                                             .text_xs()
                                             .text_color(rgb(theme::text_faint()))
-                                            .child(format!("🔴 LIVE • {res}")),
+                                            .child(stats_line.clone()),
                                     ),
                             ),
                     )
