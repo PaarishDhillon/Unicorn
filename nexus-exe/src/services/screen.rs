@@ -583,10 +583,12 @@ impl H264Encoder {
             drop(std::mem::ManuallyDrop::into_inner(taken));
             match result {
                 Ok(()) => {
-                    if status & 1 == 0 {
-                        // No sample ready this call; treat as drained.
-                        break;
-                    }
+                    // S_OK means a sample WAS produced into out_sample.
+                    // dwStatus bit0 (MFT_OUTPUT_DATA_BUFFER_INCOMPLETE) means
+                    // more output is already queued; status==0 is a complete
+                    // sample. (Previously inverted: complete samples were
+                    // discarded and the encoder appeared to emit nothing.)
+                    let incomplete = status & 1 != 0;
                     let buffer = match self.out_sample.ConvertToContiguousBuffer() {
                         Ok(b) => b,
                         Err(e) => return Err(mf_err("out ConvertToContiguousBuffer", e)),
@@ -612,7 +614,10 @@ impl H264Encoder {
                     if !data.is_empty() {
                         outputs.push(data);
                     }
-                    // Loop again: more output may already be queued.
+                    if !incomplete {
+                        break;
+                    }
+                    // Incomplete: loop again for queued output.
                 }
                 Err(e) => {
                     if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT {
@@ -903,9 +908,11 @@ impl H264Decoder {
                 drop(std::mem::ManuallyDrop::into_inner(taken));
                 match result {
                     Ok(()) => {
-                        if status & 1 == 0 {
-                            break;
-                        }
+                        // S_OK = a frame was produced. Bit0 (INCOMPLETE)
+                        // means more frames are queued; status==0 is one
+                        // complete frame. (Previously inverted, discarding
+                        // every decoded frame.)
+                        let incomplete = status & 1 != 0;
                         if status & 256 != 0 {
                             // Format change: reconfigure output type.
                             if let Err(e) = self.reconfigure_output() {
@@ -943,9 +950,19 @@ impl H264Decoder {
                             height: fh,
                             rgba,
                         });
+                        if !incomplete {
+                            break;
+                        }
                     }
                     Err(e) => {
                         if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT {
+                            break;
+                        }
+                        if e.code() == windows::core::HRESULT(0xC00D6D61u32 as i32) {
+                            // MF_E_STREAM_CHANGED: renegotiate the output
+                            // type from the stream. Break: the next decode()
+                            // re-drains with the freshly configured sample.
+                            self.reconfigure_output()?;
                             break;
                         }
                         return Err(mf_err("decoder ProcessOutput", e));
@@ -973,6 +990,80 @@ impl Drop for H264Decoder {
                 .ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
             let _ = MFShutdown();
         }
+    }
+}
+
+#[cfg(test)]
+mod encoder_tests {
+    use super::*;
+
+    fn nal_types(data: &[u8]) -> Vec<u8> {
+        let mut types = Vec::new();
+        let mut i = 0;
+        while i + 3 < data.len() {
+            let sc = if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+                3
+            } else if i + 4 <= data.len()
+                && data[i] == 0
+                && data[i + 1] == 0
+                && data[i + 2] == 0
+                && data[i + 3] == 1
+            {
+                4
+            } else {
+                i += 1;
+                continue;
+            };
+            if i + sc < data.len() {
+                types.push(data[i + sc] & 0x1F);
+            }
+            i += sc + 1;
+        }
+        types
+    }
+
+    fn gray_nv12(w: u32, h: u32) -> Vec<u8> {
+        let mut nv12 = vec![128u8; (w * h * 3 / 2) as usize];
+        for i in 0..(w * h) as usize {
+            nv12[i] = 90;
+        }
+        nv12
+    }
+
+    #[test]
+    fn encoder_emits_sps_pps_before_idr() {
+        let (w, h) = (320u32, 240u32);
+        let mut enc = H264Encoder::new(w, h, 30, 2000).expect("encoder create");
+        let nv12 = gray_nv12(w, h);
+        let mut all: Vec<Vec<u8>> = Vec::new();
+        // MF encoders buffer ~17 frames before first output; feed 60.
+        for f in 0..60 {
+            all.extend(enc.encode(&nv12, f * 333_333).expect("encode"));
+        }
+        assert!(!all.is_empty(), "encoder produced no output in 60 frames");
+        let all_types: Vec<u8> = nal_types(&all.concat());
+        assert!(
+            all_types.contains(&7) && all_types.contains(&8) && all_types.contains(&5),
+            "missing SPS/PPS/IDR in encoder output, NAL types: {all_types:?}"
+        );
+    }
+
+    #[test]
+    fn encoder_decoder_round_trip() {
+        let (w, h) = (320u32, 240u32);
+        let mut enc = H264Encoder::new(w, h, 30, 2000).expect("encoder create");
+        let mut dec = H264Decoder::new().expect("decoder create");
+        let nv12 = gray_nv12(w, h);
+        let mut decoded_any = false;
+        for f in 0..60 {
+            for au in enc.encode(&nv12, f * 333_333).expect("encode") {
+                let frames = dec.decode(&au).expect("decode");
+                if !frames.is_empty() {
+                    decoded_any = true;
+                }
+            }
+        }
+        assert!(decoded_any, "decoder produced no frames from encoder output");
     }
 }
 
