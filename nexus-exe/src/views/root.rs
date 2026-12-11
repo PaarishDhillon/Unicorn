@@ -203,6 +203,8 @@ pub struct RootView {
     mention_selected: usize,
     mention_last_query: String,
     mention_counts: HashMap<String, u32>,
+    input_devices_open: bool,
+    output_devices_open: bool,
     pins_list: Vec<MessageDto>,
     pending_jump: Option<(String, i64, u32)>,
     composer_drafts: HashMap<String, String>,
@@ -1071,6 +1073,8 @@ impl RootView {
             mention_selected: 0,
             mention_last_query: String::new(),
             mention_counts: HashMap::new(),
+            input_devices_open: false,
+            output_devices_open: false,
             pins_list: Vec::new(),
             pending_jump: None,
             composer_drafts: HashMap::new(),
@@ -3118,66 +3122,133 @@ impl RootView {
         let mut rows: Vec<(String, String)> =
             vec![(String::new(), "System Default".to_string())];
         rows.extend(devices.iter().map(|d| (d.clone(), d.clone())));
+        let is_open = if input {
+            self.input_devices_open
+        } else {
+            self.output_devices_open
+        };
+        let selected_label = rows
+            .iter()
+            .find(|(v, _)| v == selected)
+            .map(|(_, l)| l.clone())
+            .unwrap_or_else(|| "System Default".to_string());
         div()
-            .id(if input {
-                "input-devices"
-            } else {
-                "output-devices"
-            })
             .flex()
-            .flex_row()
-            .flex_wrap()
+            .flex_col()
             .gap_2()
-            .children(rows.into_iter().enumerate().map(|(i, (value, label))| {
-                let is_selected = value == selected;
-                let value2 = value.clone();
+            .child(
                 div()
-                    .id(format!(
-                        "{}-device-{i}",
-                        if input { "input" } else { "output" }
-                    ))
-                    .flex_none()
-                    .rounded_full()
-                    .border_1()
-                    .when(is_selected, |b| {
-                        b.border_color(rgb(theme::accent()))
-                            .bg(rgb(theme::accent()))
-                            .text_color(gpui::white())
-                    })
-                    .when(!is_selected, |b| {
-                        b.border_color(rgb(theme::bg_active()))
-                            .bg(rgb(theme::bg_main()))
-                            .text_color(rgb(theme::text_muted()))
-                            .hover(|s| {
-                                s.bg(rgb(theme::bg_hover()))
-                                    .text_color(rgb(theme::text_body()))
-                            })
-                    })
-                    .px_3()
-                    .py_1()
-                    .text_xs()
-                    .font_weight(if is_selected {
-                        FontWeight::SEMIBOLD
+                    .id(if input {
+                        "input-device-dropdown"
                     } else {
-                        FontWeight::NORMAL
+                        "output-device-dropdown"
                     })
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(rgb(theme::bg_active()))
+                    .bg(rgb(theme::bg_main()))
+                    .px_3()
+                    .py_2()
                     .cursor_pointer()
+                    .hover(|s| s.bg(rgb(theme::bg_hover())))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if input {
-                            this.local_settings.input_device = value2.clone();
+                            this.input_devices_open = !this.input_devices_open;
+                            this.output_devices_open = false;
                         } else {
-                            this.local_settings.output_device = value2.clone();
+                            this.output_devices_open = !this.output_devices_open;
+                            this.input_devices_open = false;
                         }
-                        this.persist_local_settings();
-                        this.apply_voice_settings();
                         cx.notify();
                     }))
-                    .child(if is_selected {
-                        format!("✓ {label}")
-                    } else {
-                        label
-                    })
-            }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .text_color(rgb(theme::text_body()))
+                            .child(selected_label),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(rgb(theme::text_faint()))
+                            .child(if is_open { "▴" } else { "▾" }),
+                    ),
+            )
+            .when(is_open, |d| {
+                d.child(
+                    div()
+                        .id(if input {
+                            "input-devices-list"
+                        } else {
+                            "output-devices-list"
+                        })
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_2()
+                        .children(rows.into_iter().enumerate().map(|(i, (value, label))| {
+                            let is_selected = value == selected;
+                            let value2 = value.clone();
+                            div()
+                                .id(format!(
+                                    "{}-device-{i}",
+                                    if input { "input" } else { "output" }
+                                ))
+                                .flex_none()
+                                .rounded_full()
+                                .border_1()
+                                .when(is_selected, |b| {
+                                    b.border_color(rgb(theme::accent()))
+                                        .bg(rgb(theme::accent()))
+                                        .text_color(gpui::white())
+                                })
+                                .when(!is_selected, |b| {
+                                    b.border_color(rgb(theme::bg_active()))
+                                        .bg(rgb(theme::bg_main()))
+                                        .text_color(rgb(theme::text_muted()))
+                                        .hover(|s| {
+                                            s.bg(rgb(theme::bg_hover()))
+                                                .text_color(rgb(theme::text_body()))
+                                        })
+                                })
+                                .px_3()
+                                .py_1()
+                                .text_xs()
+                                .font_weight(if is_selected {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if input {
+                                        this.local_settings.input_device = value2.clone();
+                                        this.input_devices_open = false;
+                                    } else {
+                                        this.local_settings.output_device = value2.clone();
+                                        this.output_devices_open = false;
+                                    }
+                                    this.persist_local_settings();
+                                    this.apply_voice_settings();
+                                    cx.notify();
+                                }))
+                                .child(if is_selected {
+                                    format!("✓ {label}")
+                                } else {
+                                    label
+                                })
+                        })),
+                )
+            })
     }
 
     fn save_ice_settings(&mut self, cx: &mut Context<Self>) {
@@ -6747,7 +6818,7 @@ impl RootView {
                                 .child(self.settings_tab_button(cx, "profile", "👤  My Profile"))
                                 .child(self.settings_tab_button(cx, "appearance", "🎨  Appearance"))
                                 .child(self.settings_tab_button(cx, "voice", "🎙  Voice & Audio"))
-                                .child(self.settings_tab_button(cx, "stream", "🖥  60 FPS Stream"))
+                                .child(self.settings_tab_button(cx, "stream", "🖥  Stream"))
                                 .child(self.settings_tab_button(cx, "network", "🌐  Host & Network"))
                                 .child(div().flex_1())
                                 .child(
@@ -7600,44 +7671,116 @@ impl RootView {
                     .child(
                         div()
                             .id("golive-source-scroll")
-                            .max_h(px(118.0))
+                            .max_h(px(252.0))
                             .overflow_y_scroll()
                             .flex()
                             .flex_row()
                             .flex_wrap()
                             .gap_2()
-                            .child(self.settings_chip(
-                                cx,
-                                "golive-source-monitor".to_string(),
-                                "🖥 Primary Display".to_string(),
-                                self.golive_source.is_none(),
-                                move |this, cx| {
-                                    this.golive_source = None;
-                                    cx.notify();
-                                },
-                            ))
+                            .child(
+                                div()
+                                    .id("golive-source-monitor")
+                                    .w(px(200.0))
+                                    .flex_none()
+                                    .rounded_xl()
+                                    .border_2()
+                                    .when(self.golive_source.is_none(), |b| {
+                                        b.border_color(rgb(theme::horn_gold()))
+                                            .bg(rgb(theme::bg_active()))
+                                    })
+                                    .when(self.golive_source.is_some(), |b| {
+                                        b.border_color(rgb(theme::bg_active()))
+                                            .bg(rgb(theme::bg_main()))
+                                    })
+                                    .p_3()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(theme::bg_hover())))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.golive_source = None;
+                                        cx.notify();
+                                    }))
+                                    .child(div().text_size(px(26.0)).child("🖥️"))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(theme::text_body()))
+                                            .child("Primary Display"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(theme::text_faint()))
+                                            .child("Entire screen"),
+                                    ),
+                            )
                             .children(self.golive_windows.iter().take(12).map(|title| {
                                 let title = title.clone();
-                                self.settings_chip(
-                                    cx,
-                                    format!("golive-source-{title}"),
-                                    format!("🪟 {}", {
-                                        let t = title.as_str();
-                                        if t.chars().count() > 34 {
-                                            format!("{}…", t.chars().take(33).collect::<String>())
-                                        } else {
-                                            t.to_string()
-                                        }
-                                    }),
-                                    self.golive_source.as_deref() == Some(title.as_str()),
-                                    {
+                                let selected =
+                                    self.golive_source.as_deref() == Some(title.as_str());
+                                let initial = title
+                                    .chars()
+                                    .next()
+                                    .map(|c| c.to_uppercase().collect::<String>())
+                                    .unwrap_or_else(|| "?".to_string());
+                                div()
+                                    .id(format!("golive-source-{title}"))
+                                    .w(px(152.0))
+                                    .flex_none()
+                                    .rounded_xl()
+                                    .border_2()
+                                    .when(selected, |b| {
+                                        b.border_color(rgb(theme::horn_gold()))
+                                            .bg(rgb(theme::bg_active()))
+                                    })
+                                    .when(!selected, |b| {
+                                        b.border_color(rgb(theme::bg_active()))
+                                            .bg(rgb(theme::bg_main()))
+                                    })
+                                    .p_3()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(theme::bg_hover())))
+                                    .on_click(cx.listener({
                                         let title = title.clone();
-                                        move |this, cx| {
+                                        move |this, _, _, cx| {
                                             this.golive_source = Some(title.clone());
                                             cx.notify();
                                         }
-                                    },
-                                )
+                                    }))
+                                    .child(
+                                        div()
+                                            .size(px(34.0))
+                                            .rounded_xl()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .bg(rgb(theme::accent()))
+                                            .text_sm()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(gpui::white())
+                                            .child(initial),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .truncate()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(theme::text_body()))
+                                            .child(title.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(theme::text_faint()))
+                                            .child("Window"),
+                                    )
                             })),
                     )
                     .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::text_faint())).child("RESOLUTION"))

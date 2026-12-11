@@ -128,7 +128,7 @@ export function SettingsModal() {
               [
                 ['profile', 'My Profile', User],
                 ['voice', 'Voice & Audio', Mic],
-                ['stream', '60 FPS Stream', MonitorPlay],
+                ['stream', 'Stream', MonitorPlay],
                 ['network', 'Host & Network', Network],
                 ['appearance', 'Appearance', Palette]
               ] as const
