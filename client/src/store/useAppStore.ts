@@ -381,6 +381,28 @@ export const useAppStore = create<AppState>((set, get) => {
       void api.listDmThreads().then((d) => set({ dmThreads: d.threads })).catch(() => undefined);
     });
 
+    socket.on('message:mention', (payload) => {
+      const state = get();
+      if (!state.user) return;
+      const viewing =
+        state.activeTextChannelId === payload.channelId && !state.showVoiceStage;
+      if (viewing) return;
+      // @username mentions already toast (kind 'mention') from message:new.
+      const covered = payload.content
+        .toLowerCase()
+        .includes(`@${state.user.username.toLowerCase()}`);
+      if (covered) return;
+      state.pushNotification({
+        kind: 'mention',
+        title: `${payload.authorName} mentioned you`,
+        body: payload.content.trim().slice(0, 90),
+        channelId: payload.channelId
+      });
+      if (state.user.presence !== 'dnd') {
+        audioEngine.playCue('notification');
+      }
+    });
+
     socket.on('message:updated', (msg) => {
       set((state) => ({
         messagesByChannel: {

@@ -25,7 +25,7 @@ import { useAppStore } from '../store/useAppStore';
 import { Avatar } from './Avatar';
 
 function renderInlineMarkdown(text: string): ReactNode[] {
-  const tokenRegex = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|https?:\/\/[^\s<]+)/g;
+  const tokenRegex = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|https?:\/\/[^\s<]+|@[\w.-]+)/g;
   const parts: ReactNode[] = [];
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -56,6 +56,15 @@ function renderInlineMarkdown(text: string): ReactNode[] {
         >
           {token.slice(1, -1)}
         </code>
+      );
+    } else if (token.startsWith('@') && (match.index === 0 || /\s|\(/.test(text[match.index - 1]))) {
+      parts.push(
+        <span
+          key={key++}
+          className="rounded bg-[var(--nx-accent)]/30 px-0.5 font-medium text-white"
+        >
+          {token}
+        </span>
       );
     } else if (token.startsWith('http://') || token.startsWith('https://')) {
       parts.push(

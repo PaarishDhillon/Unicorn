@@ -583,6 +583,29 @@ fn md_inline(src: &str) -> (
             i += end;
             continue;
         }
+        // @mention (at a word boundary)
+        if rest.starts_with('@')
+            && (i == 0 || src[..i].ends_with(|c: char| c.is_whitespace() || c == '('))
+        {
+            let name_len = rest[1..]
+                .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.' || c == '-'))
+                .unwrap_or(rest.len() - 1);
+            if name_len > 0 {
+                let start = out.len();
+                out.push_str(&rest[..1 + name_len]);
+                styles.push((
+                    start..out.len(),
+                    gpui::HighlightStyle {
+                        color: Some(rgb(theme::text_primary()).into()),
+                        background_color: Some(rgb(theme::bg_active()).into()),
+                        font_weight: Some(FontWeight::SEMIBOLD),
+                        ..Default::default()
+                    },
+                ));
+                i += 1 + name_len;
+                continue;
+            }
+        }
         // **bold**
         if rest.starts_with("**") {
             if let Some(end_rel) = rest[2..].find("**") {
@@ -1454,8 +1477,20 @@ impl RootView {
                         .map(|u| u.id == message.author.id)
                         .unwrap_or(false);
                     if !is_self && !is_active {
+                        let lower = message.content.to_lowercase();
+                        let mentions_me = self.user.as_ref().is_some_and(|u| {
+                            lower.contains(&format!("@{}", u.username.to_lowercase()))
+                                || lower.contains("@everyone")
+                                || lower
+                                    .contains(&format!("@{}", u.display_name.to_lowercase()))
+                        });
+                        let title = if mentions_me {
+                            format!("{} mentioned you", message.author.display_name)
+                        } else {
+                            message.author.display_name.clone()
+                        };
                         self.push_notification(
-                            &message.author.display_name,
+                            &title,
                             &message.content,
                             Some(message.channel_id.clone()),
                         );
@@ -1468,6 +1503,36 @@ impl RootView {
                         self.messages.push(message);
                         self.scroll.scroll_to_bottom();
                     }
+                }
+            }
+            "message:mention" => {
+                let channel_id = payload
+                    .get("channelId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let content = payload
+                    .get("content")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let author_name = payload
+                    .get("authorName")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Someone")
+                    .to_string();
+                let is_active = self.active_channel.as_deref() == Some(channel_id.as_str());
+                let covered_by_message_toast = self.user.as_ref().is_some_and(|u| {
+                    content
+                        .to_lowercase()
+                        .contains(&format!("@{}", u.username.to_lowercase()))
+                });
+                if !is_active && !covered_by_message_toast && !channel_id.is_empty() {
+                    self.push_notification(
+                        &format!("{author_name} mentioned you"),
+                        &content,
+                        Some(channel_id),
+                    );
                 }
             }
             "message:updated" => {

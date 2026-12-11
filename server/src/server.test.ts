@@ -1177,4 +1177,43 @@ test('Unicorn server REST + DB + rooms integration', async (t) => {
     delete process.env.UNICORN_TURN_CREDENTIAL;
     delete process.env.UNICORN_STUN_URL;
   }
+
+  // 29. Mentions: @username + @everyone emit message:mention to members
+  // (plain-WS), never to the author.
+  const mentionHostWs = await wsConnect(hostData.token);
+  const mentionWs = await wsConnect(outsider.token);
+  try {
+    mentionHostWs.send(
+      JSON.stringify({ event: 'channel:join', payload: textChannel.id })
+    );
+    mentionWs.send(JSON.stringify({ event: 'channel:join', payload: textChannel.id }));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    const mentionPromise = wsNextEvent(mentionWs, 'message:mention');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const ack: any = await wsRequest(
+      mentionHostWs,
+      'message:send',
+      {
+        channelId: textChannel.id,
+        content: `hey @${unicorn.db.getUserById(outsider.user.id)?.username} and @everyone check this`
+      },
+      'mention-1'
+    );
+    assert.equal(ack.ok, true);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const mention: any = await mentionPromise;
+    assert.equal(mention.channelId, textChannel.id);
+    assert.equal(mention.authorId, hostData.user.id);
+    assert.equal(
+      mention.authorName,
+      unicorn.db.getUserById(hostData.user.id)?.displayName
+    );
+    assert.match(mention.content, /@everyone/);
+    // The author never receives a self-mention.
+    await assert.rejects(wsNextEvent(mentionHostWs, 'message:mention', 400));
+  } finally {
+    mentionHostWs.close();
+    mentionWs.close();
+  }
 });

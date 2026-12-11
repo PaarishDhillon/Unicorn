@@ -206,6 +206,16 @@ export interface IceServerInfo {
   credential?: string;
 }
 
+export interface MessageMentionPayload {
+  channelId: string;
+  serverId: string;
+  channelName: string;
+  messageId: string;
+  authorId: string;
+  authorName: string;
+  content: string;
+}
+
 export interface ServerNetworkInfo {
   port: number;
   hostname: string;
@@ -372,6 +382,7 @@ export interface ServerToClientEvents {
   'friend:updated': () => void;
 
   'message:new': (message: Message) => void;
+  'message:mention': (payload: MessageMentionPayload) => void;
   'message:updated': (message: Message) => void;
   'message:deleted': (payload: { messageId: string; channelId: string }) => void;
   'typing:user': (payload: { channelId: string; userId: string; displayName: string }) => void;

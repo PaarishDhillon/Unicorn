@@ -143,7 +143,57 @@ export function attachSocketHandlers(
     } else {
       io.to(`channel:${message.channelId}`).emit('message:new', message);
       wsPublishToRoom(`channel:${message.channelId}`, 'message:new', message);
+      if (channel) broadcastMentions(message, channel);
     }
+  }
+
+  // Notify mentioned members (@username / @displayname / @everyone) directly,
+  // on both transports. The author is never notified about their own message.
+  function broadcastMentions(
+    message: Message,
+    channel: { id: string; serverId: string | null; name: string }
+  ) {
+    if (!channel.serverId) return;
+    const tokens = [...message.content.matchAll(/@([\w.-]+)/g)].map((m) =>
+      m[1].toLowerCase()
+    );
+    if (tokens.length === 0) return;
+    const memberIds = db.getServerMemberIds(channel.serverId);
+    const memberSet = new Set(memberIds);
+    const mentioned = new Set<string>();
+    for (const token of tokens) {
+      if (token === 'everyone' || token === 'here') {
+        for (const id of memberIds) mentioned.add(id);
+        continue;
+      }
+      const byUsername = db.getUserByUsername(token);
+      if (byUsername && memberSet.has(byUsername.id)) {
+        mentioned.add(byUsername.id);
+        continue;
+      }
+      for (const id of memberIds) {
+        const member = db.getUserById(id);
+        if (member && member.displayName.toLowerCase() === token) {
+          mentioned.add(id);
+          break;
+        }
+      }
+    }
+    mentioned.delete(message.authorId);
+    if (mentioned.size === 0) return;
+    const payload = {
+      channelId: message.channelId,
+      serverId: channel.serverId,
+      channelName: channel.name,
+      messageId: message.id,
+      authorId: message.authorId,
+      authorName: message.author.displayName,
+      content: message.content.slice(0, 200)
+    };
+    for (const uid of mentioned) {
+      io.to(`user:${uid}`).emit('message:mention', payload);
+    }
+    wsPublishToUsers([...mentioned], 'message:mention', payload);
   }
 
   function broadcastMessageUpdated(message: Message) {
