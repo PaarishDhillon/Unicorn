@@ -104,6 +104,27 @@ impl TextField {
         &self.content
     }
 
+    /// Current cursor byte offset (selection end, or start when reversed).
+    pub fn cursor(&self) -> usize {
+        self.cursor_offset()
+    }
+
+    /// Replace a byte range with text; cursor lands after the inserted text.
+    pub fn replace_range(&mut self, cx: &mut Context<Self>, range: std::ops::Range<usize>, text: &str) {
+        let mut next = String::with_capacity(self.content.len() + text.len());
+        next.push_str(&self.content[..range.start.min(self.content.len())]);
+        next.push_str(text);
+        let tail_start = range.end.min(self.content.len());
+        next.push_str(&self.content[tail_start..]);
+        self.content = next.into();
+        let at = range.start.min(self.content.len()) + text.len();
+        self.selected_range = at..at;
+        self.selection_reversed = false;
+        self.marked_range = None;
+        cx.emit(TextFieldEvent::Changed);
+        cx.notify();
+    }
+
     pub fn set_text(&mut self, cx: &mut Context<Self>, text: &str) {
         self.content = text.into();
         self.selected_range = self.content.len()..self.content.len();

@@ -177,6 +177,8 @@ pub struct RootView {
     has_more_history: bool,
     server_ice: Vec<crate::services::api::ServerIceDto>,
     server_ice_checked: bool,
+    mention_suggestions: Vec<(String, String)>,
+    mention_range: Option<std::ops::Range<usize>>,
     channel_participants: HashMap<String, Vec<VoiceParticipantDto>>,
     emoji_open: bool,
     create_icon_color: String,
@@ -827,7 +829,10 @@ impl RootView {
             &composer,
             |this, _emitter, event: &TextFieldEvent, cx| match event {
                 TextFieldEvent::EnterPressed => this.send_message(cx),
-                TextFieldEvent::Changed => this.maybe_typing(cx),
+                TextFieldEvent::Changed => {
+                    this.maybe_typing(cx);
+                    this.update_mention_suggestions(cx);
+                }
             },
         );
         let friend_input = cx.new(|cx| {
@@ -1002,6 +1007,8 @@ impl RootView {
             has_more_history: false,
             server_ice: Vec::new(),
             server_ice_checked: false,
+            mention_suggestions: Vec::new(),
+            mention_range: None,
             channel_participants: HashMap::new(),
             emoji_open: false,
             create_icon_color: "#5865F2".to_string(),
@@ -1213,7 +1220,85 @@ impl RootView {
         .detach();
     }
 
+    fn update_mention_suggestions(&mut self, cx: &mut Context<Self>) {
+        let text = self.composer.read(cx).text().to_string();
+        let cursor = self.composer.read(cx).cursor().min(text.len());
+        // Scan backwards over the current @token.
+        let bytes = text.as_bytes();
+        let mut start = cursor;
+        while start > 0 {
+            let c = bytes[start - 1] as char;
+            if c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-' {
+                start -= 1;
+            } else {
+                break;
+            }
+        }
+        let at_ok = start > 0
+            && bytes[start - 1] == b'@'
+            && (start - 1 == 0
+                || (bytes[start - 2] as char).is_whitespace()
+                || bytes[start - 2] == b'(');
+        if !at_ok {
+            self.mention_suggestions.clear();
+            self.mention_range = None;
+            return;
+        }
+        let query = text[start..cursor].to_lowercase();
+        let at_pos = start - 1;
+        let mut out: Vec<(String, String)> = Vec::new();
+        if self.active_dm.is_none() && "everyone".starts_with(&query) {
+            out.push(("everyone".to_string(), "@everyone".to_string()));
+        }
+        let my_id = self.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
+        if let Some(server) = self
+            .active_server
+            .and_then(|i| self.servers.get(i))
+        {
+            for m in &server.members {
+                if m.id == my_id {
+                    continue;
+                }
+                if query.is_empty()
+                    || m.username.to_lowercase().contains(&query)
+                    || m.display_name.to_lowercase().contains(&query)
+                {
+                    out.push((
+                        m.display_name.clone(),
+                        format!("@{}", m.username),
+                    ));
+                }
+                if out.len() >= 8 {
+                    break;
+                }
+            }
+        }
+        out.truncate(8);
+        self.mention_suggestions = out;
+        self.mention_range = Some(at_pos..cursor);
+        cx.notify();
+    }
+
+    fn apply_mention(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some((_, insert)) = self.mention_suggestions.get(ix).cloned() else {
+            return;
+        };
+        let Some(range) = self.mention_range.clone() else {
+            return;
+        };
+        self.mention_suggestions.clear();
+        self.mention_range = None;
+        let replacement = format!("{insert} ");
+        self.composer
+            .update(cx, |field, cx| field.replace_range(cx, range, &replacement));
+        cx.notify();
+    }
+
     fn send_message(&mut self, cx: &mut Context<Self>) {
+        if !self.mention_suggestions.is_empty() {
+            self.apply_mention(0, cx);
+            return;
+        }
         let Some(channel_id) = self.active_channel.clone() else {
             return;
         };
@@ -1302,7 +1387,10 @@ impl RootView {
             &self.composer,
             |this, _emitter, event: &TextFieldEvent, cx| match event {
                 TextFieldEvent::EnterPressed => this.send_message(cx),
-                TextFieldEvent::Changed => this.maybe_typing(cx),
+                TextFieldEvent::Changed => {
+                    this.maybe_typing(cx);
+                    this.update_mention_suggestions(cx);
+                }
             },
         );
         self.replying_to = None;
@@ -11797,6 +11885,62 @@ impl RootView {
                                                 })
                                                 .px_3()
                                                 .py_2()
+                                                .when(!self.mention_suggestions.is_empty(), |d| {
+                                                    d.child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap_1()
+                                                            .px_1()
+                                                            .pb_1()
+                                                            .children(
+                                                                self.mention_suggestions
+                                                                    .iter()
+                                                                    .enumerate()
+                                                                    .map(|(ix, (label, insert))| {
+                                                                        let label = label.clone();
+                                                                        let insert = insert.clone();
+                                                                        div()
+                                                                            .id(format!("mention-sugg-{ix}"))
+                                                                            .flex()
+                                                                            .flex_row()
+                                                                            .items_center()
+                                                                            .gap_2()
+                                                                            .rounded_md()
+                                                                            .px_2()
+                                                                            .py_1()
+                                                                            .cursor_pointer()
+                                                                            .when(ix == 0, |s| {
+                                                                                s.bg(rgb(theme::bg_active()))
+                                                                            })
+                                                                            .when(ix != 0, |s| {
+                                                                                s.bg(rgb(theme::bg_main()))
+                                                                            })
+                                                                            .hover(|s| {
+                                                                                s.bg(rgb(theme::bg_hover()))
+                                                                            })
+                                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                let _ = label;
+                                                                                let _ = insert;
+                                                                                this.apply_mention(ix, cx);
+                                                                            }))
+                                                                            .child(
+                                                                                div()
+                                                                                    .text_sm()
+                                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                                    .text_color(rgb(theme::text_body()))
+                                                                                    .child(label),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .text_xs()
+                                                                                    .text_color(rgb(theme::text_faint()))
+                                                                                    .child(insert),
+                                                                            )
+                                                                    }),
+                                                            ),
+                                                    )
+                                                })
                                                 .when(self.emoji_open, |d| {
                                                     d.child(
                                                         div()
