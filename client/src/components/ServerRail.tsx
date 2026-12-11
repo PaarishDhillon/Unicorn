@@ -8,6 +8,8 @@ export function ServerRail() {
     activeServerId,
     friends,
     voiceParticipantsByChannel,
+    unreadChannels,
+    mentionCounts,
     setViewHome,
     selectServer,
     setActiveModal
@@ -54,6 +56,11 @@ export function ServerRail() {
         const hasLiveVoice = channels.some(
           (c) => c.type === 'voice' && (voiceParticipantsByChannel[c.id]?.length ?? 0) > 0
         );
+        const serverMentions = channels.reduce(
+          (sum, c) => sum + (mentionCounts[c.id] ?? 0),
+          0
+        );
+        const serverUnread = channels.some((c) => (unreadChannels[c.id] ?? 0) > 0);
 
         return (
           <div key={server.id} className="relative flex w-full items-center justify-center">
@@ -72,6 +79,16 @@ export function ServerRail() {
               {initials}
               {hasLiveVoice && (
                 <span className="absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 rounded-full border-2 border-[var(--nx-bg-rail)] bg-[var(--nx-green)]" />
+              )}
+              {serverMentions > 0 ? (
+                <span className="absolute -top-1 -right-1 flex h-5 min-w-5 items-center justify-center rounded-full border-2 border-[var(--nx-bg-rail)] bg-[var(--nx-red)] px-1 text-[10px] font-bold text-white">
+                  {serverMentions > 99 ? '99+' : serverMentions}
+                </span>
+              ) : (
+                serverUnread &&
+                !hasLiveVoice && (
+                  <span className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-[var(--nx-bg-rail)] bg-[var(--nx-red)]" />
+                )
               )}
             </button>
           </div>

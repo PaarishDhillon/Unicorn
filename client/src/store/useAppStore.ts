@@ -101,6 +101,7 @@ interface AppState {
   dmThreads: DmThread[];
   messagesByChannel: Record<string, Message[]>;
   unreadChannels: Record<string, number>;
+  mentionCounts: Record<string, number>;
   typingByChannel: Record<string, TypingEntry[]>;
   replyingTo: Message | null;
 
@@ -388,6 +389,12 @@ export const useAppStore = create<AppState>((set, get) => {
       const viewing =
         state.activeTextChannelId === payload.channelId && !state.showVoiceStage;
       if (viewing) return;
+      set((state) => ({
+        mentionCounts: {
+          ...state.mentionCounts,
+          [payload.channelId]: (state.mentionCounts[payload.channelId] ?? 0) + 1
+        }
+      }));
       // @username mentions already toast (kind 'mention') from message:new.
       const covered = payload.content
         .toLowerCase()
@@ -678,6 +685,7 @@ export const useAppStore = create<AppState>((set, get) => {
     dmThreads: [],
     messagesByChannel: {},
     unreadChannels: {},
+    mentionCounts: {},
     typingByChannel: {},
     replyingTo: null,
 
@@ -869,11 +877,14 @@ export const useAppStore = create<AppState>((set, get) => {
       set((state) => {
         const unread = { ...state.unreadChannels };
         delete unread[channelId];
+        const mentions = { ...state.mentionCounts };
+        delete mentions[channelId];
         return {
           activeTextChannelId: channelId,
           showVoiceStage: false,
           replyingTo: null,
-          unreadChannels: unread
+          unreadChannels: unread,
+          mentionCounts: mentions
         };
       });
 

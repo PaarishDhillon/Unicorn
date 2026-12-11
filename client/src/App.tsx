@@ -15,6 +15,7 @@ import { IncomingCallOverlay } from './components/IncomingCallOverlay';
 import { UserProfileModal } from './components/UserProfileModal';
 import { UserContextMenu } from './components/UserContextMenu';
 import { NotificationToasts } from './components/NotificationToasts';
+import { QuickSwitchModal } from './components/QuickSwitchModal';
 
 export function App() {
   const {
@@ -139,6 +140,7 @@ export function App() {
       <UserProfileModal />
       <UserContextMenu />
       <NotificationToasts />
+      <QuickSwitchModal />
       <IncomingCallOverlay />
 
       {toast && (

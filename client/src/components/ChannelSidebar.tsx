@@ -32,6 +32,7 @@ export function ChannelSidebar() {
     dmThreads,
     friends,
     unreadChannels,
+    mentionCounts,
     voiceChannelId,
     voiceChannelName,
     voiceParticipantsByChannel,
@@ -90,6 +91,7 @@ export function ChannelSidebar() {
   function renderTextChannel(ch: Channel) {
     const isActive = activeTextChannelId === ch.id && !showVoiceStage;
     const unread = unreadChannels[ch.id] ?? 0;
+    const mentions = mentionCounts[ch.id] ?? 0;
     return (
       <div key={ch.id} className="group flex items-center gap-0.5">
         <button
@@ -110,9 +112,9 @@ export function ChannelSidebar() {
               <Lock className="h-3 w-3 shrink-0 text-[var(--nx-amber)]" aria-label="Locked" />
             )}
           </span>
-          {unread > 0 && (
+          {(unread > 0 || mentions > 0) && (
             <span className="rounded-full bg-[var(--nx-red)] px-1.5 text-[10px] font-bold text-white">
-              {unread}
+              {mentions > 0 ? mentions : unread}
             </span>
           )}
         </button>
