@@ -8600,6 +8600,28 @@ impl RootView {
                     .bg(rgb(theme::bg_sidebar()))
                     .border_1()
                     .border_color(rgb(0x352364))
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(rgb(theme::accent())))
+                    .on_click({
+                        let uid = uid.clone();
+                        let uname = uname.clone();
+                        let voice_cid = voice_cid.clone();
+                        cx.listener(move |this, _, _, cx| {
+                            if this.watched_users.iter().any(|u| u == &uid) {
+                                this.watching_user = Some(uid.clone());
+                                this.watching_name = uname.clone();
+                                this.screen_image = this.screen_images.get(&uid).cloned();
+                                cx.notify();
+                            } else {
+                                this.toggle_watch(
+                                    uid.clone(),
+                                    uname.clone(),
+                                    voice_cid.clone(),
+                                    cx,
+                                );
+                            }
+                        })
+                    })
                     .p_2()
                     .flex()
                     .flex_col()
@@ -8701,6 +8723,7 @@ impl RootView {
                                         let uname = uname.clone();
                                         let voice_cid = voice_cid.clone();
                                         cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
                                             if this.watched_users.iter().any(|u| u == &uid) {
                                                 this.watching_user = Some(uid.clone());
                                                 this.watching_name = uname.clone();
@@ -8740,6 +8763,7 @@ impl RootView {
                                         let uname2 = uname.clone();
                                         let voice_cid2 = voice_cid.clone();
                                         move |this, _, window, cx| {
+                                            cx.stop_propagation();
                                             this.start_watching(uid2.clone(), uname2.clone(), voice_cid2.clone(), cx);
                                             window.toggle_fullscreen();
                                         }
@@ -8759,6 +8783,7 @@ impl RootView {
                                     .on_click({
                                         let u = profile.clone();
                                         cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
                                             this.open_profile(u.clone(), cx);
                                         })
                                         })
