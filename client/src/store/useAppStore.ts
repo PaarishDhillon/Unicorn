@@ -323,6 +323,20 @@ export const useAppStore = create<AppState>((set, get) => {
       });
     });
 
+    socket.on('server:deleted', ({ serverId }) => {
+      const wasVoiceInDeleted = (() => {
+        const state = get();
+        const vcId = state.voiceChannelId;
+        if (!vcId) return false;
+        const deleted = state.servers.find((s) => s.server.id === serverId);
+        return deleted?.channels.some((c) => c.id === vcId) ?? false;
+      })();
+      if (wasVoiceInDeleted) {
+        void get().leaveVoiceChannel();
+      }
+      void get().refreshWorkspace();
+    });
+
     socket.on('friend:updated', () => {
       void Promise.all([api.listFriends(), api.listDmThreads()]).then(([f, d]) => {
         // Toast only for genuinely new incoming requests (not first load)

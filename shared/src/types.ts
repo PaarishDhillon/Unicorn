@@ -378,6 +378,7 @@ export interface ClientToServerEvents {
 export interface ServerToClientEvents {
   'user:updated': (user: PublicUser) => void;
   'server:updated': (detail: ServerDetail) => void;
+  'server:deleted': (payload: { serverId: string }) => void;
   'channel:created': (channel: Channel) => void;
   'channel:deleted': (payload: { serverId: string; channelId: string }) => void;
   'friend:updated': () => void;

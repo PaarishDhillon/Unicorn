@@ -1352,4 +1352,53 @@ test('Unicorn server REST + DB + rooms integration', async (t) => {
     dmPinHostWs.close();
     dmPinOutWs.close();
   }
+
+  // 32. Server rename/icon/delete: perm gates, validation, broadcast, cascade
+  const doomed = await call('POST', '/servers', hostData.token, { name: 'Doomed Server' });
+  assert.equal(doomed.status, 201);
+  const doomedId = doomed.json.detail.server.id as string;
+  const doomedInvite = doomed.json.detail.server.inviteCode as string;
+  const joinRes = await call('POST', '/servers/join', outsider.token, {
+    inviteCode: doomedInvite
+  });
+  assert.equal(joinRes.status, 200);
+
+  const deniedRename = await call('PATCH', `/servers/${doomedId}`, outsider.token, {
+    name: 'Hijacked'
+  });
+  assert.equal(deniedRename.status, 403);
+
+  const badColor = await call('PATCH', `/servers/${doomedId}`, hostData.token, {
+    iconColor: 'red'
+  });
+  assert.equal(badColor.status, 400);
+
+  const renamed = await call('PATCH', `/servers/${doomedId}`, hostData.token, {
+    name: 'Renamed Server',
+    iconColor: '#112233'
+  });
+  assert.equal(renamed.status, 200);
+  assert.equal(renamed.json.server.name, 'Renamed Server');
+  assert.equal(renamed.json.server.iconColor, '#112233');
+
+  const deniedDelete = await call('DELETE', `/servers/${doomedId}`, outsider.token);
+  assert.equal(deniedDelete.status, 403);
+
+  const delWs = await wsConnect(outsider.token);
+  try {
+    const delPromise = wsNextEvent(delWs, 'server:deleted');
+    const delRes = await call('DELETE', `/servers/${doomedId}`, hostData.token);
+    assert.equal(delRes.status, 200);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const delEvent: any = await delPromise;
+    assert.equal(delEvent.serverId, doomedId);
+  } finally {
+    delWs.close();
+  }
+  const afterDel = await call('GET', '/servers', hostData.token);
+  assert.ok(
+    !(afterDel.json.servers as Array<{ server: { id: string } }>).some(
+      (s) => s.server.id === doomedId
+    )
+  );
 });

@@ -62,8 +62,9 @@ export function createApiRouter(options: {
   onServerUpdated: (serverId: string) => void;
   onMessagePinned: (message: Message) => void;
   onMessageUnpinned: (channelId: string, messageId: string) => void;
+  onServerDeleted: (serverId: string, memberIds: string[]) => void;
 }): Router {
-  const { db, rooms, uploadDir, publicUrlFile, getPort, onUserUpdated, onFriendUpdated, onServerUpdated, onMessagePinned, onMessageUnpinned } = options;
+  const { db, rooms, uploadDir, publicUrlFile, getPort, onUserUpdated, onFriendUpdated, onServerUpdated, onMessagePinned, onMessageUnpinned, onServerDeleted } = options;
   fs.mkdirSync(uploadDir, { recursive: true });
 
   const router = express.Router();
@@ -519,6 +520,54 @@ export function createApiRouter(options: {
     }
     onServerUpdated(serverId);
     res.json({ ok: true });
+  });
+
+  const serverPatchSchema = z.object({
+    name: z.string().min(1).max(36).optional(),
+    iconColor: z
+      .string()
+      .regex(/^#[0-9a-fA-F]{6}$/)
+      .optional()
+  });
+
+  router.patch('/servers/:serverId', requireAuth, (req: AuthenticatedRequest, res) => {
+    const serverId = String(req.params.serverId);
+    const parsed = serverPatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid server settings' });
+      return;
+    }
+    if (!db.getServerById(serverId)) {
+      res.status(404).json({ error: 'Server not found' });
+      return;
+    }
+    if (!db.hasPermission(serverId, req.authUser!.id, PERMISSIONS.MANAGE_SERVER)) {
+      res.status(403).json({ error: 'Manage Server permission required' });
+      return;
+    }
+    const server = db.updateServer(serverId, parsed.data);
+    onServerUpdated(serverId);
+    res.json({ server });
+  });
+
+  router.delete('/servers/:serverId', requireAuth, (req: AuthenticatedRequest, res) => {
+    const serverId = String(req.params.serverId);
+    const server = db.getServerById(serverId);
+    if (!server) {
+      res.status(404).json({ error: 'Server not found' });
+      return;
+    }
+    if (server.ownerId !== req.authUser!.id) {
+      res.status(403).json({ error: 'Only the server owner can delete this server' });
+      return;
+    }
+    const memberIds = db.getServerMemberIds(serverId);
+    for (const memberId of memberIds) {
+      rooms.leaveVoiceChannel(memberId);
+    }
+    db.deleteServer(serverId);
+    onServerDeleted(serverId, memberIds);
+    res.json({ deleted: true });
   });
 
   router.post('/servers/:serverId/invite/regenerate', requireAuth, (req: AuthenticatedRequest, res) => {

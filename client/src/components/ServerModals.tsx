@@ -60,6 +60,9 @@ export function ServerModals() {
     PERMISSIONS.VIEW_CHANNELS | PERMISSIONS.SEND_MESSAGES | PERMISSIONS.CONNECT_VOICE | PERMISSIONS.STREAM
   );
   const [confirmDeleteRoleId, setConfirmDeleteRoleId] = useState<string | null>(null);
+  const [serverNameInput, setServerNameInput] = useState('');
+  const [serverIconColor, setServerIconColor] = useState('#5865f2');
+  const [confirmDeleteServer, setConfirmDeleteServer] = useState(false);
   const [confirmDeleteChannel, setConfirmDeleteChannel] = useState(false);
   const [inviteInput, setInviteInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -98,6 +101,11 @@ export function ServerModals() {
       }
       setRoleDrafts(drafts);
       setConfirmDeleteRoleId(null);
+    }
+    if (detail) {
+      setServerNameInput(detail.server.name);
+      setServerIconColor(detail.server.iconColor);
+      setConfirmDeleteServer(false);
     }
     // Runs on open only; refreshes while editing would clobber drafts
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -798,6 +806,94 @@ export function ServerModals() {
 
         {activeModal === 'serverSettings' && activeServerDetail && (
           <div className="space-y-5">
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                try {
+                  await api.updateServer(activeServerDetail.server.id, {
+                    name: serverNameInput.trim() || undefined,
+                    iconColor: serverIconColor
+                  });
+                  await refreshWorkspace();
+                  showToast('Server updated');
+                } catch (err) {
+                  showToast((err as Error).message, 'error');
+                }
+              }}
+              className="space-y-3 rounded-xl bg-[var(--nx-bg-rail)] p-3.5"
+            >
+              <div className="text-xs font-bold uppercase text-[var(--nx-text-muted)]">Server</div>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  required
+                  value={serverNameInput}
+                  onChange={(e) => setServerNameInput(e.target.value)}
+                  placeholder="Server name"
+                  className="min-w-0 flex-1 rounded-lg bg-[var(--nx-bg-deep)] px-3 py-2 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[var(--nx-accent)]"
+                />
+                <input
+                  type="color"
+                  value={serverIconColor}
+                  onChange={(e) => setServerIconColor(e.target.value)}
+                  title="Icon color"
+                  className="h-10 w-12 shrink-0 cursor-pointer rounded-lg bg-transparent"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="rounded-lg bg-[var(--nx-accent)] px-3.5 py-2 text-sm font-semibold text-white hover:bg-[var(--nx-accent-hover)] disabled:opacity-50 cursor-pointer"
+              >
+                Save Server
+              </button>
+            </form>
+
+            {activeServerDetail.server.ownerId === user?.id && (
+              <div className="space-y-2 rounded-xl border border-[var(--nx-red)]/40 bg-[var(--nx-bg-rail)] p-3.5">
+                <div className="text-xs font-bold uppercase text-[var(--nx-red)]">Danger Zone</div>
+                <p className="text-xs text-[var(--nx-text-faint)]">
+                  Deleting this server permanently removes every channel, message, and member
+                  role. This cannot be undone.
+                </p>
+                {confirmDeleteServer ? (
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await api.deleteServer(activeServerDetail.server.id);
+                          setActiveModal(null);
+                          await refreshWorkspace();
+                          showToast('Server deleted');
+                        } catch (err) {
+                          showToast((err as Error).message, 'error');
+                        }
+                      }}
+                      className="rounded-lg bg-[var(--nx-red)] px-3.5 py-2 text-sm font-semibold text-white hover:opacity-90 cursor-pointer"
+                    >
+                      Confirm delete permanently
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteServer(false)}
+                      className="rounded-lg bg-white/10 px-3.5 py-2 text-sm font-medium text-white hover:bg-white/15 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteServer(true)}
+                    className="rounded-lg bg-[var(--nx-red)]/15 px-3.5 py-2 text-sm font-semibold text-[var(--nx-red-bright)] hover:bg-[var(--nx-red)]/25 cursor-pointer"
+                  >
+                    Delete Server
+                  </button>
+                )}
+              </div>
+            )}
+
             <p className="text-xs text-[var(--nx-text-faint)]">
               Roles decide what members can do. The server owner always has every permission. The
               default Everyone role applies to all members — edit it to lock the whole server down,

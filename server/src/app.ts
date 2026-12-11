@@ -67,7 +67,8 @@ export function createUnicornApp(options: UnicornServerOptions) {
       onFriendUpdated: broadcasters.notifyFriendsUpdated,
       onServerUpdated: broadcasters.broadcastServerUpdated,
       onMessagePinned: broadcasters.broadcastMessagePinned,
-      onMessageUnpinned: broadcasters.broadcastMessageUnpinned
+      onMessageUnpinned: broadcasters.broadcastMessageUnpinned,
+      onServerDeleted: broadcasters.broadcastServerDeleted
     })
   );
 

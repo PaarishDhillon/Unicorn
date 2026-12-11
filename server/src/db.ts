@@ -1037,6 +1037,33 @@ export class UnicornDatabase {
     return { ok: true };
   }
 
+  updateServer(
+    serverId: string,
+    patch: { name?: string; iconColor?: string }
+  ): Server | null {
+    const sets: string[] = [];
+    const values: string[] = [];
+    if (patch.name !== undefined) {
+      sets.push('name = ?');
+      values.push(patch.name);
+    }
+    if (patch.iconColor !== undefined) {
+      sets.push('icon_color = ?');
+      values.push(patch.iconColor);
+    }
+    if (sets.length === 0) return this.getServerById(serverId);
+    this.db
+      .prepare(`UPDATE servers SET ${sets.join(', ')} WHERE id = ?`)
+      .run(...values, serverId);
+    return this.getServerById(serverId);
+  }
+
+  deleteServer(serverId: string): void {
+    // Foreign keys cascade to members, channels, roles, categories,
+    // messages and pins.
+    this.db.prepare('DELETE FROM servers WHERE id = ?').run(serverId);
+  }
+
   regenerateInviteCode(serverId: string, actorUserId: string): Server | null {
     const server = this.getServerById(serverId);
     if (!server || server.ownerId !== actorUserId) return null;

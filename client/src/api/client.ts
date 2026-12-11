@@ -134,6 +134,20 @@ export class UnicornApiClient {
     );
   }
 
+  updateServer(
+    serverId: string,
+    patch: { name?: string; iconColor?: string }
+  ): Promise<unknown> {
+    return this.request(`/api/servers/${serverId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch)
+    });
+  }
+
+  deleteServer(serverId: string): Promise<unknown> {
+    return this.request(`/api/servers/${serverId}`, { method: 'DELETE' });
+  }
+
   getServerInfo(): Promise<ServerNetworkInfo> {
     return this.request('/api/server-info');
   }

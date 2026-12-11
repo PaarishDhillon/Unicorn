@@ -91,6 +91,7 @@ enum Modal {
     QuickSwitch,
     Pins,
     Shortcuts,
+    ServerSettings,
 }
 
 #[derive(Clone)]
@@ -136,6 +137,10 @@ pub struct RootView {
     _friend_subscription: Subscription,
     modal: Modal,
     server_name_input: Entity<TextField>,
+    server_settings_name: Entity<TextField>,
+    _server_settings_subscription: Subscription,
+    server_settings_color: String,
+    server_delete_armed: bool,
     _server_name_subscription: Subscription,
     invite_input: Entity<TextField>,
     _invite_subscription: Subscription,
@@ -881,6 +886,16 @@ impl RootView {
                 }
             },
         );
+        let server_settings_name =
+            cx.new(|cx| TextField::new(cx, "server-settings-name", "", "Server name", false));
+        let server_settings_subscription = cx.subscribe(
+            &server_settings_name,
+            |this, _emitter, event: &TextFieldEvent, cx| {
+                if matches!(event, TextFieldEvent::EnterPressed) {
+                    this.submit_server_settings(cx);
+                }
+            },
+        );
         let invite_input =
             cx.new(|cx| TextField::new(cx, "invite-code", "", "Invite code", false));
         let invite_subscription = cx.subscribe(
@@ -991,6 +1006,10 @@ impl RootView {
             modal: Modal::None,
             server_name_input,
             _server_name_subscription: server_name_subscription,
+            server_settings_name,
+            _server_settings_subscription: server_settings_subscription,
+            server_settings_color: "#5865F2".to_string(),
+            server_delete_armed: false,
             invite_input,
             _invite_subscription: invite_subscription,
             channel_name_input,
@@ -2195,6 +2214,37 @@ impl RootView {
                         let _ = tx.send(VoiceCommand::StopScreenShare);
                     }
                     self.push_notification("Screen share", "Your screen share ended", None);
+                }
+            }
+            "server:deleted" => {
+                let deleted_id = payload
+                    .get("serverId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if !deleted_id.is_empty() {
+                    // Leave voice if we were in one of its channels.
+                    let in_deleted = self.voice_channel_id.as_ref().is_some_and(|vcid| {
+                        self.servers
+                            .iter()
+                            .find(|s| s.server.id == deleted_id)
+                            .map(|s| s.channels.iter().any(|c| &c.id == vcid))
+                            .unwrap_or(false)
+                    });
+                    if in_deleted {
+                        self.leave_voice(cx);
+                    }
+                    if self
+                        .active_server
+                        .and_then(|i| self.servers.get(i))
+                        .map(|s| s.server.id == deleted_id)
+                        .unwrap_or(false)
+                    {
+                        self.active_server = None;
+                        self.active_channel = None;
+                        self.messages.clear();
+                    }
+                    self.load_servers(cx);
                 }
             }
             "server:updated" => {
@@ -4808,6 +4858,86 @@ impl RootView {
         } else {
             self.start_watching(streamer_id, streamer_name, channel_id, cx);
         }
+    }
+
+    fn open_server_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui::Focusable as _;
+        let Some(server) = self
+            .active_server
+            .and_then(|i| self.servers.get(i).cloned())
+        else {
+            return;
+        };
+        self.server_settings_name
+            .update(cx, |field, cx| field.set_text(cx, &server.server.name));
+        self.server_settings_color = server.server.icon_color.clone();
+        self.server_delete_armed = false;
+        self.modal = Modal::ServerSettings;
+        let handle = self.server_settings_name.focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    fn submit_server_settings(&mut self, cx: &mut Context<Self>) {
+        let name = self
+            .server_settings_name
+            .read(cx)
+            .text()
+            .trim()
+            .to_string();
+        if name.len() < 2 {
+            self.status = "Server name must be 2–48 characters".into();
+            cx.notify();
+            return;
+        }
+        let Some(server_id) = self
+            .active_server
+            .and_then(|i| self.servers.get(i))
+            .map(|s| s.server.id.clone())
+        else {
+            return;
+        };
+        let color = self.server_settings_color.clone();
+        self.mutation_task(
+            cx,
+            move |client| client.update_server(&server_id, &name, &color),
+            |view, cx| {
+                view.modal = Modal::None;
+                view.status = "Server updated".into();
+                view.load_servers(cx);
+            },
+        );
+    }
+
+    fn submit_delete_server(&mut self, cx: &mut Context<Self>) {
+        let Some(server_id) = self
+            .active_server
+            .and_then(|i| self.servers.get(i))
+            .map(|s| s.server.id.clone())
+        else {
+            return;
+        };
+        // Leave voice first if we're in one of this server's channels.
+        let in_this_server = self.voice_channel_id.as_ref().is_some_and(|vcid| {
+            self.servers
+                .iter()
+                .find(|s| s.server.id == server_id)
+                .map(|s| s.channels.iter().any(|c| &c.id == vcid))
+                .unwrap_or(false)
+        });
+        if in_this_server {
+            self.leave_voice(cx);
+        }
+        self.server_delete_armed = false;
+        self.mutation_task(
+            cx,
+            move |client| client.delete_server(&server_id),
+            |view, cx| {
+                view.modal = Modal::None;
+                view.status = "Server deleted".into();
+                view.load_servers(cx);
+            },
+        );
     }
 
     fn open_roles(&mut self, cx: &mut Context<Self>) {
@@ -8047,6 +8177,123 @@ impl RootView {
                             .child(self.modal_cancel_button(cx)),
                     ),
             ),
+            Modal::ServerSettings => (
+                "Server Settings",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(theme::text_faint()))
+                            .child("SERVER NAME"),
+                    )
+                    .child(self.server_settings_name.clone())
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(theme::text_faint()))
+                            .child("ICON COLOR"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .children(
+                                ["#5865F2", "#EB459E", "#FEE75C", "#57F287", "#ED4245", "#FAA61A", "#9B59B6", "#1ABC9C"]
+                                    .iter()
+                                    .map(|c| {
+                                        let c = *c;
+                                        let selected = self.server_settings_color == c;
+                                        div()
+                                            .id(format!("srvset-swatch-{c}"))
+                                            .size(px(28.0))
+                                            .rounded_2xl()
+                                            .cursor_pointer()
+                                            .bg(rgb(parse_hex_color(c)))
+                                            .when(selected, |b| {
+                                                b.border_3().border_color(gpui::white())
+                                            })
+                                            .when(!selected, |b| {
+                                                b.border_3().border_color(rgb(theme::bg_elevated()))
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.server_settings_color = c.to_string();
+                                                cx.notify();
+                                            }))
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_end()
+                            .items_center()
+                            .gap_2()
+                            .child(self.modal_cancel_button(cx))
+                            .child(self.modal_primary_button(
+                                "modal-server-settings-save",
+                                "Save Server",
+                                cx,
+                                Self::submit_server_settings,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(rgb(theme::red()))
+                            .bg(rgb(theme::bg_sidebar()))
+                            .p_3()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(theme::red()))
+                                    .child("DANGER ZONE"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::text_muted()))
+                                    .child("Deleting this server permanently removes every channel, message, and member role. This cannot be undone."),
+                            )
+                            .child(
+                                div()
+                                    .id("server-delete-btn")
+                                    .rounded_md()
+                                    .px_3()
+                                    .py_2()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .cursor_pointer()
+                                    .bg(rgb(theme::red()))
+                                    .text_color(gpui::white())
+                                    .hover(|s| s.bg(rgb(theme::red_hover())))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.server_delete_armed {
+                                            this.submit_delete_server(cx);
+                                        } else {
+                                            this.server_delete_armed = true;
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(if self.server_delete_armed {
+                                        "Confirm delete permanently"
+                                    } else {
+                                        "Delete Server"
+                                    }),
+                            ),
+                    ),
+            ),
             Modal::None => ("", div()),
         };
 
@@ -8061,6 +8308,7 @@ impl RootView {
             Modal::QuickSwitch => 500.0,
             Modal::Pins => 500.0,
             Modal::Shortcuts => 420.0,
+            Modal::ServerSettings => 560.0,
             Modal::Roles => 560.0,
             Modal::GoLive => 660.0,
             Modal::CreateChannel => 640.0,
@@ -10031,6 +10279,22 @@ impl RootView {
                                             this.open_roles(cx);
                                         }))
                                         .child("Roles"),
+                                )
+                                .child(
+                                    div()
+                                        .id("nav-server-settings")
+                                        .rounded_2xl()
+                                        .px_2()
+                                        .py_0()
+                                        .text_xs()
+                                        .cursor_pointer()
+                                        .bg(rgb(theme::bg_main()))
+                                        .text_color(rgb(theme::text_faint()))
+                                        .hover(|s| s.text_color(rgb(theme::text_primary())))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_server_settings(window, cx);
+                                        }))
+                                        .child("⚙"),
                                 )
                             })
                             .when(!self.show_friends, |d| {

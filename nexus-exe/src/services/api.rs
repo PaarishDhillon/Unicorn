@@ -470,6 +470,29 @@ impl ApiClient {
         Ok(())
     }
 
+    pub fn update_server(
+        &self,
+        server_id: &str,
+        name: &str,
+        icon_color: &str,
+    ) -> Result<(), String> {
+        self.request(
+            reqwest::Method::PATCH,
+            &format!("/api/servers/{server_id}"),
+            Some(serde_json::json!({ "name": name, "iconColor": icon_color })),
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_server(&self, server_id: &str) -> Result<(), String> {
+        self.request(
+            reqwest::Method::DELETE,
+            &format!("/api/servers/{server_id}"),
+            None,
+        )?;
+        Ok(())
+    }
+
     pub fn create_server(&self, name: &str, icon_color: &str) -> Result<ServerDetailDto, String> {
         let v = self.request(
             reqwest::Method::POST,

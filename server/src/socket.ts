@@ -36,6 +36,7 @@ export function attachSocketHandlers(
   broadcastServerUpdated: (serverId: string) => void;
   notifyFriendsUpdated: (userIds: string[]) => void;
   broadcastMessagePinned: (message: Message) => void;
+  broadcastServerDeleted: (serverId: string, memberIds: string[]) => void;
   broadcastMessageUnpinned: (channelId: string, messageId: string) => void;
 } {
   function withLivePresence(user: PublicUser): PublicUser {
@@ -303,6 +304,14 @@ export function attachSocketHandlers(
     }
     io.to(`channel:${channelId}`).emit('message:unpinned', payload);
     wsPublishToRoom(`channel:${channelId}`, 'message:unpinned', payload);
+  }
+
+  function broadcastServerDeleted(serverId: string, memberIds: string[]): void {
+    const payload = { serverId };
+    for (const uid of memberIds) {
+      io.to(`user:${uid}`).emit('server:deleted', payload);
+    }
+    wsPublishToUsers(memberIds, 'server:deleted', payload);
   }
 
   function broadcastServerUpdated(serverId: string): void {
@@ -1564,6 +1573,7 @@ export function attachSocketHandlers(
     broadcastServerUpdated,
     notifyFriendsUpdated,
     broadcastMessagePinned,
-    broadcastMessageUnpinned
+    broadcastMessageUnpinned,
+    broadcastServerDeleted
   };
 }
