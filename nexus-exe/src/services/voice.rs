@@ -128,6 +128,8 @@ pub enum VoiceEvent {
     ScreenFrame {
         user_id: String,
         image: Arc<gpui::RenderImage>,
+        /// Encoded bytes represented by this frame (0 for own preview).
+        bytes: u32,
     },
     /// Transport state for a peer ("p2p" | "relay" | "failed"); stream_kind
     /// is "voice" or "screen" (screen peers key by streamer user_id).
@@ -1041,6 +1043,7 @@ impl VoiceService {
                                 let _ = preview_out.send(VoiceEvent::ScreenFrame {
                                     user_id: "__self__".to_string(),
                                     image,
+                                    bytes: 0,
                                 });
                             }
                         }
@@ -1382,7 +1385,7 @@ impl VoiceService {
         *self.screen_recv_tx.lock().unwrap() = Some(au_tx);
         let stop = self.screen_recv_stop.clone();
         let (frame_tx, mut frame_rx) =
-            mpsc::unbounded_channel::<(String, u32, u32, Vec<u8>)>();
+            mpsc::unbounded_channel::<(String, u32, u32, Vec<u8>, u32)>();
         std::thread::spawn(move || {
             let mut decoders: HashMap<String, crate::services::screen::H264Decoder> =
                 HashMap::new();
@@ -1406,9 +1409,16 @@ impl VoiceService {
                         let decoder = decoders.get_mut(&uid).unwrap();
                         match decoder.decode(&au) {
                             Ok(frames) => {
-                                for f in frames {
+                                let au_bytes = au.len() as u32;
+                                for (i, f) in frames.into_iter().enumerate() {
                                     if frame_tx
-                                        .send((uid.clone(), f.width, f.height, f.rgba))
+                                        .send((
+                                            uid.clone(),
+                                            f.width,
+                                            f.height,
+                                            f.rgba,
+                                            if i == 0 { au_bytes } else { 0 },
+                                        ))
                                         .is_err()
                                     {
                                         return;
@@ -1434,15 +1444,17 @@ impl VoiceService {
         });
         let out = self.out.clone();
         let handle = tokio::spawn(async move {
-            while let Some((uid, w, h, rgba)) = frame_rx.recv().await {
+            while let Some((uid, w, h, rgba, bytes)) = frame_rx.recv().await {
                 // Coalesce: if the UI is behind, drop intermediate frames and
                 // only emit the newest one per user (latest-wins per recv).
-                let (mut uid, mut w, mut h, mut rgba) = (uid, w, h, rgba);
-                while let Ok((nuid, nw, nh, nrgba)) = frame_rx.try_recv() {
+                let (mut uid, mut w, mut h, mut rgba, mut bytes) =
+                    (uid, w, h, rgba, bytes);
+                while let Ok((nuid, nw, nh, nrgba, nbytes)) = frame_rx.try_recv() {
                     uid = nuid;
                     w = nw;
                     h = nh;
                     rgba = nrgba;
+                    bytes = bytes.saturating_add(nbytes);
                 }
                 if w == 0 || h == 0 {
                     continue;
@@ -1455,6 +1467,7 @@ impl VoiceService {
                 let _ = out.send(VoiceEvent::ScreenFrame {
                     user_id: uid,
                     image,
+                    bytes,
                 });
             }
         });
