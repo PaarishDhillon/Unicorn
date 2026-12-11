@@ -40,6 +40,7 @@ enum Modal {
     CreateChannel,
     Settings,
     Profile,
+    Search,
 }
 
 pub struct RootView {
@@ -88,6 +89,10 @@ pub struct RootView {
     settings_avatar_color: String,
     replying_to: Option<(String, String, String)>,
     local_speaking: bool,
+    search_input: Entity<TextField>,
+    _search_subscription: Subscription,
+    search_results: Vec<MessageDto>,
+    notifications_enabled: bool,
     new_channel_kind: String,
     user_volumes: HashMap<String, f32>,
     /// (title, body, expires_at_ms) toast notifications.
@@ -225,6 +230,16 @@ impl RootView {
             cx.new(|cx| TextField::new(cx, "settings-status", "", "Status text", false));
         let settings_banner_input =
             cx.new(|cx| TextField::new(cx, "settings-banner", "", "Banner URL (leave empty to clear)", false));
+        let search_input =
+            cx.new(|cx| TextField::new(cx, "search-query", "", "Search messages…", false));
+        let search_subscription = cx.subscribe(
+            &search_input,
+            |this, _emitter, event: &TextFieldEvent, cx| {
+                if matches!(event, TextFieldEvent::EnterPressed) {
+                    this.submit_search(cx);
+                }
+            },
+        );
         let mut view = Self {
             connect,
             screen: Screen::Connect,
@@ -270,6 +285,10 @@ impl RootView {
             settings_avatar_color: "#5865F2".to_string(),
             replying_to: None,
             local_speaking: false,
+            search_input,
+            _search_subscription: search_subscription,
+            search_results: Vec::new(),
+            notifications_enabled: true,
             new_channel_kind: "text".to_string(),
             user_volumes: HashMap::new(),
             notifications: Vec::new(),
@@ -1012,6 +1031,9 @@ impl RootView {
     }
 
     fn push_notification(&mut self, title: &str, body: &str) {
+        if !self.notifications_enabled {
+            return;
+        }
         let now = now_ms();
         self.notifications.retain(|(_, _, expires)| *expires > now);
         let body: String = body.chars().take(90).collect();
@@ -1282,6 +1304,72 @@ impl RootView {
             self.status = "Sharing your screen".into();
         }
         cx.notify();
+    }
+
+    fn open_search(&mut self, cx: &mut Context<Self>) {
+        self.search_input.update(cx, |field, cx| field.clear(cx));
+        self.search_results.clear();
+        self.modal = Modal::Search;
+        cx.notify();
+    }
+
+    fn submit_search(&mut self, cx: &mut Context<Self>) {
+        let query = self.search_input.read(cx).text().trim().to_string();
+        if query.is_empty() {
+            self.search_results.clear();
+            cx.notify();
+            return;
+        }
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let client = ApiClient::new(self.base_url.clone(), Some(token));
+        let rx = run_blocking(move || client.search_messages(&query));
+        cx.spawn(async move |this, cx| {
+            let result = rx.await.unwrap_or_else(|_| Err("Request cancelled".into()));
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(results) => view.search_results = results,
+                    Err(e) => view.status = SharedString::from(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_search_result(&mut self, message: MessageDto, cx: &mut Context<Self>) {
+        self.modal = Modal::None;
+        let channel_id = message.channel_id.clone();
+        // DM channel?
+        if let Some(thread) = self
+            .dm_threads
+            .iter()
+            .find(|t| t.channel_id == channel_id)
+            .cloned()
+        {
+            self.open_dm_channel(
+                thread.channel_id.clone(),
+                thread.peer.id.clone(),
+                thread.peer.display_name.clone(),
+                cx,
+            );
+            return;
+        }
+        // Server channel: switch server first, then select.
+        if let Some(idx) = self
+            .servers
+            .iter()
+            .position(|s| s.channels.iter().any(|c| c.id == channel_id))
+        {
+            self.show_friends = false;
+            self.active_dm = None;
+            self.active_server = Some(idx);
+            self.select_channel(channel_id, cx);
+        } else {
+            self.status = "That channel is no longer available".into();
+            cx.notify();
+        }
     }
 
     fn load_servers(&mut self, cx: &mut Context<Self>) {
@@ -1646,6 +1734,37 @@ impl RootView {
                     )
                     .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT_FAINT)).child("BANNER URL"))
                     .child(self.settings_banner_input.clone())
+                    .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT_FAINT)).child("IN-APP NOTIFICATIONS"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .child(
+                                div()
+                                    .id("settings-notif")
+                                    .rounded_md()
+                                    .px_3()
+                                    .py_1()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .cursor_pointer()
+                                    .when(self.notifications_enabled, |b| {
+                                        b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                                    })
+                                    .when(!self.notifications_enabled, |b| {
+                                        b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_MUTED))
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.notifications_enabled = !this.notifications_enabled;
+                                        cx.notify();
+                                    }))
+                                    .child(if self.notifications_enabled {
+                                        "On"
+                                    } else {
+                                        "Off"
+                                    }),
+                            ),
+                    )
                     .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT_FAINT)).child("PRESENCE"))
                     .child(
                         div()
@@ -1838,6 +1957,77 @@ impl RootView {
                     body
                 },
             ),
+            Modal::Search => (
+                "Search messages",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(self.search_input.clone())
+                    .child(
+                        div()
+                            .id("search-results")
+                            .h(px(300.0))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .children(self.search_results.iter().map(|r| {
+                                let msg = r.clone();
+                                let channel_label = self
+                                    .dm_threads
+                                    .iter()
+                                    .find(|t| t.channel_id == r.channel_id)
+                                    .map(|t| format!("@{}", t.peer.display_name))
+                                    .or_else(|| {
+                                        self.servers
+                                            .iter()
+                                            .flat_map(|s| s.channels.iter())
+                                            .find(|c| c.id == r.channel_id)
+                                            .map(|c| format!("#{}", c.name))
+                                    })
+                                    .unwrap_or_default();
+                                div()
+                                    .id(format!("result-{}", r.id))
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0()
+                                    .rounded_md()
+                                    .px_2()
+                                    .py_2()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_search_result(msg.clone(), cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_baseline()
+                                            .gap_2()
+                                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::TEXT_BODY)).child(r.author.display_name.clone()))
+                                            .child(div().text_xs().text_color(rgb(theme::TEXT_FAINT)).child(fmt_time(r.created_at)))
+                                            .child(div().text_xs().text_color(rgb(theme::TEXT_FAINT)).child(channel_label)),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_sm()
+                                            .text_color(rgb(theme::TEXT_MUTED))
+                                            .child(r.content.clone()),
+                                    )
+                            }))
+                            .when(self.search_results.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(rgb(theme::TEXT_FAINT))
+                                        .child("Type a query and press Enter — searches messages you can access."),
+                                )
+                            }),
+                    ),
+            ),
             Modal::None => ("", div()),
         };
 
@@ -1846,8 +2036,9 @@ impl RootView {
         let vw = window.viewport_size().width / window.scale_factor();
         let vh = window.viewport_size().height / window.scale_factor();
         let est_h = match self.modal {
-            Modal::Settings => 460.0,
+            Modal::Settings => 520.0,
             Modal::Profile => 340.0,
+            Modal::Search => 480.0,
             _ => 220.0,
         };
         div()
@@ -2125,6 +2316,23 @@ impl RootView {
                     .gap_2()
                     .p_2()
                     .bg(rgb(theme::BG_RAIL))
+                    .child(
+                        div()
+                            .id("nav-logo")
+                            .size(px(48.0))
+                            .rounded_xl()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .bg(rgb(0x7B6FF0))
+                            .text_base()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.status = "Unicorn — GPUI desktop".into();
+                                cx.notify();
+                            }))
+                            .child("🦄"),
+                    )
                     .child(
                         div()
                             .id("nav-friends")
@@ -3284,6 +3492,21 @@ impl RootView {
                                 )
                             })
                             .child(div().flex_1())
+                            .child(
+                                div()
+                                    .id("nav-search")
+                                    .rounded_md()
+                                    .px_2()
+                                    .py_1()
+                                    .text_sm()
+                                    .cursor_pointer()
+                                    .text_color(rgb(theme::TEXT_FAINT))
+                                    .hover(|s| s.bg(rgb(theme::BG_HOVER)).text_color(gpui::white()))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_search(cx);
+                                    }))
+                                    .child("🔍"),
+                            )
                             .when(self.active_dm.is_some(), |d| {
                                 d.child(
                                     div()
@@ -3880,7 +4103,11 @@ impl RootView {
                                                             .id(format!("mname-{}", m.id))
                                                             .text_sm()
                                                             .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(rgb(theme::TEXT_PRIMARY))
+                                                            .text_color(if is_own {
+                                                                rgb(0xA5B4FC)
+                                                            } else {
+                                                                rgb(theme::TEXT_PRIMARY)
+                                                            })
                                                             .cursor_pointer()
                                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                                 this.open_profile(maid_name.clone(), cx);
@@ -3919,6 +4146,33 @@ impl RootView {
                                                     .text_color(rgb(theme::TEXT_BODY))
                                                     .child(m.content.clone()),
                                             )
+                                            .when(!m.attachments.is_empty(), |d| {
+                                                d.child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_row()
+                                                        .gap_1()
+                                                        .mt_1()
+                                                        .children(m.attachments.iter().map(|a| {
+                                                            let url = a.url.clone();
+                                                            div()
+                                                                .id(format!("att-{}-{}", m.id, a.id))
+                                                                .rounded_md()
+                                                                .px_2()
+                                                                .py_1()
+                                                                .bg(rgb(theme::BG_ELEVATED))
+                                                                .text_xs()
+                                                                .cursor_pointer()
+                                                                .text_color(rgb(theme::TEXT_MUTED))
+                                                                .hover(|s| s.text_color(gpui::white()))
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    this.status = SharedString::from(url.clone());
+                                                                    cx.notify();
+                                                                }))
+                                                                .child(format!("📎 {}", a.filename))
+                                                        })),
+                                                )
+                                            })
                                             .when(!m.reactions.is_empty(), |d| {
                                                 d.child(
                                                     div()

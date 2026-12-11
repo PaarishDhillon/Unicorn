@@ -442,6 +442,27 @@ impl ApiClient {
             .map_err(|e| format!("Invalid invite response: {e}"))
     }
 
+    pub fn search_messages(&self, query: &str) -> Result<Vec<MessageDto>, String> {
+        let encoded: String = query
+            .chars()
+            .map(|c| match c {
+                ' ' => "%20".to_string(),
+                '&' => "%26".to_string(),
+                '#' => "%23".to_string(),
+                '%' => "%25".to_string(),
+                '+' => "%2B".to_string(),
+                _ => c.to_string(),
+            })
+            .collect();
+        let v = self.request(
+            reqwest::Method::GET,
+            &format!("/api/search?q={encoded}"),
+            None,
+        )?;
+        let list = v.get("results").cloned().unwrap_or(Value::Null);
+        serde_json::from_value(list).map_err(|e| format!("Invalid search response: {e}"))
+    }
+
     pub fn messages(&self, channel_id: &str) -> Result<Vec<MessageDto>, String> {
         let v = self.request(
             reqwest::Method::GET,
