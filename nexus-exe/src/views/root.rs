@@ -672,6 +672,28 @@ fn b64_decode(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+fn b64_encode(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 fn presence_color(presence: &str) -> u32 {
     match presence {
         "online" => theme::green(),
@@ -1545,6 +1567,26 @@ impl RootView {
                     }
                 }
             }
+            "relay:screen-request" => {
+                let from = payload
+                    .get("fromUserId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let active = payload
+                    .get("active")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if !from.is_empty() {
+                    if let Some(tx) = &self.voice_tx {
+                        let _ = tx.send(if active {
+                            VoiceCommand::RelayWatcherJoined { user_id: from }
+                        } else {
+                            VoiceCommand::RelayWatcherLeft { user_id: from }
+                        });
+                    }
+                }
+            }
             "relay:screen-frame" => {
                 let from = payload
                     .get("fromUserId")
@@ -2020,6 +2062,32 @@ impl RootView {
                         return;
                     }
                     self.last_frame_notify_ms = now;
+                }
+            }
+            VoiceEvent::RelayFrameOut {
+                to_user_id,
+                kind,
+                seq,
+                width,
+                height,
+                data,
+            } => {
+                if let Some(cid) = self.voice_channel_id.clone() {
+                    self.send_ws(
+                        "relay:screen-frame",
+                        json!({
+                            "toUserId": to_user_id,
+                            "channelId": cid,
+                            "kind": kind,
+                            "seq": seq,
+                            "codec": "avc1.640033",
+                            "width": width,
+                            "height": height,
+                            "timestamp": now_ms() * 1000,
+                            "data": b64_encode(&data),
+                        }),
+                        None,
+                    );
                 }
             }
             VoiceEvent::PeerTransport {

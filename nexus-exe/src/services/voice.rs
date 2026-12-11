@@ -106,6 +106,8 @@ pub enum VoiceCommand {
     StopScreenShare,
     ScreenWatcherJoined { user_id: String },
     ScreenWatcherLeft { user_id: String },
+    RelayWatcherJoined { user_id: String },
+    RelayWatcherLeft { user_id: String },
     CloseScreenPeer { user_id: String },
     Leave,
     Close,
@@ -133,6 +135,15 @@ pub enum VoiceEvent {
         user_id: String,
         stream_kind: String,
         transport: String,
+    },
+    /// One encoded access unit to forward as a relay:screen-frame.
+    RelayFrameOut {
+        to_user_id: String,
+        kind: String,
+        seq: u32,
+        width: u32,
+        height: u32,
+        data: Vec<u8>,
     },
     Error(String),
     Left,
@@ -457,6 +468,7 @@ struct VoiceService {
     relay_speaking: HashMap<String, bool>,
     relay_logged: HashSet<String>,
     relay_screen_announced: HashSet<String>,
+    relay_watchers: Arc<Mutex<HashSet<String>>>,
     screen_stop: Arc<AtomicBool>,
     screen_pump_handle: Option<tokio::task::AbortHandle>,
     screen_sharing: bool,
@@ -585,6 +597,7 @@ impl VoiceService {
             relay_speaking: HashMap::new(),
             relay_logged: HashSet::new(),
             relay_screen_announced: HashSet::new(),
+            relay_watchers: Arc::new(Mutex::new(HashSet::new())),
             screen_stop: Arc::new(AtomicBool::new(false)),
             screen_pump_handle: None,
             screen_sharing: false,
@@ -944,7 +957,7 @@ impl VoiceService {
         self.screen_stop.store(false, Ordering::Relaxed);
         let stop = self.screen_stop.clone();
         let frame_rx = crate::services::screen::start_capture_stream(stop.clone());
-        let (enc_tx, mut enc_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (enc_tx, mut enc_rx) = mpsc::unbounded_channel::<(u32, u32, Vec<u8>)>();
         let (mut out_w, mut out_h) = (self.stream_width, self.stream_height);
         let fps = self.stream_fps.max(1);
         let bitrate_kbps = self.stream_bitrate_kbps;
@@ -1041,7 +1054,7 @@ impl VoiceService {
                         match encoder.encode(&nv12, t) {
                             Ok(samples) => {
                                 for s in samples {
-                                    if enc_tx.send(s).is_err() {
+                                    if enc_tx.send((out_w, out_h, s)).is_err() {
                                         return;
                                     }
                                 }
@@ -1062,12 +1075,36 @@ impl VoiceService {
             }
             crate::services::screen::screen_log("screen encode pump stopped");
         });
-        // Encoded samples -> every watcher's video track.
+        // Encoded samples -> every P2P watcher's video track + relay watchers.
         let screen_writers = self.screen_writers.clone();
+        let relay_watchers = self.relay_watchers.clone();
+        let relay_out = self.out.clone();
         let sample_us = Duration::from_micros(1_000_000 / fps.max(1) as u64);
         let handle = tokio::spawn(async move {
             let mut first_write = true;
-            while let Some(data) = enc_rx.recv().await {
+            let mut relay_seq: u32 = 0;
+            while let Some((enc_w, enc_h, data)) = enc_rx.recv().await {
+                // Relay fan-out (consumed by the UI layer -> relay:screen-frame)
+                {
+                    let watchers: Vec<String> = {
+                        let set = relay_watchers.lock().unwrap();
+                        set.iter().cloned().collect()
+                    };
+                    if !watchers.is_empty() {
+                        let is_key = annexb_has_idr(&data);
+                        for watcher in watchers {
+                            let _ = relay_out.send(VoiceEvent::RelayFrameOut {
+                                to_user_id: watcher,
+                                kind: if is_key { "key".to_string() } else { "delta".to_string() },
+                                seq: relay_seq,
+                                width: enc_w,
+                                height: enc_h,
+                                data: data.clone(),
+                            });
+                        }
+                        relay_seq = relay_seq.wrapping_add(1);
+                    }
+                }
                 let mut sample = Sample::new(Instant::now());
                 sample.data = bytes::Bytes::from(data);
                 sample.duration = sample_us;
@@ -1205,6 +1242,7 @@ impl VoiceService {
     }
 
     async fn stop_screen_share(&mut self) {
+        self.relay_watchers.lock().unwrap().clear();
         if !self.screen_sharing && self.screen_writers.lock().unwrap().is_empty() {
             return;
         }
@@ -1873,6 +1911,30 @@ where
     None
 }
 
+/// True if the Annex B access unit contains an IDR NAL (type 5).
+fn annexb_has_idr(data: &[u8]) -> bool {
+    let mut i = 0;
+    while i + 4 < data.len() {
+        let sc_len = if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 0 && data[i + 3] == 1 {
+            Some(4)
+        } else if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+            Some(3)
+        } else {
+            None
+        };
+        if let Some(sc) = sc_len {
+            let nal = data[i + sc];
+            if nal & 0x1F == 5 {
+                return true;
+            }
+            i += sc + 1;
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
 async fn run_loop(
     mut cmd_rx: mpsc::UnboundedReceiver<VoiceCommand>,
     out: mpsc::UnboundedSender<VoiceEvent>,
@@ -2073,6 +2135,14 @@ async fn run_loop(
             VoiceCommand::ScreenWatcherLeft { user_id } => {
                 voice_log(&format!("screen watcher left: {user_id}"));
                 service.close_screen_peer(&user_id).await;
+            }
+            VoiceCommand::RelayWatcherJoined { user_id } => {
+                voice_log(&format!("relay watcher joined: {user_id}"));
+                service.relay_watchers.lock().unwrap().insert(user_id);
+            }
+            VoiceCommand::RelayWatcherLeft { user_id } => {
+                voice_log(&format!("relay watcher left: {user_id}"));
+                service.relay_watchers.lock().unwrap().remove(&user_id);
             }
             VoiceCommand::CloseScreenPeer { user_id } => {
                 service.close_screen_peer(&user_id).await;
