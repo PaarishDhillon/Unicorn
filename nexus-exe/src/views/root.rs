@@ -163,6 +163,7 @@ pub struct RootView {
     local_speaking: bool,
     search_input: Entity<TextField>,
     quick_input: Entity<TextField>,
+    quick_selected: usize,
     _quick_subscription: Subscription,
     _search_subscription: Subscription,
     search_results: Vec<MessageDto>,
@@ -946,7 +947,10 @@ impl RootView {
             &quick_input,
             |this, _emitter, event: &TextFieldEvent, cx| match event {
                 TextFieldEvent::EnterPressed => this.activate_first_quick_entry(cx),
-                TextFieldEvent::Changed => cx.notify(),
+                TextFieldEvent::Changed => {
+                    this.quick_selected = 0;
+                    cx.notify();
+                }
             },
         );
         let local_settings = load_settings();
@@ -1012,6 +1016,7 @@ impl RootView {
             search_input,
             _search_subscription: search_subscription,
             quick_input,
+            quick_selected: 0,
             _quick_subscription: quick_subscription,
             search_results: Vec::new(),
             notifications_enabled: local_settings.notifications_enabled,
@@ -4395,6 +4400,7 @@ impl RootView {
 
     fn open_quick_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use gpui::Focusable as _;
+        self.quick_selected = 0;
         self.quick_input.update(cx, |field, cx| field.clear(cx));
         self.modal = Modal::QuickSwitch;
         let handle = self.quick_input.focus_handle(cx);
@@ -4484,8 +4490,9 @@ impl RootView {
     fn activate_first_quick_entry(&mut self, cx: &mut Context<Self>) {
         let query = self.quick_input.read(cx).text().to_string();
         let entries = self.quick_entries(&query);
-        if let Some(first) = entries.into_iter().next() {
-            self.activate_quick_entry(first, cx);
+        let ix = self.quick_selected.min(entries.len().saturating_sub(1));
+        if let Some(entry) = entries.into_iter().nth(ix) {
+            self.activate_quick_entry(entry, cx);
         }
     }
 
@@ -7772,7 +7779,7 @@ impl RootView {
                                 .flex()
                                 .flex_col()
                                 .gap_1()
-                                .children(entries.iter().map(|e| {
+                                .children(entries.iter().enumerate().map(|(ix, e)| {
                                     let entry = e.clone();
                                     div()
                                         .id(format!("quick-{}", e.title))
@@ -7784,6 +7791,9 @@ impl RootView {
                                         .px_2()
                                         .py_2()
                                         .cursor_pointer()
+                                        .when(ix == self.quick_selected, |s| {
+                                            s.bg(rgb(theme::bg_active()))
+                                        })
                                         .hover(|s| s.bg(rgb(theme::bg_hover())))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.activate_quick_entry(entry.clone(), cx);
@@ -7807,7 +7817,7 @@ impl RootView {
                             div()
                                 .text_xs()
                                 .text_color(rgb(theme::text_faint()))
-                                .child("Enter opens the first match • Esc closes"),
+                                .child("↑↓ navigate • Enter opens • Esc closes"),
                         ),
                 )
             }
@@ -13141,6 +13151,20 @@ impl gpui::Render for RootView {
                 if key == "escape" && this.modal == Modal::QuickSwitch {
                     this.modal = Modal::None;
                     cx.notify();
+                    return;
+                }
+                if this.modal == Modal::QuickSwitch && (key == "down" || key == "up") {
+                    let query = this.quick_input.read(cx).text().to_string();
+                    let len = this.quick_entries(&query).len();
+                    if len > 0 {
+                        if key == "down" {
+                            this.quick_selected = (this.quick_selected + 1) % len;
+                        } else {
+                            this.quick_selected =
+                                if this.quick_selected == 0 { len - 1 } else { this.quick_selected - 1 };
+                        }
+                        cx.notify();
+                    }
                     return;
                 }
                 if !this.mention_suggestions.is_empty() {
