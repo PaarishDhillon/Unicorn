@@ -946,6 +946,26 @@ test('Unicorn server REST + DB + rooms integration', async (t) => {
     const searchOutsider = await call('GET', '/search?q=websocket', friendData.token);
     assert.equal(searchOutsider.status, 200);
     assert.equal((searchOutsider.json.results as unknown[]).length, 0);
+
+    // 23. WS relay:voice between two clients sharing a voice channel
+    const relayPromise = wsNextEvent(voiceOutsiderWs, 'relay:voice');
+    voiceHostWs.send(
+      JSON.stringify({
+        event: 'relay:voice',
+        payload: {
+          toUserId: outsider.user.id,
+          channelId: loungeBId,
+          pcm: { data: [1, 2, 3, 4] },
+          sampleRate: 48000,
+          channels: 1,
+          codec: 'opus',
+          timestamp: 123
+        }
+      })
+    );
+    const relayed = await relayPromise;
+    assert.equal(relayed.fromUserId, hostData.user.id);
+    assert.equal(relayed.codec, 'opus');
   } finally {
     voiceHostWs.close();
     voiceOutsiderWs.close();

@@ -725,6 +725,10 @@ export function attachSocketHandlers(
         ...payload,
         fromUserId: user.id
       });
+      wsPublishToUsers([payload.toUserId], 'relay:voice', {
+        ...payload,
+        fromUserId: user.id
+      });
     });
 
     socket.on('relay:screen-request', (payload) => {
@@ -969,6 +973,20 @@ export function attachSocketHandlers(
       };
       emitter.emit(event, relayPayload);
       wsPublishToUsers([toUserId], event, relayPayload);
+      return;
+    }
+    if (event === 'relay:voice') {
+      const p = (payload ?? {}) as { channelId?: string; toUserId?: string };
+      const channelId = p.channelId ?? '';
+      const toUserId = p.toUserId ?? '';
+      if (rooms.getUserVoiceChannel(user.id) !== channelId) return;
+      if (rooms.getUserVoiceChannel(toUserId) !== channelId) return;
+      const relayPayload = { ...(payload as Record<string, unknown>), fromUserId: user.id };
+      const emitter = io.to(`user:${toUserId}`) as unknown as {
+        emit: (e: string, p: unknown) => void;
+      };
+      emitter.emit('relay:voice', relayPayload);
+      wsPublishToUsers([toUserId], 'relay:voice', relayPayload);
       return;
     }
     if (event === 'stream:start') {
