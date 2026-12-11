@@ -841,7 +841,7 @@ impl H264Decoder {
                             break;
                         }
                         let (rgba, fw, fh) =
-                            nv12_to_rgba_scaled(&nv12, self.width, self.height, 1920);
+                            nv12_to_rgba_scaled(&nv12, self.width, self.height, 2560);
                         frames.push(DecodedFrame {
                             width: fw,
                             height: fh,

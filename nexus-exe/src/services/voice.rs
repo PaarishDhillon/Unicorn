@@ -100,6 +100,8 @@ pub enum VoiceCommand {
         sample_rate: u32,
         channels: u16,
     },
+    /// One relayed (relayed-over-socket) encoded screen frame for a watched user.
+    RelayScreenFrame { user_id: String, data: Vec<u8> },
     StartScreenShare,
     StopScreenShare,
     ScreenWatcherJoined { user_id: String },
@@ -454,6 +456,7 @@ struct VoiceService {
     relay_producers: HashMap<String, ringbuf::HeapProd<f32>>,
     relay_speaking: HashMap<String, bool>,
     relay_logged: HashSet<String>,
+    relay_screen_announced: HashSet<String>,
     screen_stop: Arc<AtomicBool>,
     screen_pump_handle: Option<tokio::task::AbortHandle>,
     screen_sharing: bool,
@@ -581,6 +584,7 @@ impl VoiceService {
             relay_producers: HashMap::new(),
             relay_speaking: HashMap::new(),
             relay_logged: HashSet::new(),
+            relay_screen_announced: HashSet::new(),
             screen_stop: Arc::new(AtomicBool::new(false)),
             screen_pump_handle: None,
             screen_sharing: false,
@@ -1527,6 +1531,7 @@ impl VoiceService {
         self.relay_producers.clear();
         self.relay_speaking.clear();
         self.relay_logged.clear();
+        self.relay_screen_announced.clear();
         self.connected_peers.lock().unwrap().clear();
         self.channel_id.clear();
     }
@@ -1975,6 +1980,22 @@ async fn run_loop(
                 channels,
             } => {
                 service.handle_relay_audio(&user_id, &data, sample_rate, channels);
+            }
+            VoiceCommand::RelayScreenFrame { user_id, data } => {
+                if service.watched_users.contains(&user_id) {
+                    let announce = service.relay_screen_announced.insert(user_id.clone());
+                    service.start_screen_decoder_pump();
+                    if let Some(tx) = service.screen_recv_tx.lock().unwrap().clone() {
+                        let _ = tx.send((user_id.clone(), data));
+                    }
+                    if announce {
+                        let _ = out.send(VoiceEvent::PeerTransport {
+                            user_id: user_id.clone(),
+                            stream_kind: "screen".to_string(),
+                            transport: "relay".to_string(),
+                        });
+                    }
+                }
             }
             VoiceCommand::SetMuted(muted) => {
                 service.muted.store(muted, Ordering::Relaxed);

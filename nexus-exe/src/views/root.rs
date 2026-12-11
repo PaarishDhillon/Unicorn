@@ -207,6 +207,9 @@ pub struct RootView {
     reaction_picker_for: Option<String>,
     last_frame_notify_ms: i64,
     drag_over_channel: Option<String>,
+    relay_requested: HashSet<String>,
+    watch_started_ms: HashMap<String, i64>,
+    relay_rx_counts: HashMap<String, u64>,
     editing_category_id: Option<String>,
     confirm_friend_action: Option<(String, String)>,
     last_send_ms: HashMap<String, i64>,
@@ -628,6 +631,40 @@ fn parse_markdown(content: &str) -> Vec<MdSeg> {
     segs
 }
 
+fn b64_decode(input: &str) -> Option<Vec<u8>> {
+    fn val(c: u8) -> Option<u8> {
+        match c {
+            b'A'..=b'Z' => Some(c - b'A'),
+            b'a'..=b'z' => Some(c - b'a' + 26),
+            b'0'..=b'9' => Some(c - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    let mut i = 0;
+    while i + 4 <= bytes.len() {
+        let chunk = &bytes[i..i + 4];
+        let pad = chunk.iter().filter(|&&c| c == b'=').count();
+        let mut v = [0u8; 4];
+        for j in 0..4 {
+            v[j] = if chunk[j] == b'=' { 0 } else { val(chunk[j])? };
+        }
+        let n = ((v[0] as u32) << 18) | ((v[1] as u32) << 12) | ((v[2] as u32) << 6) | (v[3] as u32);
+        out.push((n >> 16) as u8);
+        if pad < 2 {
+            out.push((n >> 8) as u8);
+        }
+        if pad < 1 {
+            out.push(n as u8);
+        }
+        i += 4;
+    }
+    Some(out)
+}
+
 fn presence_color(presence: &str) -> u32 {
     match presence {
         "online" => theme::GREEN,
@@ -901,6 +938,9 @@ impl RootView {
             reaction_picker_for: None,
             last_frame_notify_ms: 0,
             drag_over_channel: None,
+            relay_requested: HashSet::new(),
+            watch_started_ms: HashMap::new(),
+            relay_rx_counts: HashMap::new(),
             editing_category_id: None,
             confirm_friend_action: None,
             last_send_ms: HashMap::new(),
@@ -913,6 +953,46 @@ impl RootView {
                     .await;
                 let _ = this.update(cx, |view, cx| {
                     if view.slowmode_remaining_ms() > 0 {
+                        cx.notify();
+                    }
+                    // Relay fallback: watched stream with no fresh frames
+                    // after 6s and no P2P connection -> request relay.
+                    let now = now_ms();
+                    let mut to_request: Vec<(String, String)> = Vec::new();
+                    for uid in view.watched_users.clone() {
+                        if view.relay_requested.contains(&uid) {
+                            continue;
+                        }
+                        if view
+                            .peer_transports
+                            .get(&format!("screen:{uid}"))
+                            .map(|s| s.as_str())
+                            == Some("p2p")
+                        {
+                            continue;
+                        }
+                        let last = view
+                            .stream_frame_stamps
+                            .get(&uid)
+                            .and_then(|stamps| stamps.back().copied());
+                        let started = view.watch_started_ms.get(&uid).copied();
+                        let stale = match last {
+                            Some(t) => now - t > 6_000,
+                            None => started.map(|t| now - t > 6_000).unwrap_or(false),
+                        };
+                        if stale {
+                            if let Some(cid) = view.voice_channel_id.clone() {
+                                to_request.push((uid, cid));
+                            }
+                        }
+                    }
+                    for (uid, cid) in to_request {
+                        view.relay_requested.insert(uid.clone());
+                        view.send_ws(
+                            "relay:screen-request",
+                            json!({ "streamerUserId": uid, "channelId": cid, "active": true }),
+                            None,
+                        );
                         cx.notify();
                     }
                 });
@@ -1457,6 +1537,66 @@ impl RootView {
                     }
                 }
             }
+            "relay:screen-frame" => {
+                let from = payload
+                    .get("fromUserId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if !from.is_empty() && self.watched_users.iter().any(|u| u == &from) {
+                    let p2p = self
+                        .peer_transports
+                        .get(&format!("screen:{from}"))
+                        .map(|s| s.as_str())
+                        == Some("p2p");
+                    if !p2p {
+                        let codec = payload
+                            .get("codec")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let is_h264 = codec.contains("avc")
+                            || codec.to_ascii_lowercase().contains("h264")
+                            || codec.contains("6400");
+                        if is_h264 {
+                            if let Some(b64) = payload.get("data").and_then(|v| v.as_str()) {
+                                if let Some(bytes) = b64_decode(b64) {
+                                    if let Some(tx) = &self.voice_tx {
+                                        let _ = tx.send(VoiceCommand::RelayScreenFrame {
+                                            user_id: from.clone(),
+                                            data: bytes,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        let count = {
+                            let e = self.relay_rx_counts.entry(from.clone()).or_insert(0);
+                            *e += 1;
+                            *e
+                        };
+                        let kind = payload.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+                        if count <= 4 || kind == "key" || count % 2 == 0 {
+                            let cid = payload
+                                .get("channelId")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.to_string())
+                                .or_else(|| self.voice_channel_id.clone());
+                            if let Some(cid) = cid {
+                                self.send_ws(
+                                    "relay:screen-ack",
+                                    json!({
+                                        "toUserId": from,
+                                        "channelId": cid,
+                                        "seq": payload.get("seq").cloned().unwrap_or(Value::Null),
+                                        "timestamp": payload.get("timestamp").cloned().unwrap_or(Value::Null),
+                                    }),
+                                    None,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
             "relay:voice" => {
                 let from = payload
                     .get("fromUserId")
@@ -1879,8 +2019,18 @@ impl RootView {
                 stream_kind,
                 transport,
             } => {
+                let is_p2p_screen = transport == "p2p" && stream_kind == "screen";
                 self.peer_transports
                     .insert(format!("{stream_kind}:{user_id}"), transport);
+                if is_p2p_screen && self.relay_requested.remove(&user_id) {
+                    if let Some(cid) = self.voice_channel_id.clone() {
+                        self.send_ws(
+                            "relay:screen-request",
+                            json!({ "streamerUserId": user_id, "channelId": cid, "active": false }),
+                            None,
+                        );
+                    }
+                }
             }
             VoiceEvent::RemoteSpeaking { user_id, speaking } => {
                 for p in &mut self.voice_participants {
@@ -3688,6 +3838,9 @@ impl RootView {
     }
 
     fn start_watching(&mut self, streamer_id: String, streamer_name: String, channel_id: String, cx: &mut Context<Self>) {
+        self.watch_started_ms
+            .entry(streamer_id.clone())
+            .or_insert_with(now_ms);
         if !self.watched_users.iter().any(|u| u == &streamer_id) {
             self.send_ws(
                 "stream:watch",
@@ -3705,6 +3858,17 @@ impl RootView {
     /// Remove a user from the watch list and refocus the theater. Does not
     /// send signaling — callers handle stream:unwatch / CloseScreenPeer.
     fn stop_watching_user(&mut self, uid: &str, cx: &mut Context<Self>) {
+        self.watch_started_ms.remove(uid);
+        self.relay_rx_counts.remove(uid);
+        if self.relay_requested.remove(uid) {
+            if let Some(cid) = self.voice_channel_id.clone() {
+                self.send_ws(
+                    "relay:screen-request",
+                    json!({ "streamerUserId": uid, "channelId": cid, "active": false }),
+                    None,
+                );
+            }
+        }
         self.watched_users.retain(|u| u != uid);
         self.screen_images.remove(uid);
         self.stream_frame_stamps.remove(uid);
