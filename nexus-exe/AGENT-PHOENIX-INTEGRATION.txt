@@ -1,0 +1,603 @@
+================================================================================
+UNICORN DESKTOP (nexus-exe) — AGENT BRIEF: FIX + FULL FEATURE INTEGRATION
+Inspired by Discord Phoenix architecture. Self-contained context for a coding agent.
+================================================================================
+
+--------------------------------------------------------------------------------
+0. HOW TO USE THIS FILE / HARD RULES
+--------------------------------------------------------------------------------
+You are working in:  nexus-exe/          (this crate: unicorn-desktop, GPUI 0.3.0)
+Parent workspace:     ../                (Unicorn monorepo: shared/ server/ client/ electron/)
+Companion RE docs:    ../docs/reverse-engineering/discord.md
+                      ../docs/reverse-engineering/discord-phoenix.md
+GPUI API reference:   ../llms.txt        (full GPUI 0.3.0 docs dump — read before GPUI work)
+
+RULES — DO NOT VIOLATE:
+1. Unicorn is SELF-HOSTED. All networking targets the existing Unicorn Node
+   server (default http://127.0.0.1:3001). NEVER connect to, impersonate, or
+   reuse Discord's servers, gateway, REST API, tokens, or protocol wire formats.
+   Discord Phoenix is an ARCHITECTURE REFERENCE ONLY (what layers/features exist
+   and how they compose). Reimplement behaviours in Unicorn's own stack.
+2. Do not copy Discord branding/code/names into Unicorn APIs. Use Unicorn names
+   (e.g. a future native bridge is "unicornNative", never "DiscordNative").
+3. Keep the existing client<->server contract compatible unless a feature spec
+   below explicitly says otherwise (camera, §3.4). The web client (../client)
+   and Electron shell must keep working against the same server.
+4. NO FAKE TOGGLES. Every settings switch must reach the real pipeline, or be
+   removed/disabled with a "not implemented" state. (Two current violations are
+   listed in §1 — fix them first.)
+5. Pin discipline: gpui/gpui_platform = "0.3.0" (Cargo.toml:7-8). Do NOT bump
+   majors casually. For every other new crate, verify API against the exact
+   version docs.rs shows for the version Cargo resolves — do not code from
+   memory. rustc on this machine: 1.100.1 stable, x86_64-pc-windows-msvc.
+6. Windows-first is acceptable (existing code is), but keep non-Windows code
+   compiling behind cfg gates where the existing code already does so.
+7. After each phase: `cargo test` must stay green (baseline in §1.3), and run
+   the manual matrix in §6. Do not commit `dist/` binaries unless asked.
+
+BUILD/RUN (from nexus-exe/, Developer PowerShell so link.exe resolves):
+  cargo run | cargo build --release | copy target\release\unicorn-desktop.exe dist\
+Server: from workspace root: npm run dev (dev) or npm start (built server).
+Logs:   %APPDATA%\Unicorn\voice.log , %APPDATA%\Unicorn\screen.log
+
+--------------------------------------------------------------------------------
+1. VERIFIED CURRENT STATE (audited 2026-12-12 — trust this over README prose)
+--------------------------------------------------------------------------------
+1.1 File map (src/, lines):
+  main.rs                 44   app entry, window 1280x780 min 900x560 (main.rs:16-44)
+  theme.rs               298   colours/fonts; current_theme_id() is DEAD (warning)
+  components/text_field.rs 822 text input + key bindings (bind_text_field_keys)
+  services/api.rs        885   REST client (reqwest blocking): DTOs, bearer auth
+                               (api.rs:271-300), multipart upload, run_blocking (api.rs:875)
+  services/ws.rs         102   plain-WS transport to server /ws (see 1.2)
+  services/voice.rs     2987   ALL voice+screen WebRTC/relay engine (see 1.3)
+  services/screen.rs    1381   capture + MF H.264 enc/dec + WASAPI loopback (see 1.4)
+  views/connect.rs       291   login/register screen; writes GPUI credentials (connect.rs:105)
+  views/root.rs        13937   EVERYTHING UI: workspace, chat, voice arena, GoLive
+                               modal, settings modal, toasts (monolith — split gradually)
+  services/mod.rs            4 lines: api, screen, voice, ws
+NOTE: nexus-exe/README.md "Planned layout" (state/, views per screen) is aspirational
+and WRONG vs reality. The file map above is reality.
+
+1.2 Transport (must not break):
+  - REST: ApiClient bearer-token JSON (api.rs:277-300); server base default
+    http://127.0.0.1:3001, user-configurable in connect screen.
+  - WS: ws.rs connects to "{base}/ws?token={token}" (ws.rs:20-25) on a dedicated
+    thread w/ own Tokio runtime (ws.rs:37-47). Frames are JSON text:
+    out {event, payload, ackId?} (ws.rs:58-69), in forwarded as serde_json::Value;
+    a synthetic {"event":"__closed"} is sent on disconnect (ws.rs:50,98).
+    WsCommand::Send/Close enum (ws.rs:11-18). Reconnect/resync UI logic lives in
+    root.rs (grep "__closed" to find it) — ws.rs itself does ONE connect attempt.
+  - Server event names this client already uses (keep stable): stream:start
+    {resolution,fps,maxBitrateKbps,codec:"H264",degradationPreference,
+     includeSystemAudio,sourceName} (root.rs:4566-4580), stream:stop (root.rs:4529),
+    relay:voice {toUserId,channelId,pcm,sampleRate:48000,channels:2,codec:"opus",
+     timestamp} (voice.rs:2938-2949), plus rtc:offer/answer/ice-candidate and
+    voice:join/leave/state, call:* via Signal pass-through (voice.rs:2640-2642).
+    Canonical contract: ../shared/src/types.ts (client->server ~line 320,
+    server->client ~line 378) and ../server/src/socket.ts.
+
+1.3 Voice service (services/voice.rs — the heart; owned by connect_voice(), voice.rs:2971)
+  - Threading: dedicated std::thread + multi-thread Tokio runtime (2 workers if
+    build fails it silently returns — note). UI talks via VoiceCommand in /
+    VoiceEvent out unbounded channels. NEVER call GPUI from this thread.
+  - VoiceCommand (voice.rs:66-134): Join/PeerJoined/PeerLeft/SyncPeers/Signal,
+    SetMuted, SetDeafened, SetUserVolume(user,0..2), SetIceServers (applies to NEW
+    PCs only), SetVadThreshold(0.001..0.5 RMS), SetPttBlocked, SetDevices{input,
+    output} (restarts audio if in channel, voice.rs:2692-2698), SetStreamSettings
+    {width clamped >=16, height>=16, fps clamp 1..120, bitrate_kbps, source},
+    RelayAudio, RelayScreenFrame, RelayScreenAudio{opus?} , DropRelayScreenAudio,
+    StartScreenShare{source_title, system_audio}, StopScreenShare,
+    ScreenWatcherJoined/Left, RelayWatcherJoined/Left, ForceScreenKeyframe,
+    CloseScreenPeer, Leave, Close.
+  - VoiceEvent (voice.rs:136-184): SignalOut, LocalSpeaking, LocalLevel(0..1),
+    RemoteSpeaking, ScreenFrame{user_id, RenderImage, bytes}, PeerTransport
+    {"p2p"|"relay"|"failed", stream_kind "voice"|"screen"}, RelayScreenAudioOut,
+    PeerRtt, RelayFrameOut{kind,seq,w,h,data}, Error(String), Left.
+  - Peer model: Mesh. One RTCPeerConnection per remote peer per kind; polite-peer
+    rule should_offer(self_id > peer_id) lexicographic (voice.rs:750-752) mirrors
+    web peerManager (prevents double-offer deadlock — keep!). Pending ICE buffered
+    per unknown peer (voice.rs:631). ICE servers built from settings + server-
+    provided list merged in root apply_voice_settings (root.rs:3061-3070);
+    defaults Google+Cloudflare STUN (voice.rs:671-680).
+  - Mic path (spawn_mic_pump, voice.rs:2802-2967): cpal input ringbuf -> linear-
+    interpolate resample to 48kHz mono, 20ms/960-sample frames (2839-2855) ->
+    RMS energy; speaking = !muted/deafened/ptt_blocked && rms > threshold
+    (2857-2867), LocalLevel throttled ~10Hz (2868-2874) -> duplicate mono to
+    STEREO and Opus-encode (Application::Voip, voice.rs:2816, 2878-2885; NO
+    explicit bitrate/FEC/DTX configuration exists today) -> TrackLocalStaticSample
+    per peer (payload type parsed from SDP, default 111) AND, when peer not
+    ICE-connected and speech hangover (50 frames ≈1s, voice.rs:2898-2902) active,
+    mirror as relay:voice socket event. Playback: per-user ringbufs ("mixer") +
+    Volumes gain -> cpal output (search start_audio in voice.rs).
+  - Devices: list_audio_devices() (voice.rs:730-742) uses cpal Display strings as
+    names (cpal 0.18 has no name()); pick_48k_config prefers 48k (voice.rs:2487).
+  - Screen send: start_screen_share (called voice.rs:2724) spawns capture pump ->
+    NV12 -> H264Encoder (screen.rs) -> one screen PC per watcher (created on
+    ScreenWatcherJoined, voice.rs:2735-2742) + relay fan-out RelayFrameOut with
+    forced keyframe for late joiners (RelayWatcherJoined, voice.rs:2772-2780).
+    Screen audio: WASAPI loopback -> Opus -> screen-audio tracks + relay mirror.
+    Screen receive: H264Decoder (screen.rs:756) -> nv12_to_rgba_scaled ->
+    VoiceEvent::ScreenFrame(RenderImage) for GPUI tiles. Relay receive decoders
+    are separate maps (voice.rs:638-649) with direct-screen-audio suppression
+    (voice.rs:646-648) — preserve that anti-double-playback logic.
+  - Self-preview exists (root self_preview_image). HUD stats exist via PeerRtt.
+
+1.4 Screen service (services/screen.rs)
+  - Capture: windows-capture 1.5 WGC. start_capture_stream(stop, source_title)
+    (screen.rs:195-258): None => Monitor::primary() ONLY (no multi-monitor);
+    Some(title) => Window::from_name(title), FALLBACK to primary on error.
+    Handler copies each frame (as_nopadding_buffer().to_vec(), screen.rs:171-177)
+    into sync_channel(8) with try_send DROP-ON-FULL (178-187) — real-time policy.
+  - Convert: rgba_to_nv12 nearest-neighbour BT.601 limited (screen.rs:262+).
+    nv12_to_rgba (745) is DEAD code; nv12_to_rgba_scaled (729) is used.
+  - Encoder: H264Encoder::new(w,h,fps,bitrate_kbps) (screen.rs:387): MFStartup,
+    MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, SORTANDFILTER_APPROVED_ONLY, NV12->H264)
+    (391-408) and USES THE FIRST ENUMERATED ENCODER ("using first", 417) — no
+    hardware preference, no friendly-name logging, no async-MFT handling.
+    Sets MF_MT_AVG_BITRATE (464-467), profile 100 / level 52 (477-478),
+    keyframe spacing (480+). Drop impl exists (1111).
+  - Decoder: H264Decoder same enumeration pattern (screen.rs:764-808), reconfigures
+    output on format change (958-1022).
+  - Loopback: start_loopback_capture (screen.rs:1127): CoInitializeEx(MTA) per
+    thread (1157), MMDeviceEnumerator default RENDER endpoint eConsole ONLY
+    (1163-1168), Initialize(SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK) (1201-1208),
+    manual format handling incl. WAVE_FORMAT_EXTENSIBLE (1172-1200), manual
+    resample to 48k stereo pairs (1228-1232). sync_channel(64).
+  - Dead spike code: spike_png_path/SpikeCapture/capture_one_frame_spike
+    (screen.rs:50,57,96) never used — reusable for picker thumbnails (§3.3) or delete.
+
+1.5 UI/settings (views/root.rs + connect.rs)
+  - Modal enum root.rs:77-95 (None, CreateServer, JoinServer, CreateChannel,
+    Settings, Profile, Search, ConfirmDelete, Roles, CreateCategory, GoLive,
+    Lightbox, Invite, QuickSwitch, Pins, Shortcuts, ServerSettings).
+  - GoLive picker: toggle_share_screen (root.rs:4527-4559) enumerates WINDOW
+    TITLES only (Window::enumerate, dedup, excludes titles containing "Unicorn",
+    4543-4554); primary display is implicit (source=None). NO monitor list, NO
+    thumbnails. begin_share (4561-4595) sends stream:start then
+    VoiceCommand::StartScreenShare{source_title, system_audio}.
+  - LocalSettings root.rs:357-406 persisted to %APPDATA%\Unicorn\settings.json
+    (434-440): input/output_device, vad_percent (web scale 2..60, vad_rms()=pct*
+    0.002 root.rs:409-411), ptt_enabled/ptt_key("v"), echo_cancellation=true,
+    noise_suppression=true, auto_gain=true, sound_effects, stream_resolution
+    ("source"|2160p|1440p|1080p|720p; stream_dims() root.rs:413-421 — NOTE bug:
+    "source" maps to 1280x720 with source=true), stream_fps=60,
+    stream_bitrate_kbps=25000, system_audio=true, STUN/TURN fields,
+    notifications_enabled=true, theme.
+    apply_voice_settings() (root.rs:3059-3088) sends SetIceServers, SetVadThreshold,
+    SetDevices, SetStreamSettings, SetPttBlocked — and NOTHING for
+    echo_cancellation/noise_suppression/auto_gain (grep voice.rs: ZERO matches).
+    ==> These three toggles are currently UI-only lies. Fix per §3.1/§3.2 or disable.
+  - Notifications: push_notification() root.rs:2968-2993 = in-app toasts (max 4,
+    6s TTL) + MessageBeep thread for message toasts when sound_effects on.
+    No OS toast, no tray icon.
+  - Credentials: login writes GPUI OS-keychain credentials
+    cx.write_credentials(&server,&user_id,token) (connect.rs:105); logout deletes
+    (root.rs:5474). BUG: startup auto-login reads
+    cx.read_credentials("http://127.0.0.1:3001") HARDCODED (root.rs:2485) while
+    writes use the user-entered server URL — auto-login silently fails for any
+    non-default server. Fix in §3.7.
+  - PTT: in-window key handling sets SetPttBlocked (root.rs:13886-13896 area);
+    no global hook — PTT does nothing when app unfocused.
+  - Volumes persisted per user (root.rs:343-352, volumes.json beside settings).
+
+1.6 Baseline (verified): `cargo test` => 2 tests PASS (encoder_tests:
+  encoder_emits_sps_pps_before_idr, encoder_decoder_round_trip — screen.rs:1074,1092),
+  36 warnings. Server must be running for manual runs (npm run dev at root).
+
+--------------------------------------------------------------------------------
+2. TARGET ARCHITECTURE (Phoenix-inspired, Unicorn-adapted)
+--------------------------------------------------------------------------------
+Phoenix reference (../docs/reverse-engineering/discord-phoenix.md) in one picture:
+GPUI-native UI crates -> ops/state crates -> own Rust gateway+HTTP+SQLite client
+crates; media in an OUT-OF-PROCESS engine (discord_media.exe + media_core.dll)
+over token-checked pipe IPC; HW encoder probed beforehand (video-codec-probe);
+CEF webviews only for embedded web content, bridged by JS shims; GPU frames
+shared via D3D shared handles/fences.
+
+Unicorn adaptation — KEEP the self-hosted server as transport (no Rust gateway
+rewrite; the Node server + /ws contract stays):
+
+  views/root.rs (split incrementally, §5)         GPUI entities, cx.notify() discipline
+    |  VoiceCommand/VoiceEvent channels (existing pattern — extend, don't replace)
+  services/                                        thread-owning services, channel APIs
+    voice.rs        mesh WebRTC + relay fallback + mic/speaker pumps  (exists)
+    screen.rs       WGC capture, NV12, MF H.264 enc/dec, WASAPI loopback (exists)
+    audiofx.rs      NEW: denoise (RNNoise) + AGC inserted in mic pump (§3.2)
+    encoder_probe.rs NEW: HW encoder enumeration/verdict store (§3.3)
+    camera.rs       NEW: camera capture -> same video-track machinery (§3.4)
+    recorder.rs     NEW: local MP4 clip recording from encoded frames (§3.5)
+    notify.rs       extract push_notification from root.rs (§3.6)
+    devices.rs      NEW: extract device enum/pick-48k from voice.rs (§3.1)
+    store.rs        NEW (later): rusqlite cache + drafts (§3.7)
+    api.rs / ws.rs  REST + /ws transport (exist; harden ws.rs §3.8)
+  server (../server) + shared (../shared)         only camera kind changes (§4)
+
+Media-engine isolation (Phoenix's signature move) is Phase 6 (§3.9): first make
+the in-process seams clean (commands in, encoded packets/events out), then move
+capture+encode+loopback behind a named-pipe child process. Do NOT build CEF,
+game-hook injection, or a Rust gateway — explicitly out of scope (§7).
+
+--------------------------------------------------------------------------------
+3. FEATURE SPECS (do in order; each ends with its acceptance test)
+--------------------------------------------------------------------------------
+
+3.1 VOICE CORRECTNESS + REAL AUDIO TOGGLES (Phase 1 — fix the lies first)
+Phoenix ref: device policy/watch crates, VAD permission flow, PTT latency
+telemetry, Krisp status surface (discord-phoenix.md §3.1/§3.4).
+
+a) Wire-or-remove the dead toggles:
+   - echo_cancellation: webrtc 0.21/rtc 0.21 does NOT expose a usable APM/AEC
+     pipeline from cpal (verify in ~/.cargo registry sources for the resolved
+     versions before promising anything). Implementable honest version:
+     (i) add VoiceCommand::SetCommsDevices(bool): when ON, resolve input/output
+     to the Windows *Communications* endpoints (IMMDeviceEnumerator
+     GetDefaultAudioEndpoint(eCapture/eRender, eCommunications)) instead of
+     eConsole/default — Windows then applies its own comm-mode AEC/AGC at the
+     endpoint. Label the UI toggle "Use communications devices (system echo
+     cancellation)" when ON. (ii) Playback-to-mic leakage otherwise documented
+     in UI copy ("headphones recommended"). If comms-device switching proves
+     unreliable with cpal device matching, DISABLE the toggle with tooltip
+     "unavailable" rather than leaving a no-op. Never ship a fake ON state.
+   - noise_suppression / auto_gain: implement in §3.2 (RNNoise + gain), wired
+     through new VoiceCommands SetDenoiseEnabled(bool)/SetAgcEnabled(bool) sent
+     from apply_voice_settings() (root.rs:3059) like every other setting.
+b) Opus configuration (mic pump voice.rs:2816,2878-2885):
+   - Call encoder.set_bitrate(): voice preset 32_000 mono-equivalent; screen
+     audio track 64_000 stereo (separate encoder in screen-audio path — find it).
+   - encoder.set_fec(true); set_inband_fec... (opus crate 0.4 API: check exact
+     method names in docs). DTX: leave OFF while VAD gate exists (double gating
+     causes clipped word onsets); add only behind the VAD-off mode.
+   - Mono vs stereo: today mono mic is duplicated to stereo "for the default
+     opus codec (2ch)" (voice.rs:2878). Attempt mono end-to-end (Encoder
+     Channels::Mono + SDP opus fmtp sprop-stereo=0 via the codec registration
+     paths register_h264/register_screen_opus at voice.rs:455-530) and verify
+     against web client playback + relay decode (relay assumes channels field —
+     voice.rs:2944 sends channels:2; update to actual). If web interop breaks,
+     keep stereo and document why. Half the uplink bitrate is at stake.
+c) VAD robustness: add hysteresis in spawn_mic_pump: speaking turns ON at
+   rms>threshold, OFF only after N consecutive frames below threshold*0.7
+   (e.g. 12 frames ≈240ms) — reuse the relay_hangover pattern (2898-2902) for
+   LocalSpeaking too, so the ring doesn't flicker. Keep LocalLevel raw RMS.
+d) Device switching reliability: cpal Display-name matching (voice.rs:727-742)
+   breaks when drivers rename devices. Persist BOTH name and a best-effort id
+   string; on mismatch fall back to default with a status line (not silence).
+   Re-enumerate when Settings opens and on audio-stream error; the existing
+   restart_audio path (voice.rs:2696) is the mechanism — call it, don't fork it.
+e) PTT global hook (optional in this phase): if ptt_enabled, install a low-
+   level WH_KEYBOARD_LL hook (windows crate, Win32_System_LibraryLoader +
+   Win32_UI_WindowsAndMessaging::SetWindowsHookExW) on a dedicated thread that
+   ONLY observes the configured key (parse ptt_key; support single chars +
+   common names like "Space") and flips SetPttBlocked via the command channel.
+   Must unhook on toggle-off, on Leave, and on app quit-path Drop. If hook
+   proves flaky with GPUI focus handling, ship in-app PTT only and say so in UI.
+
+ACCEPTANCE: two GPUI clients + one web client in a voice channel: no silent
+deadlock (polite-peer rule intact), speaking ring stable, echo toggle visibly
+changes endpoint selection or is honestly disabled, denoise toggle audibly
+changes noise floor (with §3.2), settings survive restart.
+
+3.2 AUDIO FX: RNNoise DENOISE + SIMPLE AGC (Phase 1, same mic pump)
+Phoenix ref: Krisp in media engine w/ model files + status taxonomy
+(discord-phoenix.md §3.4). Unicorn equivalent without model hosting: RNNoise.
+
+a) Add a processor seam in spawn_mic_pump (voice.rs:2802): after resample to
+   48k mono frame, BEFORE energy/VAD and encode: if denoise_enabled, run
+   frame through processor in 10ms subframes (RNNoise works on 480-sample
+   frames; current pump produces 960 — split each 20ms frame into 2 halves,
+   process in order, reassemble). Prefer the `rnnoise` crate (pure-Rust port);
+   VERIFY current version/API/licence on docs.rs, pin it, add #[cfg(test)]
+   identity test (silence in -> silence out; sine passes through roughly).
+b) AGC: simple per-frame RMS normaliser targeting ~-18dBFS with slow attack/
+   release (gain clamp 0.25..4.0, smoothed) applied after denoise, before encode.
+   Toggle via SetAgcEnabled. Keep bypass bit-exact when both off (A/B testable).
+c) Threading/CPU: processor lives INSIDE spawn_mic_pump's task (single owner,
+   no locks). If RNNoise CPU hurts on low-end, that's the user's toggle — default
+   noise_suppression=true in settings matches current default (root.rs:390).
+d) Apply the same denoise to... mic only. NOT to received/system audio.
+
+ACCEPTANCE: white-noise played near mic is audibly reduced with toggle ON,
+measured in a recorded loopback test (manual ok); voice remains intelligible;
+no added latency >20ms; cargo test gains processor unit tests.
+
+3.3 SCREEN SHARE / GO LIVE UPGRADE (Phase 2)
+Phoenix ref: capture picker (Applications/Entire Screen/Devices) -> engine;
+HW encoder probed by separate video-codec-probe.exe into a capability store;
+SW fallback explicit (discord-phoenix.md §3.2).
+
+a) Source picker v2 (root.rs:4527-4595 + screen.rs:195-258):
+   - Displays: enumerate monitors via windows-capture (`Monitor::enumerate()` —
+     verify exact 1.5 API in registry source; fallback: Win32 EnumDisplayMonitors
+     via windows crate). Each entry: display name + resolution.
+   - Windows: keep existing title enumeration (root.rs:4543-4554).
+   - Replace `source_title: Option<String>` plumbing with an enum
+     CaptureSource { Display(usize), Window(String) } carried through
+     VoiceCommand::StartScreenShare (voice.rs:121-124) into
+     start_capture_stream (screen.rs:195). Display index must be stable at
+     start time (resolve to Monitor object immediately in capture thread).
+   - Thumbnails (nice-to-have, Phoenix/GUI pickers all have them): use the
+     one-frame spike (screen.rs:96 capture_one_frame_spike is dead code — revive
+     or delete) to grab a single frame per source on picker open, downscale,
+     send as gpui RenderImage thumbnails (pattern: VoiceEvent::ScreenFrame).
+     Thumbnails are best-effort: failures degrade to text rows.
+b) Encoder probe (NEW services/encoder_probe.rs; wire into H264Encoder):
+   - Enumerate ALL approved NV12->H264 encoder MFTs (extend screen.rs:401-408
+     enumeration; do NOT just take [0]). For each IMFActivate: read friendly
+     name (GetString(MFT_FRIENDLY_NAME)), detect async via
+     GetUINT32(MF_TRANSFORM_ASYNC). Classify hardware by friendly name heuristics
+     (NVIDIA/NVENC, Intel/QuickSync, AMD) OR async flag — log the table to
+     screen.log. Run probe on a background thread when Settings->Stream opens
+     and once on first share (cache verdict in LocalSettings as
+     encoder_preference: "auto"|"hardware"|"software" + last_probe_summary).
+   - Verify by TEST-ENCODING one 320x180 black NV12 frame through the chosen
+     MFT (like Phoenix's probe exe); if ActivateObject/encode fails, mark
+     backend broken and fall through to next candidate, finally the current
+     first-enumerated behaviour. Async MFTs: if MF_TRANSFORM_ASYNC and the
+     synchronous ProcessInput path fails, SKIP that MFT this phase (log it) —
+     wiring a full IMFMediaEventGenerator pump is Phase-6 work, not now.
+   - H264Encoder::new gains the preferred activate/name; the "using first"
+     log (screen.rs:417) becomes "using encoder: <friendly name> (hw/sw)".
+c) Bitrate/FPS behaviour:
+   - Enforce stream_fps in the screen pump consumer (capture arrival is
+     vsync-driven; throttle by dropping to the configured fps using Instant
+     pacing) — find the pump via grep "start_screen_share" in voice.rs.
+   - On PeerRtt degradation (existing event voice.rs:168-172) do NOT auto-
+     recreate the encoder mid-share in this phase; surface RTT/fps/bitrate in
+     the existing HUD only. (Adaptive bitrate via ICodecAPI is Phase-6 stretch:
+     check windows 0.62 `Win32_Media_MediaFoundation` CodecAPI interfaces
+     first; AVEncVideoForceKeyFrame already has a behavioural equivalent —
+     screen_force_keyframe, voice.rs:651.)
+   - Fix stream_dims "source" mapping (root.rs:413-421): source mode should
+     pass the CAPTURE size through (encoder at capture res, capped by a max
+     dimension setting), not a hardcoded 1280x720.
+d) Keep: try_send drop policy, forced keyframe on relay join, SPS/PPS-first
+   guarantee (existing encoder test must stay green).
+
+ACCEPTANCE: picker lists all monitors + windows with thumbnails-or-text;
+selecting monitor #2 shares THAT monitor; log line names the chosen encoder
+friendly name; 1080p60 share holds fps in HUD with <2s of encoder lag;
+web client watches GPUI share and vice versa (relay + direct both).
+
+3.4 CAMERA VIDEO (Phase 3 — the mesh's missing track kind)
+Phoenix ref: camera_capture modal ace, video background filter, camera options
+(discord-phoenix.md §3.3). Unicorn today: stream kinds are voice|screen only
+(../shared/src/types.ts StreamKind; ../client audioEngine getUserMedia video:false).
+
+a) Contract first (small, cross-workspace):
+   - shared/src/types.ts: extend the stream kind union with "camera"; extend
+     stream metadata type comments accordingly. Mirror in server validation
+     (../server/src/rooms.ts / socket.ts — grep "screen" kinds) and web client
+     (../client/src/webrtc/peerManager.ts slot keys "screen:in/out:<id>" pattern
+     at peerManager.ts:359 — add "camera:in/out:<id>", arena tile render).
+   - GPUI: treat camera exactly like a screen share owned by the same user:
+     stream:start with kind camera (follow however server distinguishes —
+     inspect LiveRoomManager stream metadata in rooms.ts before inventing fields;
+     prefer adding "kind":"camera" to the existing payload over new events).
+b) Capture (NEW services/camera.rs):
+   - Use `nokhwa` (verify version + Windows MF backend + API on docs.rs; pin it).
+     Enumerate devices, pick by stored name, capture 1280x720@30 RGB frames on
+     own thread -> channel of CapturedFrame-like struct (reuse screen::CapturedFrame).
+   - Mirror toggle: flip horizontally in the RGBA->NV12 conversion step
+     (add flag to rgba_to_nv12 or pre-flip rows in camera pump; cheap at 720p30).
+c) Send path: reuse screen machinery — add VoiceCommand::StartCamera{device,
+   mirror} / StopCamera; in voice.rs generalise "screen peer" creation into
+   share peers keyed by (user_id, kind) ONLY where it doesn't jeopardise the
+   working screen code (smallest change wins: parallel camera writers map +
+   camera pump mirroring the screen pump, sharing H264Encoder).
+d) Receive: camera frames arrive as video tracks; decode via H264Decoder;
+   render tiles in the voice arena (reuse ScreenFrame rendering path with a
+   kind tag so tiles show camera icon/name). Add VoiceEvent::CameraFrame or a
+   kind field on ScreenFrame (prefer kind field — one decode pipeline).
+e) Settings: camera device dropdown (reuse device-row UI patterns), resolution
+   preset (720p30 default, 1080p30 max), mirror toggle. DO NOT implement AI
+   background blur/replacement (out of scope; note as future).
+
+ACCEPTANCE: GPUI client publishes camera; web client sees it (and GPUI sees
+web camera publish after web client change); mute-camera stops track cleanly;
+two camera publishers in one channel don't deadlock offers (polite-peer rule).
+
+3.5 LOCAL CLIP RECORDING (Phase 4 — Phoenix Clips, Unicorn-scoped)
+Phoenix ref: standalone recorder child process + GPUI editor/gallery
+(discord-phoenix.md §3.5). Unicorn scope: LOCAL instant recording only.
+
+a) NEW services/recorder.rs: IMFSinkWriter-based MP4 writer (windows crate
+   Win32_Media_MediaFoundation; verify IMFMediaSink/IMFSinkWriter surface in
+   0.62). Inputs: (1) encoded H.264 access units tapped from the screen-send
+   pump (add a tap callback/channel BEFORE relay fan-out — zero-copy share of
+   Vec<u8>), (2) audio: mixed mic+system PCM from existing ringbufs encoded to
+   AAC via MF AAC encoder MFT (or skip audio v1 — decide by sink-writer
+   complexity; video-only .mp4 that plays everywhere beats broken A/V sync).
+b) Instant record only in v1: VoiceCommand::StartRecording/StopRecording,
+   output %APPDATA%\Unicorn\clips\unicorn-YYYYMMDD-HHMMSS.mp4, never overwrite.
+   "Clip last 30s" ring buffer is v2 (encoded GOP memory: at 25Mbps, 30s ≈ 94MB
+   — cap by duration config and drop-oldest-GOP; only attempt after v1 lands).
+c) UI: record button in voice arena + status line w/ elapsed time; errors via
+   VoiceEvent::Error. No upload, no editor, no ONNX auto-detection (non-goals).
+
+ACCEPTANCE: record while sharing screen with GPUI+web watcher; file plays in
+Windows Photos/VLC with correct duration; stop finalises moov (kill app mid-
+record must not corrupt PREVIOUS clips — write to .tmp then rename).
+
+3.6 NOTIFICATIONS + TRAY (Phase 4, small)
+Phoenix ref: native notifications module + tray/thumbar integration
+(discord.md §2.5). Unicorn: in-app toasts exist (root.rs:2968).
+a) Extract push_notification into services/notify.rs (keep root call sites).
+b) OS toasts when window unfocused: check GPUI 0.3 Window/App notification API
+   in ../llms.txt (search "system_notifications" example) and docs.rs for the
+   pinned version; use it only when `notifications_enabled` AND window is not
+   active (verify window-focus query API in 0.3; else always-on but dedupe with
+   in-app toast by id). MessageBeep behaviour unchanged.
+c) Tray icon: GPUI 0.3 has no tray API — implement behind cfg(windows) with the
+   windows crate Shell_NotifyIconW in notify.rs (icon from assets/unicorn.ico),
+   menu = Open/Quit only, balloon = same toasts. If this fights the GPUI event
+   loop, DEFER tray (mark TODO in code) — do not fake it.
+
+3.7 PERSISTENCE + CREDENTIALS (Phase 5)
+Phoenix ref: libdiscord/disk SQLite hydrate/persist + sealed Windows secrets
+(discord-phoenix.md §5).
+a) FIX FIRST: read_credentials hardcoded URL (root.rs:2485). Store the exact
+   server string used at write time (connect.rs:105 uses &server as typed;
+   normalise both sides identically: trim trailing '/', scheme as typed) and
+   read with THAT key. Add a regression note in code. Also handle missing
+   credential gracefully (show login — current behaviour) — no panic paths.
+b) settings.json schema_version: add `"schemaVersion":1` on save; loader
+   migrates defaults for missing keys (existing loader at root.rs:442+ already
+   default-fills — extend, don't rewrite). Volumes file likewise.
+c) Drafts: per-channel composer drafts (web client has them) — HashMap in
+   RootView persisted to drafts.json next to settings.json (debounced save on
+   text change; restore on channel switch). grep root.rs for existing draft
+   handling first; if present, just persist it.
+d) SQLite cache (rusqlite, bundled feature): tables users(id,...),
+   channels(id,server_id,...), messages(id,channel_id,ts,author_id,body),
+   read_states(channel_id,last_read_ts). Write-through from REST responses +
+   WS events in api/root handlers; hydrate servers/channels/messages on login
+   BEFORE REST completes (stale-while-revalidate). This is a big phase — only
+   after §3.1-3.4. Token stays in OS keychain (never SQLite).
+   Deferral acceptable: credentials+drafts+schema are the must-fix core.
+
+3.8 TRANSPORT HARDENING (ws.rs) (Phase 1, small, do early)
+Current: one-shot connect; __closed on any failure (ws.rs:47-99).
+a) Own the reconnect loop INSIDE ws.rs thread: on failure/close, wait backoff
+   (1s doubling to 30s, ±20% jitter via std time nanos), reconnect with same
+   URL/token, emit {"event":"__reconnected"} on success (root resyncs state —
+   find existing resync-on-__closed/__reconnected handling in root.rs and hook
+   it). Close command still terminates promptly (select! against cmd_rx).
+b) Binary frames: handle Message::Binary by attempting JSON parse identically
+   (forward compat if server ever sends binary relay); Ping/Pong default
+   tungstenite behaviour is fine — do not add custom ping unless server needs it.
+c) On auth rejection (HTTP 401 during handshake), emit __closed with payload
+   {"reason":"auth"} so UI can drop to login instead of looping forever.
+
+3.9 OUT-OF-PROCESS MEDIA ENGINE (Phase 6 — Phoenix's signature, LAST)
+Phoenix ref: discord_media.exe thin host + media_core.dll, token-checked pipe
+IPC, version-mismatch guard, GPU shared fences (discord-phoenix.md §1-2, §4).
+Unicorn staged version (encoded-packets only — NO GPU texture sharing yet):
+a) Seam first (in-process): define the exact packet-level boundary in voice.rs:
+   everything right of "encoded access unit + opus packet" goes over IPC;
+   UI/RTC/relay stay in main process. If the seam leaks (e.g. screen pump
+   reaching into writers map), refactor minimally before splitting.
+b) Helper binary: add [[bin]] unicorn-media (src/bin/unicorn-media.rs) reusing
+   services::screen (capture/encode/loopback) behind a Windows named pipe
+   (windows crate Win32_System_Pipes — verify feature names for 0.62:
+   "Win32_Storage_FileSystem" etc. may need adding to Cargo.toml windows
+   features). Protocol v1: length-prefixed JSON control frames + binary
+   payloads: Hello{version,token} / Ack|VersionMismatch / StartCapture{source,
+   w,h,fps,bitrate} / AccessUnit{pts,data} / AudioPacket{...} / Stop / Exit.
+   Token: main generates 32 random bytes (BCryptGenRandom via windows
+   Win32_Security_Cryptography, or rand crate — either, verify) passed via
+   CLI arg once; helper rejects pipes whose client pid/token mismatch
+   (Phoenix does exactly this — mirror the discipline, not the code).
+c) Fallback: env UNICORN_MEDIA_INPROCESS=1 forces today's in-process path;
+   helper startup failure falls back to in-process with a status message.
+   Version mismatch must surface as an error event, never a hang.
+d) GPU shared-fence texture sharing (D3D11 shared handles) is explicitly NOT
+   in this phase — note it in code as future work with a pointer to
+   discord-phoenix.md §4. Encoded-packet IPC costs a memcpy; acceptable.
+
+3.10 OVERLAY (Phase 7, optional, deliberately NOT Phoenix-style injection)
+Phoenix injects hooks into games (discord-phoenix.md §3.6). Unicorn will NOT:
+no DLL injection, no game hooks (AV/trust/support cost). Instead, if wanted:
+a borderless always-on-top GPUI mini-window (WindowOptions in main.rs:
+decorations off... verify GPUI 0.3 WindowOptions fields in llms.txt) showing
+self mute/deafen/share controls, toggleable, positioned bottom-right, hidden
+by default. Ship only if it doesn't destabilise the main window lifecycle.
+
+--------------------------------------------------------------------------------
+4. SERVER / SHARED CONTRACT CHANGES (only where unavoidable)
+--------------------------------------------------------------------------------
+Feature        shared (../shared)                server (../server)              web client
+Camera (§3.4)  StreamKind += "camera"            rooms/socket accept+relay kind   peerManager camera slots + arena tile
+Encoder/CDN    none                              none                              none
+Clips (§3.5)   none (local files only)           none                              none
+Everything     none — GPUI-only features must    none                              none
+else           not invent server events
+
+Run after touching shared: npm run build (root) then npm test per workspace
+README. Keep web<->GPUI interop matrix (§6) green after EVERY contract change.
+
+--------------------------------------------------------------------------------
+5. ROOT.RS SPLIT STRATEGY (do not big-bang)
+--------------------------------------------------------------------------------
+views/root.rs (13,937 lines) stays the app root. Extract per phase, behind the
+existing RootView fields, one feature at a time:
+  Phase 1: services/notify.rs (from push_notification), services/devices.rs
+           (list_audio_devices/pick_48k_config from voice.rs).
+  Phase 2: views/golive.rs (picker UI + thumbnails; root keeps state fields).
+  Phase 5: services/store.rs (settings loader/drafts/SQLite).
+Rule: a move that changes behaviour is forbidden in the same commit as the move.
+
+--------------------------------------------------------------------------------
+6. TESTING & ACCEPTANCE MATRIX
+--------------------------------------------------------------------------------
+Unit (cargo test — baseline 2 encoder tests MUST stay green):
+  - audiofx: RNNoise silence/sine, AGC gain clamp/smoothing, bypass identity.
+  - encoder_probe: classification pure-fn tests (friendly-name table).
+  - store/settings: schema migration defaults, credential key normalisation fn.
+  - ws: URL building (existing behaviour), backoff fn if extracted pure.
+Manual matrix (server running; logs in %APPDATA%\Unicorn\voice.log/screen.log):
+  [ ] GPUI + GPUI voice: both directions, mute/deafen/PTT/devices/volume persist.
+  [ ] GPUI + Web voice: both directions incl. relay fallback (block STUN via
+      settings to force relay path; hangover announce PeerTransport="relay").
+  [ ] GPUI shares screen (each source type) -> Web watches; Web shares -> GPUI
+      watches; late watcher gets keyframe; HUD fps/bitrate/RTT sane.
+  [ ] Forced relay screen (no TURN, ICE blocked): relay video+audio, no double audio.
+  [ ] Camera publish (GPUI->Web, Web->GPUI) after §3.4; stage audience blocked
+      from share/camera (existing guard root.rs:4538).
+  [ ] Reconnect: kill/restart server mid-voice; client resyncs + rejoins voice.
+  [ ] Perf sanity: 1080p60 share CPU + dropped-frame log lines; 4K source CPU
+      (as_nopadding_buffer copy screen.rs:172 is the known hot spot).
+Server suites: npm test at workspace root after any §4 change.
+
+--------------------------------------------------------------------------------
+7. PITFALLS (learned from this codebase — read before touching audio/media)
+--------------------------------------------------------------------------------
+- COM apartment rules: MFStartup per-encoder (screen.rs:389); loopback thread
+  does CoInitializeEx(MTA) (1157). MF/WASAPI objects are thread-affine — never
+  move them across threads; async MFTs need a message pump (that's why §3.3
+  defers them). Capture handler threads are owned by windows-capture crate.
+- cpal streams: owned by VoiceService (voice.rs:626-627); restart_audio swaps
+  them — device changes mid-call must go through SetDevices, not ad-hoc rebuilds.
+- GPUI rules (../llms.txt): mutate entities only inside update closures;
+  ALWAYS cx.notify() after state changes that affect rendering; background
+  threads communicate via channels -> cx.spawn (pattern: connect.rs:100-121);
+  Detach long-lived subscriptions consciously.
+- Opus frame discipline: 48kHz, 20ms frames, encoder created per pump
+  (voice.rs:2816). Sample-rate conversion is hand-rolled linear interpolation
+  (2843-2855) — keep denoise AFTER resample so RNNoise always sees 48k.
+- WGC capture: try_send drop (screen.rs:179-187) is intentional backpressure;
+  do not "fix" it into blocking sends (adds unbounded latency).
+- Window-title capture is fragile (title edits break Window::from_name,
+  fallback = primary display screen.rs:246-251): re-enumerate at share start.
+- MFTEnumEx APPROVED_ONLY + first-hit (screen.rs:401-417) silently picks the
+  software encoder on many systems — §3.3 probe exists precisely for this.
+- Polite-peer offer rule (voice.rs:750) is load-bearing interop with web;
+  changing offer logic without mirroring peerManager.ts will reintroduce
+  silent-call deadlocks. README §"voice" describes past instances of this bug.
+- Windows features in Cargo.toml are a subset; new Win32 APIs (pipes, crypto,
+  notifications) need the right windows-0.62 feature flags — check the crate's
+  feature list in registry source before writing code.
+
+--------------------------------------------------------------------------------
+8. PHASE ORDER (dependency-correct)
+--------------------------------------------------------------------------------
+Phase 0  Baseline: cargo test green (2 tests), launch app vs local server,
+         note current voice/screen behaviour in voice.log/screen.log. No changes.
+Phase 1  §3.8 ws reconnect + §3.1 toggle honesty/Opus/VAD + §3.2 RNNoise/AGC.
+Phase 2  §3.3 picker v2 (monitors+thumbnails) + encoder probe.
+Phase 3  §3.4 camera (+ §4 contract, web client tile).
+Phase 4  §3.5 clips v1 + §3.6 notifications extraction/OS toasts.
+Phase 5  §3.7 credentials bug fix (do this FIRST within phase — 20 min) +
+         settings schema + drafts; SQLite cache last.
+Phase 6  §3.9 OOP media helper (encoded packets only) behind env fallback.
+Phase 7  §3.10 overlay mini-window (optional, only if time).
+
+Non-goals (explicit): Discord protocol/server compatibility of any kind,
+CEF/webview embedding, game-process DLL injection, AI background replacement,
+auto-clip ML detection, SFU migration (mesh+relay stays; TURN via env/settings
+as today), mobile.
+
+Reference docs (in-repo): ../docs/reverse-engineering/discord.md (legacy
+Electron map) and discord-phoenix.md (GPUI/CEF/media-engine deep dive).
+================================================================================
+END OF BRIEF
+================================================================================
