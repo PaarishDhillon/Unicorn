@@ -9,6 +9,7 @@ export function SearchModal() {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<Message[]>([]);
   const [searched, setSearched] = useState(false);
+  const [selected, setSelected] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -26,6 +27,7 @@ export function SearchModal() {
     try {
       const found = await api.searchMessages(q);
       setResults(found);
+      setSelected(0);
       setSearched(true);
     } catch {
       setResults([]);
@@ -59,10 +61,17 @@ export function SearchModal() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') {
+              if (e.key === 'ArrowDown' && results.length > 0) {
+                e.preventDefault();
+                setSelected((i) => (i + 1) % results.length);
+              } else if (e.key === 'ArrowUp' && results.length > 0) {
+                e.preventDefault();
+                setSelected((i) => (i - 1 + results.length) % results.length);
+              } else if (e.key === 'Enter') {
                 if (results.length > 0) {
+                  const picked = results[selected] ?? results[0];
                   setActiveModal(null);
-                  jumpToMessage(results[0]);
+                  jumpToMessage(picked);
                 } else {
                   void submit();
                 }
@@ -90,15 +99,18 @@ export function SearchModal() {
               No matches
             </div>
           )}
-          {results.map((msg) => (
+          {results.map((msg, ix) => (
             <button
               key={msg.id}
               type="button"
+              onMouseEnter={() => setSelected(ix)}
               onClick={() => {
                 setActiveModal(null);
                 jumpToMessage(msg);
               }}
-              className="flex w-full cursor-pointer flex-col gap-0.5 rounded-lg px-2.5 py-2 text-left hover:bg-[var(--nx-bg-hover)]"
+              className={`flex w-full cursor-pointer flex-col gap-0.5 rounded-lg px-2.5 py-2 text-left ${
+                ix === selected ? 'bg-[var(--nx-bg-active)]' : 'hover:bg-[var(--nx-bg-hover)]'
+              }`}
             >
               <span className="flex items-baseline gap-2">
                 <span className="text-sm font-semibold text-white">

@@ -2072,7 +2072,11 @@ impl RootView {
             }
             "friend:updated" => {
                 self.load_social(cx);
-                self.push_notification("Friends", "Your friends list changed", None);
+                self.push_notification(
+                    "Friends",
+                    "Your friends list changed",
+                    Some("__friends__".to_string()),
+                );
             }
             "stream:watcher-joined" => {
                 if payload.get("streamerUserId").and_then(|v| v.as_str())
@@ -8080,7 +8084,11 @@ impl RootView {
                             this.notifications
                                 .retain(|(_, _, e, _)| *e != expires);
                             if let Some(cid) = target.clone() {
-                                this.navigate_to_channel(&cid, cx);
+                                if cid == "__friends__" {
+                                    this.show_friends_view(cx);
+                                } else {
+                                    this.navigate_to_channel(&cid, cx);
+                                }
                             }
                         }))
                     })
