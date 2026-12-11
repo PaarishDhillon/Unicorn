@@ -15,6 +15,8 @@ import {
   Trash2,
   UserPlus,
   Users,
+  Video,
+  VideoOff,
   Volume2
 } from 'lucide-react';
 import { api } from '../api/client';
@@ -40,6 +42,8 @@ export function ChannelSidebar() {
     deafened,
     isStreaming,
     localStreamMeta,
+    localCameraStream,
+    setCameraEnabled,
     showVoiceStage,
     selectChannel,
     joinVoiceChannel,
@@ -554,6 +558,22 @@ export function ChannelSidebar() {
                 }`}
               >
                 <MonitorUp className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void setCameraEnabled(!localCameraStream).catch((err) => {
+                    showToast(err instanceof Error ? err.message : 'Camera failed to start', 'error');
+                  });
+                }}
+                title={localCameraStream ? 'Turn Camera Off' : 'Turn Camera On'}
+                className={`rounded-md p-1.5 transition cursor-pointer ${
+                  localCameraStream
+                    ? 'bg-[var(--nx-green)] text-white hover:bg-[var(--nx-green-hover)]'
+                    : 'bg-[var(--nx-bg-main)] text-[var(--nx-text-body)] hover:bg-[var(--nx-bg-active)]'
+                }`}
+              >
+                {localCameraStream ? <Video className="h-4 w-4" /> : <VideoOff className="h-4 w-4" />}
               </button>
               <button
                 type="button"
