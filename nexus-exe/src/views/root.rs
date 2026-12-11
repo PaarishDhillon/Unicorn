@@ -690,6 +690,57 @@ impl RootView {
                     }
                 }
             }
+            "relay:voice" => {
+                let from = payload
+                    .get("fromUserId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let bytes: Vec<u8> = match payload.get("pcm") {
+                    Some(Value::Array(a)) => a
+                        .iter()
+                        .filter_map(|v| v.as_u64())
+                        .map(|n| n as u8)
+                        .collect(),
+                    Some(Value::Object(o)) => o
+                        .get("data")
+                        .and_then(|d| d.as_array())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|v| v.as_u64())
+                                .map(|n| n as u8)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+                if !from.is_empty() && !bytes.is_empty() {
+                    // Only relay audio sent for our current voice channel.
+                    let channel_ok = payload
+                        .get("channelId")
+                        .and_then(|v| v.as_str())
+                        .map(|cid| {
+                            self.voice_channel_id.as_deref() == Some(cid)
+                        })
+                        .unwrap_or(true);
+                    if channel_ok {
+                        if let Some(tx) = &self.voice_tx {
+                            let _ = tx.send(VoiceCommand::RelayAudio {
+                                user_id: from,
+                                data: bytes,
+                                sample_rate: payload
+                                    .get("sampleRate")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(48_000) as u32,
+                                channels: payload
+                                    .get("channels")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(1) as u16,
+                            });
+                        }
+                    }
+                }
+            }
             "rtc:offer" | "rtc:answer" | "rtc:ice-candidate" => {
                 if let Some(tx) = &self.voice_tx {
                     let _ = tx.send(VoiceCommand::Signal {

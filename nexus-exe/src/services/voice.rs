@@ -7,7 +7,7 @@
 //! the plain-WebSocket transport — this service never touches the network
 //! socket itself beyond the peer connections' own UDP sockets.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -77,6 +77,12 @@ pub enum VoiceCommand {
     SetMuted(bool),
     SetDeafened(bool),
     SetUserVolume(String, f32),
+    RelayAudio {
+        user_id: String,
+        data: Vec<u8>,
+        sample_rate: u32,
+        channels: u16,
+    },
     StartScreenShare,
     StopScreenShare,
     ScreenWatcherJoined { user_id: String },
@@ -108,6 +114,7 @@ struct PcHandler {
     stream_kind: String,
     out: mpsc::UnboundedSender<VoiceEvent>,
     mixer: MixerRings,
+    connected: Arc<Mutex<HashSet<String>>>,
 }
 
 #[async_trait::async_trait]
@@ -158,6 +165,18 @@ impl PeerConnectionEventHandler for PcHandler {
 
     async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
         voice_log(&format!("[{}] pc connection state={state:?}", self.peer_id));
+        let mut set = self.connected.lock().unwrap();
+        match state {
+            RTCPeerConnectionState::Connected => {
+                set.insert(self.peer_id.clone());
+            }
+            RTCPeerConnectionState::Failed
+            | RTCPeerConnectionState::Disconnected
+            | RTCPeerConnectionState::Closed => {
+                set.remove(&self.peer_id);
+            }
+            _ => {}
+        }
     }
 
     async fn on_track(&self, track: Arc<dyn TrackRemote>) {
@@ -334,6 +353,12 @@ struct VoiceService {
     /// ICE candidates that arrived before their peer connection existed.
     pending_ice_unknown: HashMap<String, Vec<RTCIceCandidateInit>>,
     screen_writers: Arc<Mutex<HashMap<String, TrackWriter>>>,
+    /// Voice peers whose ICE/DTLS connection is up (relay skipped for them).
+    connected_peers: Arc<Mutex<HashSet<String>>>,
+    relay_decoders: HashMap<String, (opus::Decoder, u32, u16)>,
+    relay_producers: HashMap<String, ringbuf::HeapProd<f32>>,
+    relay_speaking: HashMap<String, bool>,
+    relay_logged: HashSet<String>,
     screen_stop: Arc<AtomicBool>,
     screen_pump_handle: Option<tokio::task::AbortHandle>,
     screen_sharing: bool,
@@ -368,6 +393,11 @@ impl VoiceService {
             writers: Arc::new(Mutex::new(HashMap::new())),
             pending_ice_unknown: HashMap::new(),
             screen_writers: Arc::new(Mutex::new(HashMap::new())),
+            connected_peers: Arc::new(Mutex::new(HashSet::new())),
+            relay_decoders: HashMap::new(),
+            relay_producers: HashMap::new(),
+            relay_speaking: HashMap::new(),
+            relay_logged: HashSet::new(),
             screen_stop: Arc::new(AtomicBool::new(false)),
             screen_pump_handle: None,
             screen_sharing: false,
@@ -393,6 +423,7 @@ impl VoiceService {
             stream_kind: "voice".to_string(),
             out: self.out.clone(),
             mixer: self.mixer.clone(),
+            connected: self.connected_peers.clone(),
         });
         let mut media_engine = MediaEngine::default();
         media_engine
@@ -792,6 +823,99 @@ impl VoiceService {
         Ok(())
     }
 
+    /// Decode Opus relay audio from a peer (WebSocket fallback transport
+    /// used by web clients when direct ICE cannot connect) into the mixer.
+    fn handle_relay_audio(
+        &mut self,
+        user_id: &str,
+        data: &[u8],
+        sample_rate: u32,
+        channels: u16,
+    ) {
+        if self.connected_peers.lock().unwrap().contains(user_id) {
+            return;
+        }
+        let ch = (channels.max(1)) as usize;
+        let rate = if sample_rate == 0 { 48_000 } else { sample_rate };
+        let need_new = self
+            .relay_decoders
+            .get(user_id)
+            .map(|(_, r, c)| *r != rate || *c != channels)
+            .unwrap_or(true);
+        if need_new {
+            let decoder = if ch >= 2 {
+                opus::Decoder::new(rate, opus::Channels::Stereo)
+            } else {
+                opus::Decoder::new(rate, opus::Channels::Mono)
+            };
+            match decoder {
+                Ok(d) => {
+                    self.relay_decoders
+                        .insert(user_id.to_string(), (d, rate, channels));
+                }
+                Err(e) => {
+                    voice_log(&format!("[{user_id}] relay decoder create failed: {e:?}"));
+                    return;
+                }
+            }
+        }
+        let mut pcm = vec![0f32; 960 * ch];
+        let decoded = match self.relay_decoders.get_mut(user_id) {
+            Some((decoder, _, _)) => decoder.decode_float(data, &mut pcm, false),
+            None => return,
+        };
+        let Ok(n) = decoded else { return };
+        let frames = n.min(960);
+        let mut mono_src: Vec<f32> = Vec::with_capacity(frames);
+        let mut energy = 0f32;
+        for i in 0..frames {
+            let mut sum = 0f32;
+            for c in 0..ch {
+                sum += pcm[i * ch + c];
+            }
+            let s = sum / ch as f32;
+            mono_src.push(s);
+            energy += s * s;
+        }
+        let mono48: Vec<f32> = if rate == 48_000 {
+            mono_src
+        } else {
+            let out_len = (frames as u64 * 48_000 / rate as u64) as usize;
+            (0..out_len)
+                .map(|i| mono_src[(i as u64 * rate as u64 / 48_000) as usize])
+                .collect()
+        };
+        let rms = (energy / frames.max(1) as f32).sqrt();
+        let speaking_now = rms > 0.02;
+        let was = self
+            .relay_speaking
+            .insert(user_id.to_string(), speaking_now)
+            .unwrap_or(false);
+        if speaking_now != was {
+            let _ = self.out.send(VoiceEvent::RemoteSpeaking {
+                user_id: user_id.to_string(),
+                speaking: speaking_now,
+            });
+        }
+        if !self.relay_producers.contains_key(user_id) {
+            let (producer, consumer) = HeapRb::<f32>::new(48_000 * 2).split();
+            self.mixer
+                .lock()
+                .unwrap()
+                .insert(user_id.to_string(), consumer);
+            self.relay_producers.insert(user_id.to_string(), producer);
+        }
+        if let Some(prod) = self.relay_producers.get_mut(user_id) {
+            prod.push_slice(&mono48);
+        }
+        if self.relay_logged.insert(user_id.to_string()) {
+            voice_log(&format!(
+                "[{user_id}] relay audio first frame bytes={} rate={rate} ch={ch}",
+                data.len()
+            ));
+        }
+    }
+
     async fn stop_screen_share(&mut self) {
         if !self.screen_sharing && self.screen_writers.lock().unwrap().is_empty() {
             return;
@@ -826,6 +950,7 @@ impl VoiceService {
             stream_kind: "screen".to_string(),
             out: self.out.clone(),
             mixer: self.mixer.clone(),
+            connected: self.connected_peers.clone(),
         });
         let mut media_engine = MediaEngine::default();
         media_engine
@@ -937,6 +1062,11 @@ impl VoiceService {
         self.writers.lock().unwrap().clear();
         self.mixer.lock().unwrap().clear();
         self.pending_ice_unknown.clear();
+        self.relay_decoders.clear();
+        self.relay_producers.clear();
+        self.relay_speaking.clear();
+        self.relay_logged.clear();
+        self.connected_peers.lock().unwrap().clear();
         self.channel_id.clear();
     }
 
@@ -1252,6 +1382,8 @@ async fn run_loop(
                             service.deafened.clone(),
                             out.clone(),
                             service.writers.clone(),
+                            service.connected_peers.clone(),
+                            service.channel_id.clone(),
                         ));
                     }
                     Err(e) => {
@@ -1309,6 +1441,14 @@ async fn run_loop(
             VoiceCommand::Signal { event, payload } => {
                 service.handle_signal(&event, payload).await;
             }
+            VoiceCommand::RelayAudio {
+                user_id,
+                data,
+                sample_rate,
+                channels,
+            } => {
+                service.handle_relay_audio(&user_id, &data, sample_rate, channels);
+            }
             VoiceCommand::SetMuted(muted) => {
                 service.muted.store(muted, Ordering::Relaxed);
             }
@@ -1362,6 +1502,8 @@ fn spawn_mic_pump(
     deafened: Arc<AtomicBool>,
     out: mpsc::UnboundedSender<VoiceEvent>,
     writers: Arc<Mutex<HashMap<String, TrackWriter>>>,
+    connected: Arc<Mutex<HashSet<String>>>,
+    channel_id: String,
 ) -> tokio::task::AbortHandle {
     tokio::spawn(async move {
         use ringbuf::traits::Consumer as _;
@@ -1374,6 +1516,7 @@ fn spawn_mic_pump(
         };
         let mut first_frame_logged = false;
         let mut write_errors_logged = 0u32;
+        let mut relay_hangover: u32 = 0;
         let mut acc: Vec<f32> = Vec::with_capacity(8192);
         let mut frac: f64 = 0.0;
         let ratio = in_rate as f64 / 48_000.0;
@@ -1433,11 +1576,18 @@ fn spawn_mic_pump(
                         let mut sample = Sample::new(Instant::now());
                         sample.data = bytes::Bytes::copy_from_slice(&encoded);
                         sample.duration = Duration::from_millis(20);
-                        let targets: Vec<TrackWriter> = {
+                        if rms > 0.01 {
+                            relay_hangover = 50;
+                        } else if relay_hangover > 0 {
+                            relay_hangover -= 1;
+                        }
+                        let targets: Vec<(String, TrackWriter)> = {
                             let map = writers.lock().unwrap();
-                            map.values().cloned().collect()
+                            map.iter()
+                                .map(|(k, v)| (k.clone(), v.clone()))
+                                .collect()
                         };
-                        for w in targets {
+                        for (peer_id, w) in targets {
                             let pt = w.payload_type.lock().unwrap().unwrap_or(111);
                             if let Err(e) = w.track.write_sample(w.ssrc, pt, &sample, &[]).await {
                                 if write_errors_logged < 5 {
@@ -1446,6 +1596,31 @@ fn spawn_mic_pump(
                                         "mic write_sample failed (pt={pt}): {e}"
                                     ));
                                 }
+                            }
+                            // Relay fallback: mirror web clients, which relay
+                            // Opus over the socket when ICE cannot connect.
+                            // The web receiver ignores relay once its p2p
+                            // connection is up, so this is safe to always send
+                            // (speech-gated with hangover to save bandwidth).
+                            if relay_hangover > 0
+                                && !connected.lock().unwrap().contains(&peer_id)
+                            {
+                                let ts = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map(|d| d.as_millis() as u64)
+                                    .unwrap_or(0);
+                                let _ = out.send(VoiceEvent::SignalOut {
+                                    event: "relay:voice".to_string(),
+                                    payload: json!({
+                                        "toUserId": peer_id,
+                                        "channelId": channel_id,
+                                        "pcm": encoded.clone(),
+                                        "sampleRate": 48000,
+                                        "channels": 2,
+                                        "codec": "opus",
+                                        "timestamp": ts
+                                    }),
+                                });
                             }
                         }
                     }
