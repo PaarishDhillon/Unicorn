@@ -795,6 +795,10 @@ export function createApiRouter(options: {
       res.status(check.status).json({ error: check.error });
       return;
     }
+    if (db.listPinnedMessages(channelId).length >= 50) {
+      res.status(400).json({ error: 'Pin limit reached (50 pins per channel)' });
+      return;
+    }
     db.pinMessage(channelId, messageId, req.authUser!.id);
     const message = db.getMessageById(messageId)!;
     onMessagePinned(message);

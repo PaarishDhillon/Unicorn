@@ -144,7 +144,8 @@ export function ChatArea() {
     openUserProfile,
     showToast,
     setActiveModal,
-    pendingJump
+    pendingJump,
+    jumpToMessage
   } = useAppStore();
 
   const [input, setInput] = useState('');
@@ -464,7 +465,11 @@ export function ChatArea() {
           {pinsList.map((pin) => (
             <div
               key={pin.id}
-              className="flex items-start gap-2 rounded-lg px-2 py-2 hover:bg-white/5"
+              className="flex cursor-pointer items-start gap-2 rounded-lg px-2 py-2 hover:bg-white/5"
+              onClick={() => {
+                setShowPins(false);
+                jumpToMessage(pin);
+              }}
             >
               <div className="min-w-0 flex-1">
                 <div className="flex items-baseline gap-2">

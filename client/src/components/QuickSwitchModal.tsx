@@ -15,8 +15,16 @@ interface QuickEntry {
 }
 
 export function QuickSwitchModal() {
-  const { user, servers, dmThreads, activeServerId, selectServer, selectChannel, setViewHome } =
-    useAppStore();
+  const {
+    user,
+    servers,
+    dmThreads,
+    activeServerId,
+    selectServer,
+    selectChannel,
+    setViewHome,
+    setActiveModal
+  } = useAppStore();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState(0);
@@ -27,6 +35,9 @@ export function QuickSwitchModal() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setOpen((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setActiveModal('search');
       }
     }
     window.addEventListener('keydown', onKeyDown);

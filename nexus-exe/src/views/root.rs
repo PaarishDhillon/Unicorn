@@ -7838,7 +7838,20 @@ impl RootView {
                                     .rounded_md()
                                     .px_2()
                                     .py_2()
+                                    .cursor_pointer()
                                     .hover(|s| s.bg(rgb(theme::bg_hover())))
+                                    .on_click(cx.listener({
+                                        let target = pin_msg.clone();
+                                        move |this, _, _, cx| {
+                                            this.modal = Modal::None;
+                                            this.pending_jump = Some((
+                                                target.id.clone(),
+                                                target.created_at,
+                                                0,
+                                            ));
+                                            this.check_jump(cx);
+                                        }
+                                    }))
                                     .child(
                                         div()
                                             .flex_1()
