@@ -218,8 +218,15 @@ export function ChatArea() {
       : 0;
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (nearBottomRef.current) {
+      bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
   }, [activeTextChannelId, messages.length]);
+
+  useEffect(() => {
+    nearBottomRef.current = true;
+    setNearBottom(true);
+  }, [activeTextChannelId]);
 
   // Per-channel composer drafts: stash on switch away, restore on arrival.
   useEffect(() => {
@@ -235,6 +242,8 @@ export function ChatArea() {
   }, [activeTextChannelId]);
 
   const [highlightId, setHighlightId] = useState<string | null>(null);
+  const [nearBottom, setNearBottom] = useState(true);
+  const nearBottomRef = useRef(true);
   const jumpPagesRef = useRef(0);
   useEffect(() => {
     if (!pendingJump || pendingJump.channelId !== activeTextChannelId) return;
@@ -521,7 +530,15 @@ export function ChatArea() {
       )}
 
       {/* Messages Feed */}
-      <div className="flex-1 overflow-y-auto px-4 py-4 space-y-1">
+      <div
+        className="flex-1 overflow-y-auto px-4 py-4 space-y-1"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+          nearBottomRef.current = atBottom;
+          setNearBottom(atBottom);
+        }}
+      >
         {messages.length === 0 && (
           <div className="py-10 text-center">
             <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-[var(--nx-bg-active)] text-white">
@@ -794,6 +811,20 @@ export function ChatArea() {
         })}
         <div ref={bottomRef} />
       </div>
+
+      {!nearBottom && messages.length > 0 && (
+        <button
+          type="button"
+          onClick={() => {
+            nearBottomRef.current = true;
+            setNearBottom(true);
+            bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+          }}
+          className="absolute right-4 bottom-28 z-20 rounded-full bg-[var(--nx-accent)] px-3 py-1.5 text-xs font-semibold text-white shadow-lg transition hover:bg-[var(--nx-accent-hover)] cursor-pointer"
+        >
+          ↓ New messages
+        </button>
+      )}
 
       {/* Composer */}
       <div className="shrink-0 px-4 pb-4">
