@@ -33,7 +33,8 @@ export function App() {
     audioPrefs,
     toast,
     bootstrapSession,
-    toggleMute
+    toggleMute,
+    mentionCounts
   } = useAppStore();
 
   const isElectron = Boolean(window.unicornDesktop?.isElectron);
@@ -41,6 +42,14 @@ export function App() {
   useEffect(() => {
     void bootstrapSession();
   }, [bootstrapSession]);
+
+  useEffect(() => {
+    const total = Object.values(mentionCounts).reduce((a, b) => a + b, 0);
+    document.title =
+      total > 0
+        ? `(${total}) Unicorn — Native 60 FPS Voice, Chat & Stream`
+        : 'Unicorn — Native 60 FPS Voice, Chat & Stream';
+  }, [mentionCounts]);
 
   // Push-to-Talk in-window key handling
   useEffect(() => {

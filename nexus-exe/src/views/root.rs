@@ -13034,7 +13034,7 @@ impl gpui::Render for RootView {
     ) -> impl IntoElement {
         let now = now_ms();
         self.notifications.retain(|(_, _, expires, _)| *expires > now);
-        let desired_title = if self.screen == Screen::Connect {
+        let base_title = if self.screen == Screen::Connect {
             "Unicorn".to_string()
         } else if self.show_friends {
             match &self.active_dm {
@@ -13052,6 +13052,12 @@ impl gpui::Render for RootView {
                         .map(|c| format!("Unicorn — #{}", c.name))
                 })
                 .unwrap_or_else(|| "Unicorn".to_string())
+        };
+        let total_mentions: u32 = self.mention_counts.values().sum();
+        let desired_title = if total_mentions > 0 && self.screen != Screen::Connect {
+            format!("({total_mentions}) {base_title}")
+        } else {
+            base_title
         };
         if desired_title != self.window_title_cache {
             window.set_window_title(&desired_title);
