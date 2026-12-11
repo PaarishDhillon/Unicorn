@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 
 use crate::components::text_field::{TextField, TextFieldEvent};
 use crate::services::api::{
-    ApiClient, ChannelDto, DmThreadDto, FriendEntryDto, MessageDto, RoleDto, ServerDetailDto,
-    ServerUrlDto, UserDto, VoiceParticipantDto, run_blocking,
+    ApiClient, ChannelDto, DirectCallDto, DmThreadDto, FriendEntryDto, MessageDto, RoleDto,
+    ServerDetailDto, ServerUrlDto, UserDto, VoiceParticipantDto, run_blocking,
 };
 use crate::services::voice::{
     VoiceCommand, VoiceEvent, build_ice_servers, connect_voice, list_audio_devices,
@@ -166,6 +166,10 @@ pub struct RootView {
     pending_attachments: Vec<crate::services::api::AttachmentDto>,
     lightbox_url: Option<String>,
     lightbox_name: String,
+    incoming_call: Option<DirectCallDto>,
+    outgoing_call: Option<DirectCallDto>,
+    active_call_id: Option<String>,
+    ring_gen: Arc<std::sync::atomic::AtomicU32>,
 }
 
 fn parse_hex_color(s: &str) -> u32 {
@@ -644,6 +648,10 @@ impl RootView {
             pending_attachments: Vec::new(),
             lightbox_url: None,
             lightbox_name: String::new(),
+            incoming_call: None,
+            outgoing_call: None,
+            active_call_id: None,
+            ring_gen: Arc::new(std::sync::atomic::AtomicU32::new(0)),
         };
         view.restore_session(cx);
         view
@@ -1289,6 +1297,76 @@ impl RootView {
             "server:updated" => {
                 self.load_servers(cx);
             }
+            "call:incoming" => {
+                if let Ok(call) = serde_json::from_value::<DirectCallDto>(payload.clone()) {
+                    self.incoming_call = Some(call);
+                    self.start_ring();
+                    cx.notify();
+                }
+            }
+            "call:accepted" => {
+                if let Ok(call) = serde_json::from_value::<DirectCallDto>(payload.clone()) {
+                    self.stop_ring();
+                    self.incoming_call = None;
+                    self.outgoing_call = None;
+                    self.active_call_id = Some(call.call_id.clone());
+                    let my_id = self.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
+                    let (other_id, other_name) = if call.caller.id == my_id {
+                        let name = self
+                            .friends
+                            .iter()
+                            .find(|f| f.user.id == call.callee_id)
+                            .map(|f| f.user.display_name.clone())
+                            .or_else(|| {
+                                self.dm_threads
+                                    .iter()
+                                    .find(|t| t.peer.id == call.callee_id)
+                                    .map(|t| t.peer.display_name.clone())
+                            })
+                            .unwrap_or_else(|| "Friend".to_string());
+                        (call.callee_id.clone(), name)
+                    } else {
+                        (call.caller.id.clone(), call.caller.display_name.clone())
+                    };
+                    self.open_dm_channel(call.channel_id.clone(), other_id, other_name, cx);
+                    self.join_voice(call.channel_id.clone(), cx);
+                }
+            }
+            "call:declined" => {
+                self.stop_ring();
+                self.outgoing_call = None;
+                self.push_notification("Call declined", "", None);
+            }
+            "call:ended" => {
+                self.stop_ring();
+                let call_channel = self
+                    .incoming_call
+                    .as_ref()
+                    .map(|c| c.channel_id.clone())
+                    .or_else(|| self.outgoing_call.as_ref().map(|c| c.channel_id.clone()))
+                    .or_else(|| {
+                        payload
+                            .get("channelId")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string())
+                    });
+                let was_active = self.active_call_id.is_some();
+                self.incoming_call = None;
+                self.outgoing_call = None;
+                self.active_call_id = None;
+                if was_active
+                    && self.voice_channel_id.is_some()
+                    && (call_channel.is_none()
+                        || self.voice_channel_id == call_channel)
+                {
+                    self.leave_voice(cx);
+                }
+                if let Some(reason) = payload.get("reason").and_then(|v| v.as_str()) {
+                    if reason == "timeout" {
+                        self.status = "Call timed out".into();
+                    }
+                }
+            }
             "__ack" => {
                 let ack_id = frame.get("ackId").and_then(|v| v.as_str()).unwrap_or("");
                 if ack_id == "voice-join" {
@@ -1310,6 +1388,17 @@ impl RootView {
                         }
                     } else if let Some(error) = payload.get("error").and_then(|v| v.as_str()) {
                         self.pending_voice_channel = None;
+                        self.status = SharedString::from(error.to_string());
+                    }
+                } else if ack_id.starts_with("call-ring") {
+                    if payload.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                        if let Ok(call) = serde_json::from_value::<DirectCallDto>(
+                            payload.get("call").cloned().unwrap_or(Value::Null),
+                        ) {
+                            self.outgoing_call = Some(call);
+                            self.start_ring();
+                        }
+                    } else if let Some(error) = payload.get("error").and_then(|v| v.as_str()) {
                         self.status = SharedString::from(error.to_string());
                     }
                 } else if payload.get("ok").and_then(|v| v.as_bool()) == Some(false) {
@@ -2210,9 +2299,10 @@ impl RootView {
                     Ok((channel, peer)) => {
                         let cid = channel.id.clone();
                         let pname = peer.display_name.clone();
-                        view.open_dm_channel(cid.clone(), peer.id.clone(), pname, cx);
+                        let peer_id = peer.id.clone();
+                        view.open_dm_channel(cid.clone(), peer_id.clone(), pname, cx);
                         view.load_social(cx);
-                        view.join_voice(cid, cx);
+                        view.start_direct_call(peer_id, cid, cx);
                     }
                     Err(e) => {
                         view.status = SharedString::from(e);
@@ -2544,6 +2634,279 @@ impl RootView {
             }))
             .child(menu)
             .into_any()
+    }
+
+    fn start_ring(&mut self) {
+        use std::sync::atomic::Ordering;
+        let generation = self.ring_gen.fetch_add(1, Ordering::Relaxed) + 1;
+        let ring_gen = self.ring_gen.clone();
+        std::thread::spawn(move || {
+            while ring_gen.load(Ordering::Relaxed) == generation {
+                unsafe {
+                    let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(
+                        windows::Win32::UI::WindowsAndMessaging::MB_OK,
+                    );
+                }
+                for _ in 0..16 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    if ring_gen.load(Ordering::Relaxed) != generation {
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    fn stop_ring(&self) {
+        use std::sync::atomic::Ordering;
+        self.ring_gen.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn start_direct_call(&mut self, callee_id: String, channel_id: String, cx: &mut Context<Self>) {
+        let ack_id = format!("call-ring-{}", now_ms());
+        self.send_ws(
+            "call:ring",
+            json!({ "calleeId": callee_id, "channelId": channel_id }),
+            Some(ack_id),
+        );
+        cx.notify();
+    }
+
+    fn accept_incoming_call(&mut self, cx: &mut Context<Self>) {
+        let Some(call) = self.incoming_call.take() else {
+            return;
+        };
+        self.stop_ring();
+        self.send_ws("call:accept", json!(call.call_id), None);
+        self.active_call_id = Some(call.call_id);
+        cx.notify();
+    }
+
+    fn decline_incoming_call(&mut self, cx: &mut Context<Self>) {
+        let Some(call) = self.incoming_call.take() else {
+            return;
+        };
+        self.stop_ring();
+        self.send_ws("call:decline", json!(call.call_id), None);
+        cx.notify();
+    }
+
+    fn hangup_call(&mut self, cx: &mut Context<Self>) {
+        let call_id = self
+            .active_call_id
+            .clone()
+            .or_else(|| self.outgoing_call.as_ref().map(|c| c.call_id.clone()));
+        if let Some(id) = call_id {
+            self.send_ws("call:hangup", json!(id), None);
+        }
+        self.stop_ring();
+        self.outgoing_call = None;
+        self.active_call_id = None;
+        if self.voice_channel_id.is_some() {
+            self.leave_voice(cx);
+        }
+        cx.notify();
+    }
+
+    fn render_call_overlay(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(call) = self.incoming_call.clone() {
+            let caller = call.caller.clone();
+            let display = caller.display_name.clone();
+            return div()
+                .id("call-overlay-incoming")
+                .absolute()
+                .right(px(16.0))
+                .bottom(px(16.0))
+                .w(px(320.0))
+                .rounded_2xl()
+                .border_1()
+                .border_color(rgb(theme::GREEN))
+                .bg(rgb(theme::BG_RAIL))
+                .p_4()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .size(px(48.0))
+                                .flex_none()
+                                .rounded_full()
+                                .overflow_hidden()
+                                .border_2()
+                                .border_color(rgb(theme::GREEN))
+                                .bg(rgb(parse_hex_color(&caller.avatar_color)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(gpui::white())
+                                .child(
+                                    if let Some(url) =
+                                        caller.avatar_url.as_ref().filter(|u| !u.is_empty())
+                                    {
+                                        gpui::img(format!(
+                                            "{}{}",
+                                            self.base_url.trim_end_matches('/'),
+                                            url
+                                        ))
+                                        .size_full()
+                                        .into_any()
+                                    } else {
+                                        div()
+                                            .child(
+                                                display
+                                                    .chars()
+                                                    .next()
+                                                    .map(|c| c.to_string())
+                                                    .unwrap_or_else(|| "?".to_string()),
+                                            )
+                                            .into_any()
+                                    },
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(theme::GREEN))
+                                        .child("INCOMING CALL"),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_base()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(theme::TEXT_PRIMARY))
+                                        .child(display.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(theme::TEXT_FAINT))
+                                        .child("Direct Voice & Stream Call"),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("call-decline")
+                                .flex_1()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_xl()
+                                .py_2()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .cursor_pointer()
+                                .bg(rgb(theme::RED))
+                                .text_color(gpui::white())
+                                .hover(|s| s.bg(rgb(theme::RED_HOVER)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.decline_incoming_call(cx);
+                                }))
+                                .child("📵 Decline"),
+                        )
+                        .child(
+                            div()
+                                .id("call-accept")
+                                .flex_1()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_xl()
+                                .py_2()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .cursor_pointer()
+                                .bg(rgb(theme::GREEN))
+                                .text_color(gpui::white())
+                                .hover(|s| s.bg(rgb(theme::GREEN_HOVER)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.accept_incoming_call(cx);
+                                }))
+                                .child("📞 Accept"),
+                        ),
+                )
+                .into_any();
+        }
+        if let Some(call) = self.outgoing_call.clone() {
+            if call.status == "ringing" {
+                return div()
+                    .id("call-overlay-outgoing")
+                    .absolute()
+                    .right(px(16.0))
+                    .bottom(px(16.0))
+                    .w(px(288.0))
+                    .rounded_2xl()
+                    .border_1()
+                    .border_color(rgb(0x3F4147))
+                    .bg(rgb(theme::BG_RAIL))
+                    .px_4()
+                    .py_3()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(theme::ACCENT))
+                                    .child("Calling Friend..."),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_FAINT))
+                                    .child("Waiting for answer"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("call-cancel")
+                            .size(px(36.0))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(rgb(theme::RED))
+                            .text_color(gpui::white())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(theme::RED_HOVER)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.hangup_call(cx);
+                            }))
+                            .child("📵"),
+                    )
+                    .into_any();
+            }
+        }
+        div().into_any()
     }
 
     fn open_settings(&mut self, cx: &mut Context<Self>) {
@@ -6183,6 +6546,10 @@ impl RootView {
             (Some(vid), Some((cid, _, _))) => vid == cid,
             _ => false,
         };
+        let dm_ringing = match (&self.outgoing_call, &self.active_dm) {
+            (Some(call), Some((cid, _, _))) => &call.channel_id == cid,
+            _ => false,
+        };
         let friends_online_count = self
             .friends
             .iter()
@@ -7893,15 +8260,24 @@ impl RootView {
                                             b.bg(rgb(theme::GREEN)).text_color(gpui::white())
                                         })
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some((cid, _, _)) = this.active_dm.clone() {
-                                                if this.voice_channel_id.as_deref() == Some(cid.as_str()) {
-                                                    this.leave_voice(cx);
+                                            if let Some((cid, peer_id, _)) = this.active_dm.clone() {
+                                                if this.voice_channel_id.as_deref() == Some(cid.as_str())
+                                                    || this.outgoing_call.is_some()
+                                                    || this.active_call_id.is_some()
+                                                {
+                                                    this.hangup_call(cx);
                                                 } else {
-                                                    this.join_voice(cid, cx);
+                                                    this.start_direct_call(peer_id, cid, cx);
                                                 }
                                             }
                                         }))
-                                        .child(if dm_in_call { "Leave Call" } else { "📞 Call" }),
+                                        .child(if dm_in_call {
+                                            "Leave Call"
+                                        } else if dm_ringing {
+                                            "Calling…"
+                                        } else {
+                                            "📞 Call"
+                                        }),
                                 )
                             }),
                     )
@@ -9462,5 +9838,9 @@ impl gpui::Render for RootView {
             .when(self.context_menu.is_some(), |d| {
                 d.child(self.render_user_menu(cx, window))
             })
+            .when(
+                self.incoming_call.is_some() || self.outgoing_call.is_some(),
+                |d| d.child(self.render_call_overlay(cx)),
+            )
     }
 }

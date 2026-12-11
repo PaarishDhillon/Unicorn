@@ -205,6 +205,17 @@ pub struct VoiceParticipantDto {
     pub stage_role: Option<String>,
 }
 
+/// DirectCallState from shared types (1-on-1 DM calls).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectCallDto {
+    pub call_id: String,
+    pub channel_id: String,
+    pub caller: UserDto,
+    pub callee_id: String,
+    pub status: String,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FriendEntryDto {
