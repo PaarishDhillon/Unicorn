@@ -90,6 +90,7 @@ enum Modal {
     Invite,
     QuickSwitch,
     Pins,
+    Shortcuts,
 }
 
 #[derive(Clone)]
@@ -7915,6 +7916,55 @@ impl RootView {
                             .child(self.modal_cancel_button(cx)),
                     ),
             ),
+            Modal::Shortcuts => (
+                "Keyboard Shortcuts",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(
+                        [
+                            ("Ctrl+K", "Quick switcher — jump to any channel or DM"),
+                            ("Ctrl+F", "Search messages"),
+                            ("Ctrl+/", "This shortcuts list"),
+                            ("Esc", "Close dialog / menu"),
+                            ("F11", "Toggle fullscreen"),
+                            ("Enter", "Send message (or apply highlighted @mention)"),
+                            ("↑ / ↓", "Navigate @mention suggestions while typing"),
+                        ]
+                        .iter()
+                        .map(|(keys, desc)| {
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_baseline()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .w(px(110.0))
+                                        .flex_none()
+                                        .text_sm()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(theme::horn_gold()))
+                                        .child(*keys),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(rgb(theme::text_body()))
+                                        .child(*desc),
+                                )
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_end()
+                            .pt_2()
+                            .child(self.modal_cancel_button(cx)),
+                    ),
+            ),
             Modal::None => ("", div()),
         };
 
@@ -7928,6 +7978,7 @@ impl RootView {
             Modal::Search => 480.0,
             Modal::QuickSwitch => 500.0,
             Modal::Pins => 500.0,
+            Modal::Shortcuts => 420.0,
             Modal::Roles => 560.0,
             Modal::GoLive => 660.0,
             Modal::CreateChannel => 640.0,
@@ -13020,6 +13071,15 @@ impl gpui::Render for RootView {
                 }
                 if key == "escape" && this.context_menu.is_some() {
                     this.context_menu = None;
+                    cx.notify();
+                    return;
+                }
+                if event.keystroke.modifiers.control && key == "/" {
+                    if this.modal == Modal::Shortcuts {
+                        this.modal = Modal::None;
+                    } else {
+                        this.modal = Modal::Shortcuts;
+                    }
                     cx.notify();
                     return;
                 }
