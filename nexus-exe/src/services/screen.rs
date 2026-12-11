@@ -189,22 +189,68 @@ impl GraphicsCaptureApiHandler for ContinuousCapture {
     }
 }
 
-/// Start capturing the primary monitor continuously on a background
+/// Capture source selected in the GoLive picker.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CaptureSource {
+    /// Index into `Monitor::enumerate()` (resolved at capture start).
+    Display(usize),
+    /// Window title (resolved via `Window::from_name` at capture start).
+    Window(String),
+}
+
+/// Enumerate monitors as (index, name, width, height) for the picker.
+pub fn list_monitors() -> Vec<(usize, String, u32, u32)> {
+    Monitor::enumerate()
+        .map(|ms| {
+            ms.iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    (
+                        i,
+                        m.name()
+                            .unwrap_or_else(|_| format!("Display {}", i + 1)),
+                        m.width().unwrap_or(0),
+                        m.height().unwrap_or(0),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Start capturing the chosen source continuously on a background
 /// thread. Frames arrive on the returned receiver until `stop` is set
 /// (checked per frame) or the receiver is dropped.
 pub fn start_capture_stream(
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    source_title: Option<String>,
+    source: Option<CaptureSource>,
 ) -> std::sync::mpsc::Receiver<CapturedFrame> {
     let (tx, rx) = std::sync::mpsc::sync_channel::<CapturedFrame>(8);
     std::thread::spawn(move || {
-        let run_monitor = |tx, stop| {
-            let monitor = match Monitor::primary() {
-                Ok(m) => m,
-                Err(e) => {
-                    screen_log(&format!("continuous Monitor::primary failed: {e}"));
-                    return;
-                }
+        let run_monitor = |tx, stop, display_index: Option<usize>| {
+            let monitor = match display_index {
+                Some(idx) => match Monitor::from_index(idx) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        screen_log(&format!(
+                            "Monitor::from_index({idx}) failed ({e}); falling back to primary"
+                        ));
+                        match Monitor::primary() {
+                            Ok(m) => m,
+                            Err(e2) => {
+                                screen_log(&format!("continuous Monitor::primary failed: {e2}"));
+                                return;
+                            }
+                        }
+                    }
+                },
+                None => match Monitor::primary() {
+                    Ok(m) => m,
+                    Err(e) => {
+                        screen_log(&format!("continuous Monitor::primary failed: {e}"));
+                        return;
+                    }
+                },
             };
             let settings = Settings::new(
                 monitor,
@@ -216,14 +262,17 @@ pub fn start_capture_stream(
                 ColorFormat::Rgba8,
                 (tx, stop),
             );
-            screen_log("continuous capture starting (primary display)");
+            match display_index {
+                Some(idx) => screen_log(&format!("continuous capture starting (display {idx})")),
+                None => screen_log("continuous capture starting (primary display)"),
+            }
             match ContinuousCapture::start(settings) {
                 Ok(()) => screen_log("continuous capture finished"),
                 Err(e) => screen_log(&format!("continuous capture failed: {e}")),
             }
         };
-        match &source_title {
-            Some(title) => {
+        match &source {
+            Some(CaptureSource::Window(title)) => {
                 use windows_capture::window::Window as CaptureWindow;
                 match CaptureWindow::from_name(title) {
                     Ok(window) => {
@@ -247,11 +296,12 @@ pub fn start_capture_stream(
                         screen_log(&format!(
                             "window '{title}' not found ({e}); falling back to primary display"
                         ));
-                        run_monitor(tx, stop);
+                        run_monitor(tx, stop, None);
                     }
                 }
             }
-            None => run_monitor(tx, stop),
+            Some(CaptureSource::Display(idx)) => run_monitor(tx, stop, Some(*idx)),
+            None => run_monitor(tx, stop, None),
         }
     });
     rx
@@ -383,169 +433,198 @@ fn mf_err(context: &str, e: windows::core::Error) -> String {
     format!("{context}: {e} (0x{:08X})", e.code().0 as u32)
 }
 
+/// Initialise one encoder MFT (activate -> types -> streaming + output sample).
+unsafe fn init_encoder(
+    activate: &IMFActivate,
+    width: u32,
+    height: u32,
+    fps: u32,
+    bitrate_kbps: u32,
+) -> Result<(IMFTransform, IMFSample, u32), String> {
+    let transform: IMFTransform = activate
+        .ActivateObject()
+        .map_err(|e| mf_err("ActivateObject(IMFTransform)", e))?;
+
+    let pack = |a: u32, b: u32| -> u64 { ((a as u64) << 32) | b as u64 };
+
+    let in_type = MFCreateMediaType().map_err(|e| mf_err("MFCreateMediaType(in)", e))?;
+    in_type
+        .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+        .map_err(|e| mf_err("in major type", e))?;
+    in_type
+        .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)
+        .map_err(|e| mf_err("in subtype NV12", e))?;
+    in_type
+        .SetUINT32(&MF_MT_INTERLACE_MODE, 2) // MFInterlaceProgressive
+        .map_err(|e| mf_err("in interlace", e))?;
+    in_type
+        .SetUINT64(&MF_MT_FRAME_SIZE, pack(width, height))
+        .map_err(|e| mf_err("in frame size", e))?;
+    in_type
+        .SetUINT64(&MF_MT_FRAME_RATE, pack(fps.max(1), 1))
+        .map_err(|e| mf_err("in frame rate", e))?;
+    in_type
+        .SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))
+        .map_err(|e| mf_err("in pixel aspect", e))?;
+    in_type
+        .SetUINT32(&MF_MT_DEFAULT_STRIDE, width)
+        .map_err(|e| mf_err("in stride", e))?;
+    let out_type =
+        MFCreateMediaType().map_err(|e| mf_err("MFCreateMediaType(out)", e))?;
+    out_type
+        .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+        .map_err(|e| mf_err("out major type", e))?;
+    out_type
+        .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)
+        .map_err(|e| mf_err("out subtype H264", e))?;
+    out_type
+        .SetUINT32(&MF_MT_INTERLACE_MODE, 2)
+        .map_err(|e| mf_err("out interlace", e))?;
+    out_type
+        .SetUINT64(&MF_MT_FRAME_SIZE, pack(width, height))
+        .map_err(|e| mf_err("out frame size", e))?;
+    out_type
+        .SetUINT64(&MF_MT_FRAME_RATE, pack(fps.max(1), 1))
+        .map_err(|e| mf_err("out frame rate", e))?;
+    if bitrate_kbps > 0 {
+        out_type
+            .SetUINT32(&MF_MT_AVG_BITRATE, bitrate_kbps * 1000)
+            .map_err(|e| mf_err("out avg bitrate", e))?;
+    }
+    out_type
+        .SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))
+        .map_err(|e| mf_err("out pixel aspect", e))?;
+    // Ask for High profile at level 5.2 with a keyframe at least
+    // every ~2s. The default (no profile attr) made this MFT emit
+    // Main profile, and Chrome's negotiated variant for a Main
+    // offer was level 3.1 — decoders dropped the 1440p stream as
+    // over-level (black video despite a connected PC).
+    let _ = out_type.SetUINT32(&MF_MT_VIDEO_PROFILE, 100);
+    let _ = out_type.SetUINT32(&MF_MT_VIDEO_LEVEL, 52);
+    let _ = out_type.SetUINT32(
+        &MF_MT_MAX_KEYFRAME_SPACING,
+        fps.max(1).saturating_mul(2),
+    );
+    // Some MFTs (incl. this machine's) reject SetInputType before an
+    // output type exists (0xC00D6D60) — set output first.
+    if let Err(e) = transform.SetOutputType(0, &out_type, 0) {
+        screen_log(&format!(
+            "SetOutputType with profile attrs failed ({e}); retrying plain"
+        ));
+        let plain =
+            MFCreateMediaType().map_err(|e| mf_err("MFCreateMediaType(out2)", e))?;
+        plain
+            .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+            .map_err(|e| mf_err("out2 major type", e))?;
+        plain
+            .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)
+            .map_err(|e| mf_err("out2 subtype H264", e))?;
+        plain
+            .SetUINT32(&MF_MT_INTERLACE_MODE, 2)
+            .map_err(|e| mf_err("out2 interlace", e))?;
+        plain
+            .SetUINT64(&MF_MT_FRAME_SIZE, pack(width, height))
+            .map_err(|e| mf_err("out2 frame size", e))?;
+        plain
+            .SetUINT64(&MF_MT_FRAME_RATE, pack(fps.max(1), 1))
+            .map_err(|e| mf_err("out2 frame rate", e))?;
+        if bitrate_kbps > 0 {
+            plain
+                .SetUINT32(&MF_MT_AVG_BITRATE, bitrate_kbps * 1000)
+                .map_err(|e| mf_err("out2 avg bitrate", e))?;
+        }
+        plain
+            .SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))
+            .map_err(|e| mf_err("out2 pixel aspect", e))?;
+        transform
+            .SetOutputType(0, &plain, 0)
+            .map_err(|e| mf_err("SetOutputType(H264) retry", e))?;
+    }
+    transform
+        .SetInputType(0, &in_type, 0)
+        .map_err(|e| mf_err("SetInputType(NV12)", e))?;
+
+    let info = transform
+        .GetOutputStreamInfo(0)
+        .map_err(|e| mf_err("GetOutputStreamInfo", e))?;
+
+    transform
+        .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
+        .map_err(|e| mf_err("ProcessMessage(BEGIN_STREAMING)", e))?;
+
+    let out_sample = MFCreateSample().map_err(|e| mf_err("MFCreateSample(out)", e))?;
+    let out_buffer = MFCreateMemoryBuffer(info.cbSize.max(1024))
+        .map_err(|e| mf_err("MFCreateMemoryBuffer(out)", e))?;
+    out_sample
+        .AddBuffer(&out_buffer)
+        .map_err(|e| mf_err("out AddBuffer", e))?;
+
+    screen_log(&format!(
+        "H264 encoder ready {width}x{height} out_buffer={} bytes",
+        info.cbSize
+    ));
+    Ok((transform, out_sample, info.cbSize))
+}
+
 impl H264Encoder {
     pub fn new(width: u32, height: u32, fps: u32, bitrate_kbps: u32) -> Result<Self, String> {
+        Self::new_with_preference(width, height, fps, bitrate_kbps, "auto")
+    }
+
+    /// Create an encoder trying candidates in preference order
+    /// (hardware first for "auto"/"hardware", software for "software";
+    /// async MFTs skipped this phase), falling through on init failure.
+    pub fn new_with_preference(
+        width: u32,
+        height: u32,
+        fps: u32,
+        bitrate_kbps: u32,
+        preference: &str,
+    ) -> Result<Self, String> {
         unsafe {
             MFStartup(MF_VERSION, 0).map_err(|e| mf_err("MFStartup", e))?;
 
-            let input_info = MFT_REGISTER_TYPE_INFO {
-                guidMajorType: MFMediaType_Video,
-                guidSubtype: MFVideoFormat_NV12,
-            };
-            let output_info = MFT_REGISTER_TYPE_INFO {
-                guidMajorType: MFMediaType_Video,
-                guidSubtype: MFVideoFormat_H264,
-            };
-            let mut activates: *mut Option<IMFActivate> = std::ptr::null_mut();
-            let mut count: u32 = 0;
-            MFTEnumEx(
-                MFT_CATEGORY_VIDEO_ENCODER,
-                MFT_ENUM_FLAG_SORTANDFILTER_APPROVED_ONLY,
-                Some(&input_info),
-                Some(&output_info),
-                &mut activates,
-                &mut count,
-            )
-            .map_err(|e| mf_err("MFTEnumEx(H264 encoder)", e))?;
-            if count == 0 || activates.is_null() {
+            let candidates = crate::services::encoder_probe::enumerate_encoders();
+            if candidates.is_empty() {
                 return Err("no H.264 encoder MFT found on this system".to_string());
             }
-            let activate: IMFActivate = (*activates)
-                .clone()
-                .ok_or_else(|| "encoder activate is null".to_string())?;
-            windows::Win32::System::Com::CoTaskMemFree(Some(activates as *const core::ffi::c_void));
-            screen_log(&format!("enumerated {count} H.264 encoder(s), using first"));
-
-            let transform: IMFTransform = activate
-                .ActivateObject()
-                .map_err(|e| mf_err("ActivateObject(IMFTransform)", e))?;
-
-            let pack = |a: u32, b: u32| -> u64 { ((a as u64) << 32) | b as u64 };
-
-            let in_type = MFCreateMediaType().map_err(|e| mf_err("MFCreateMediaType(in)", e))?;
-            in_type
-                .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
-                .map_err(|e| mf_err("in major type", e))?;
-            in_type
-                .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)
-                .map_err(|e| mf_err("in subtype NV12", e))?;
-            in_type
-                .SetUINT32(&MF_MT_INTERLACE_MODE, 2) // MFInterlaceProgressive
-                .map_err(|e| mf_err("in interlace", e))?;
-            in_type
-                .SetUINT64(&MF_MT_FRAME_SIZE, pack(width, height))
-                .map_err(|e| mf_err("in frame size", e))?;
-            in_type
-                .SetUINT64(&MF_MT_FRAME_RATE, pack(fps.max(1), 1))
-                .map_err(|e| mf_err("in frame rate", e))?;
-            in_type
-                .SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))
-                .map_err(|e| mf_err("in pixel aspect", e))?;
-            in_type
-                .SetUINT32(&MF_MT_DEFAULT_STRIDE, width)
-                .map_err(|e| mf_err("in stride", e))?;
-            let out_type =
-                MFCreateMediaType().map_err(|e| mf_err("MFCreateMediaType(out)", e))?;
-            out_type
-                .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
-                .map_err(|e| mf_err("out major type", e))?;
-            out_type
-                .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)
-                .map_err(|e| mf_err("out subtype H264", e))?;
-            out_type
-                .SetUINT32(&MF_MT_INTERLACE_MODE, 2)
-                .map_err(|e| mf_err("out interlace", e))?;
-            out_type
-                .SetUINT64(&MF_MT_FRAME_SIZE, pack(width, height))
-                .map_err(|e| mf_err("out frame size", e))?;
-            out_type
-                .SetUINT64(&MF_MT_FRAME_RATE, pack(fps.max(1), 1))
-                .map_err(|e| mf_err("out frame rate", e))?;
-            if bitrate_kbps > 0 {
-                out_type
-                    .SetUINT32(&MF_MT_AVG_BITRATE, bitrate_kbps * 1000)
-                    .map_err(|e| mf_err("out avg bitrate", e))?;
-            }
-            out_type
-                .SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))
-                .map_err(|e| mf_err("out pixel aspect", e))?;
-            // Ask for High profile at level 5.2 with a keyframe at least
-            // every ~2s. The default (no profile attr) made this MFT emit
-            // Main profile, and Chrome's negotiated variant for a Main
-            // offer was level 3.1 — decoders dropped the 1440p stream as
-            // over-level (black video despite a connected PC).
-            let _ = out_type.SetUINT32(&MF_MT_VIDEO_PROFILE, 100);
-            let _ = out_type.SetUINT32(&MF_MT_VIDEO_LEVEL, 52);
-            let _ = out_type.SetUINT32(
-                &MF_MT_MAX_KEYFRAME_SPACING,
-                fps.max(1).saturating_mul(2),
-            );
-            // Some MFTs (incl. this machine's) reject SetInputType before an
-            // output type exists (0xC00D6D60) — set output first.
-            if let Err(e) = transform.SetOutputType(0, &out_type, 0) {
-                screen_log(&format!(
-                    "SetOutputType with profile attrs failed ({e}); retrying plain"
-                ));
-                let plain =
-                    MFCreateMediaType().map_err(|e| mf_err("MFCreateMediaType(out2)", e))?;
-                plain
-                    .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
-                    .map_err(|e| mf_err("out2 major type", e))?;
-                plain
-                    .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)
-                    .map_err(|e| mf_err("out2 subtype H264", e))?;
-                plain
-                    .SetUINT32(&MF_MT_INTERLACE_MODE, 2)
-                    .map_err(|e| mf_err("out2 interlace", e))?;
-                plain
-                    .SetUINT64(&MF_MT_FRAME_SIZE, pack(width, height))
-                    .map_err(|e| mf_err("out2 frame size", e))?;
-                plain
-                    .SetUINT64(&MF_MT_FRAME_RATE, pack(fps.max(1), 1))
-                    .map_err(|e| mf_err("out2 frame rate", e))?;
-                if bitrate_kbps > 0 {
-                    plain
-                        .SetUINT32(&MF_MT_AVG_BITRATE, bitrate_kbps * 1000)
-                        .map_err(|e| mf_err("out2 avg bitrate", e))?;
+            let infos: Vec<crate::services::encoder_probe::EncoderCandidate> =
+                candidates.iter().map(|(_, c)| c.clone()).collect();
+            let order =
+                crate::services::encoder_probe::order_candidates(&infos, preference);
+            let mut last_err = String::new();
+            for &idx in &order {
+                let (activate, cand) = &candidates[idx];
+                if cand.async_mft {
+                    screen_log(&format!("skipping async encoder {}", cand.name));
+                    continue;
                 }
-                plain
-                    .SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))
-                    .map_err(|e| mf_err("out2 pixel aspect", e))?;
-                transform
-                    .SetOutputType(0, &plain, 0)
-                    .map_err(|e| mf_err("SetOutputType(H264) retry", e))?;
+                match init_encoder(activate, width, height, fps, bitrate_kbps) {
+                    Ok((transform, out_sample, _cb_size)) => {
+                        screen_log(&format!(
+                            "using encoder: {} ({})",
+                            cand.name,
+                            if cand.hardware { "hw" } else { "sw" }
+                        ));
+                        return Ok(Self {
+                            transform,
+                            width,
+                            height,
+                            out_sample,
+                            first_logged: false,
+                            frame_duration_100ns: 10_000_000 / fps.max(1) as i64,
+                        });
+                    }
+                    Err(e) => {
+                        screen_log(&format!(
+                            "encoder {} init failed ({e}); trying next",
+                            cand.name
+                        ));
+                        last_err = e;
+                    }
+                }
             }
-            transform
-                .SetInputType(0, &in_type, 0)
-                .map_err(|e| mf_err("SetInputType(NV12)", e))?;
-
-            let info = transform
-                .GetOutputStreamInfo(0)
-                .map_err(|e| mf_err("GetOutputStreamInfo", e))?;
-
-            transform
-                .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
-                .map_err(|e| mf_err("ProcessMessage(BEGIN_STREAMING)", e))?;
-
-            let out_sample = MFCreateSample().map_err(|e| mf_err("MFCreateSample(out)", e))?;
-            let out_buffer = MFCreateMemoryBuffer(info.cbSize.max(1024))
-                .map_err(|e| mf_err("MFCreateMemoryBuffer(out)", e))?;
-            out_sample
-                .AddBuffer(&out_buffer)
-                .map_err(|e| mf_err("out AddBuffer", e))?;
-
-            screen_log(&format!(
-                "H264 encoder ready {width}x{height} out_buffer={} bytes",
-                info.cbSize
-            ));
-            Ok(Self {
-                transform,
-                width,
-                height,
-                out_sample,
-                first_logged: false,
-                frame_duration_100ns: 10_000_000 / fps.max(1) as i64,
-            })
+            return Err(format!("no usable H.264 encoder MFT ({last_err})"));
         }
     }
 

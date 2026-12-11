@@ -123,9 +123,11 @@ pub enum VoiceCommand {
     },
     DropRelayScreenAudio { user_id: String },
     StartScreenShare {
-        source_title: Option<String>,
+        source: Option<crate::services::screen::CaptureSource>,
         system_audio: bool,
     },
+    /// Encoder preference: "auto" | "hardware" | "software".
+    SetEncoderPreference(String),
     StopScreenShare,
     ScreenWatcherJoined { user_id: String },
     ScreenWatcherLeft { user_id: String },
@@ -671,6 +673,7 @@ struct VoiceService {
     stream_fps: u32,
     stream_bitrate_kbps: u32,
     stream_source: bool,
+    encoder_preference: Arc<Mutex<String>>,
 }
 
 /// Public STUN servers used when the user hasn't configured ICE settings.
@@ -810,6 +813,7 @@ impl VoiceService {
             stream_fps: 30,
             stream_bitrate_kbps: 2500,
             stream_source: false,
+            encoder_preference: Arc::new(Mutex::new("auto".to_string())),
         }
     }
 
@@ -1194,7 +1198,7 @@ impl VoiceService {
 
     async fn start_screen_share(
         &mut self,
-        source_title: Option<String>,
+        source: Option<crate::services::screen::CaptureSource>,
         system_audio: bool,
     ) -> Result<(), String> {
         if self.screen_sharing {
@@ -1206,7 +1210,8 @@ impl VoiceService {
         let stop = self.screen_stop.clone();
         let force_keyframe = self.screen_force_keyframe.clone();
         let frame_rx =
-            crate::services::screen::start_capture_stream(stop.clone(), source_title);
+            crate::services::screen::start_capture_stream(stop.clone(), source);
+        let encoder_preference = self.encoder_preference.lock().unwrap().clone();
         let (enc_tx, mut enc_rx) = mpsc::unbounded_channel::<(u32, u32, Vec<u8>)>();
         let (mut out_w, mut out_h) = (self.stream_width, self.stream_height);
         let fps = self.stream_fps.max(1);
@@ -1217,11 +1222,12 @@ impl VoiceService {
         std::thread::spawn(move || {
             let mut encoder: Option<crate::services::screen::H264Encoder> = None;
             if !source_native {
-                encoder = match crate::services::screen::H264Encoder::new(
+                encoder = match crate::services::screen::H264Encoder::new_with_preference(
                     out_w,
                     out_h,
                     fps,
                     bitrate_kbps,
+                    &encoder_preference,
                 ) {
                     Ok(e) => Some(e),
                     Err(e) => {
@@ -1255,11 +1261,12 @@ impl VoiceService {
                             // Encoder sized to the first captured frame.
                             out_w = (frame.width & !1).max(16);
                             out_h = (frame.height & !1).max(16);
-                            encoder = match crate::services::screen::H264Encoder::new(
+                            encoder = match crate::services::screen::H264Encoder::new_with_preference(
                                 out_w,
                                 out_h,
                                 fps,
                                 bitrate_kbps,
+                                &encoder_preference,
                             ) {
                                 Ok(e) => Some(e),
                                 Err(e) => {
@@ -1275,11 +1282,12 @@ impl VoiceService {
                         // CODECAPI_AVEncVideoForceKeyFrame, so recreate
                         // the encoder — its first AU is SPS/PPS/IDR.
                         if force_keyframe.swap(false, Ordering::Relaxed) {
-                            match crate::services::screen::H264Encoder::new(
+                            match crate::services::screen::H264Encoder::new_with_preference(
                                 out_w,
                                 out_h,
                                 fps,
                                 bitrate_kbps,
+                                &encoder_preference,
                             ) {
                                 Ok(e) => {
                                     encoder = Some(e);
@@ -2738,15 +2746,18 @@ async fn run_loop(
                 ));
             }
             VoiceCommand::StartScreenShare {
-                source_title,
+                source,
                 system_audio,
             } => {
-                if let Err(e) = service.start_screen_share(source_title, system_audio).await {
+                if let Err(e) = service.start_screen_share(source, system_audio).await {
                     voice_log(&format!("start_screen_share failed: {e}"));
                     let _ = out.send(VoiceEvent::Error(format!(
                         "Screen share failed: {e}"
                     )));
                 }
+            }
+            VoiceCommand::SetEncoderPreference(pref) => {
+                *service.encoder_preference.lock().unwrap() = pref;
             }
             VoiceCommand::StopScreenShare => {
                 voice_log("screen share stop requested");

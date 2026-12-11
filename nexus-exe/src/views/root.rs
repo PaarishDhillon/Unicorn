@@ -232,7 +232,9 @@ pub struct RootView {
     notifications: Vec<(String, String, i64, Option<String>)>,
     sharing_screen: bool,
     golive_windows: Vec<String>,
-    golive_source: Option<String>,
+    golive_monitors: Vec<(usize, String, u32, u32)>,
+    golive_source: Option<crate::services::screen::CaptureSource>,
+    encoder_probe_running: bool,
     unread_counts: HashMap<String, u32>,
     last_read_ids: HashMap<String, String>,
     voice_counts: HashMap<String, usize>,
@@ -376,6 +378,10 @@ struct LocalSettings {
     custom_stun: String,
     notifications_enabled: bool,
     theme: String,
+    /// H.264 encoder preference: "auto" | "hardware" | "software".
+    encoder_preference: String,
+    /// Last encoder-probe one-line summary (Settings → Stream).
+    encoder_probe_summary: String,
     /// Last server URL used for login (keychain credential key); see
     /// services::api::normalize_server_url. Session restore reads with
     /// exactly this normalised key.
@@ -407,6 +413,8 @@ impl Default for LocalSettings {
             custom_stun: String::new(),
             notifications_enabled: true,
             theme: "unicorn".to_string(),
+            encoder_preference: "auto".to_string(),
+            encoder_probe_summary: String::new(),
             server_url: "http://127.0.0.1:3001".to_string(),
         }
     }
@@ -419,7 +427,9 @@ impl LocalSettings {
 
     fn stream_dims(&self) -> (u32, u32, bool) {
         match self.stream_resolution.as_str() {
-            "source" => (1280, 720, true),
+            // Source/native: encoder is sized to the first captured frame
+            // (voice.rs source_native path); dims here are only a cap.
+            "source" => (3840, 2160, true),
             "2160p" => (3840, 2160, false),
             "1440p" => (2560, 1440, false),
             "1080p" => (1920, 1080, false),
@@ -497,6 +507,11 @@ fn load_settings() -> LocalSettings {
     if !server_url.is_empty() {
         s.server_url = crate::services::api::normalize_server_url(&server_url);
     }
+    let enc_pref = get_str("encoderPreference");
+    if !enc_pref.is_empty() {
+        s.encoder_preference = enc_pref;
+    }
+    s.encoder_probe_summary = get_str("encoderProbeSummary");
     // One-time quality upgrade: installs saved before the native/highest
     // defaults existed get bumped from the old 720p30/2.5Mbps defaults.
     if map.get("qualityV2").and_then(|v| v.as_bool()) != Some(true) {
@@ -540,6 +555,8 @@ fn save_settings(s: &LocalSettings) {
         "notificationsEnabled": s.notifications_enabled,
         "streamSystemAudio": s.system_audio,
         "theme": s.theme,
+        "encoderPreference": s.encoder_preference,
+        "encoderProbeSummary": s.encoder_probe_summary,
         "serverUrl": s.server_url,
         "qualityV2": true,
     });
@@ -1190,7 +1207,9 @@ impl RootView {
             notifications: Vec::new(),
             sharing_screen: false,
             golive_windows: Vec::new(),
+            golive_monitors: Vec::new(),
             golive_source: None,
+            encoder_probe_running: false,
             unread_counts: HashMap::new(),
             last_read_ids: HashMap::new(),
             voice_counts: HashMap::new(),
@@ -3108,6 +3127,35 @@ impl RootView {
         cx.notify();
     }
 
+    /// Run the H.264 encoder probe off-thread (Settings → Stream) and
+    /// cache its one-line verdict in local settings.
+    fn run_encoder_probe(&mut self, cx: &mut Context<Self>) {
+        if self.encoder_probe_running {
+            return;
+        }
+        self.encoder_probe_running = true;
+        let rx = crate::services::api::run_blocking(|| {
+            Ok::<String, String>(crate::services::encoder_probe::probe_summary())
+        });
+        cx.spawn(async move |this, cx| {
+            let summary = rx.await.unwrap_or_else(|_| Err("probe cancelled".into()));
+            let _ = this.update(cx, |view, cx| {
+                view.encoder_probe_running = false;
+                match summary {
+                    Ok(s) => {
+                        view.local_settings.encoder_probe_summary = s;
+                    }
+                    Err(e) => {
+                        view.local_settings.encoder_probe_summary = format!("probe failed: {e}");
+                    }
+                }
+                view.persist_local_settings();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn persist_local_settings(&mut self) {
         self.local_settings.notifications_enabled = self.notifications_enabled;
         save_settings(&self.local_settings);
@@ -3148,6 +3196,9 @@ impl RootView {
                 self.local_settings.noise_suppression,
             ));
             let _ = tx.send(VoiceCommand::SetAgcEnabled(self.local_settings.auto_gain));
+            let _ = tx.send(VoiceCommand::SetEncoderPreference(
+                self.local_settings.encoder_preference.clone(),
+            ));
         }
     }
 
@@ -3534,6 +3585,9 @@ impl RootView {
             })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.settings_tab = key.to_string();
+                if key == "stream" {
+                    this.run_encoder_probe(cx);
+                }
                 cx.notify();
             }))
             .child(text.to_string())
@@ -4610,7 +4664,9 @@ impl RootView {
             self.status = "Audience members can't stream — ask the host to promote you".into();
         } else {
             // Open the GoLive picker (defaults from Settings → Stream).
-            // Enumerate capturable windows (exclude our own Unicorn windows).
+            // Enumerate capturable monitors + windows (exclude our own
+            // Unicorn windows). Default selection: first monitor.
+            self.golive_monitors = crate::services::screen::list_monitors();
             self.golive_windows = windows_capture::window::Window::enumerate()
                 .map(|wins| {
                     let mut seen: std::collections::HashSet<String> =
@@ -4623,7 +4679,10 @@ impl RootView {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            self.golive_source = None;
+            self.golive_source = self
+                .golive_monitors
+                .first()
+                .map(|(i, _, _, _)| crate::services::screen::CaptureSource::Display(*i));
             self.modal = Modal::GoLive;
         }
         cx.notify();
@@ -4643,23 +4702,34 @@ impl RootView {
                 "codec": "H264",
                 "degradationPreference": "maintain-framerate",
                 "includeSystemAudio": self.local_settings.system_audio,
-                "sourceName": self
-                    .golive_source
-                    .clone()
-                    .unwrap_or_else(|| "Primary Display".to_string())
+                "sourceName": match &self.golive_source {
+                    Some(crate::services::screen::CaptureSource::Window(t)) => t.clone(),
+                    Some(crate::services::screen::CaptureSource::Display(i)) => self
+                        .golive_monitors
+                        .iter()
+                        .find(|(idx, _, _, _)| idx == i)
+                        .map(|(_, name, _, _)| name.clone())
+                        .unwrap_or_else(|| format!("Display {}", i + 1)),
+                    None => "Primary Display".to_string(),
+                }
             }),
             None,
         );
         if let Some(tx) = &self.voice_tx {
             let _ = tx.send(VoiceCommand::StartScreenShare {
-                source_title: self.golive_source.clone(),
+                source: self.golive_source.clone(),
                 system_audio: self.local_settings.system_audio,
             });
         }
         self.sharing_screen = true;
         self.modal = Modal::None;
         self.status = match &self.golive_source {
-            Some(t) => format!("Sharing window: {t}").into(),
+            Some(crate::services::screen::CaptureSource::Window(t)) => {
+                format!("Sharing window: {t}").into()
+            }
+            Some(crate::services::screen::CaptureSource::Display(i)) => {
+                format!("Sharing display {}", i + 1).into()
+            }
             None => "Sharing your screen".into(),
         };
         cx.notify();
@@ -6653,6 +6723,50 @@ impl RootView {
                                             .child("AV1 / VP9 unavailable on desktop"),
                                     ),
                             )
+                            .child(label("ENCODER"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .children(
+                                        [
+                                            ("auto", "Auto (prefer hardware)"),
+                                            ("hardware", "Hardware"),
+                                            ("software", "Software"),
+                                        ]
+                                        .iter()
+                                        .map(|(value, text)| {
+                                            let value = *value;
+                                            self.settings_chip(
+                                                cx,
+                                                format!("stream-encoder-{value}"),
+                                                text.to_string(),
+                                                self.local_settings.encoder_preference == value,
+                                                move |this, cx| {
+                                                    this.local_settings.encoder_preference =
+                                                        value.to_string();
+                                                    this.persist_local_settings();
+                                                    this.apply_voice_settings();
+                                                    cx.notify();
+                                                },
+                                            )
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::text_faint()))
+                                    .child(if self.encoder_probe_running {
+                                        "Probing H.264 encoders…".to_string()
+                                    } else if self.local_settings.encoder_probe_summary.is_empty() {
+                                        "Encoder probe runs when this tab opens.".to_string()
+                                    } else {
+                                        self.local_settings.encoder_probe_summary.clone()
+                                    }),
+                            )
                             .child(label("SYSTEM AUDIO"))
                             .child(
                                 div()
@@ -7814,18 +7928,21 @@ impl RootView {
                             .flex_row()
                             .flex_wrap()
                             .gap_2()
-                            .child(
+                            .children(self.golive_monitors.iter().map(|(idx, name, w, h)| {
+                                let idx = *idx;
+                                let selected = self.golive_source
+                                    == Some(crate::services::screen::CaptureSource::Display(idx));
                                 div()
-                                    .id("golive-source-monitor")
+                                    .id(format!("golive-monitor-{idx}"))
                                     .w(px(200.0))
                                     .flex_none()
                                     .rounded_xl()
                                     .border_2()
-                                    .when(self.golive_source.is_none(), |b| {
+                                    .when(selected, |b| {
                                         b.border_color(rgb(theme::horn_gold()))
                                             .bg(rgb(theme::bg_active()))
                                     })
-                                    .when(self.golive_source.is_some(), |b| {
+                                    .when(!selected, |b| {
                                         b.border_color(rgb(theme::bg_active()))
                                             .bg(rgb(theme::bg_main()))
                                     })
@@ -7835,8 +7952,10 @@ impl RootView {
                                     .gap_1()
                                     .cursor_pointer()
                                     .hover(|s| s.bg(rgb(theme::bg_hover())))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.golive_source = None;
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.golive_source = Some(
+                                            crate::services::screen::CaptureSource::Display(idx),
+                                        );
                                         cx.notify();
                                     }))
                                     .child(div().text_size(px(26.0)).child("🖥️"))
@@ -7845,19 +7964,53 @@ impl RootView {
                                             .text_sm()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(theme::text_body()))
-                                            .child("Primary Display"),
+                                            .child(name.clone()),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
                                             .text_color(rgb(theme::text_faint()))
-                                            .child("Entire screen"),
-                                    ),
-                            )
+                                            .child(format!("{w}×{h}")),
+                                    )
+                            }))
+                            .when(self.golive_monitors.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .id("golive-source-monitor")
+                                        .w(px(200.0))
+                                        .flex_none()
+                                        .rounded_xl()
+                                        .border_2()
+                                        .when(self.golive_source.is_none(), |b| {
+                                            b.border_color(rgb(theme::horn_gold()))
+                                                .bg(rgb(theme::bg_active()))
+                                        })
+                                        .p_3()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(rgb(theme::bg_hover())))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.golive_source = None;
+                                            cx.notify();
+                                        }))
+                                        .child(div().text_size(px(26.0)).child("🖥️"))
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(theme::text_body()))
+                                                .child("Primary Display"),
+                                        ),
+                                )
+                            })
                             .children(self.golive_windows.iter().take(12).map(|title| {
                                 let title = title.clone();
-                                let selected =
-                                    self.golive_source.as_deref() == Some(title.as_str());
+                                let selected = self.golive_source
+                                    == Some(crate::services::screen::CaptureSource::Window(
+                                        title.clone(),
+                                    ));
                                 let initial = title
                                     .chars()
                                     .next()
@@ -7886,7 +8039,11 @@ impl RootView {
                                     .on_click(cx.listener({
                                         let title = title.clone();
                                         move |this, _, _, cx| {
-                                            this.golive_source = Some(title.clone());
+                                            this.golive_source = Some(
+                                                crate::services::screen::CaptureSource::Window(
+                                                    title.clone(),
+                                                ),
+                                            );
                                             cx.notify();
                                         }
                                     }))
