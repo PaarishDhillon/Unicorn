@@ -13023,6 +13023,17 @@ impl gpui::Render for RootView {
                     cx.notify();
                     return;
                 }
+                if event.keystroke.modifiers.control && key == "f" {
+                    if this.modal != Modal::Search {
+                        this.open_search(window, cx);
+                    }
+                    return;
+                }
+                if key == "escape" && this.modal != Modal::None && this.modal != Modal::QuickSwitch {
+                    this.modal = Modal::None;
+                    cx.notify();
+                    return;
+                }
                 if event.keystroke.modifiers.control && key == "k" {
                     if this.modal == Modal::QuickSwitch {
                         this.modal = Modal::None;
