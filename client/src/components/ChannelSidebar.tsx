@@ -111,6 +111,11 @@ export function ChannelSidebar() {
             {ch.isLocked && (
               <Lock className="h-3 w-3 shrink-0 text-[var(--nx-amber)]" aria-label="Locked" />
             )}
+            {ch.slowmodeSeconds > 0 && (
+              <span className="shrink-0 text-[10px] text-[var(--nx-text-faint)]">
+                ⏳{ch.slowmodeSeconds}s
+              </span>
+            )}
           </span>
           {(unread > 0 || mentions > 0) && (
             <span className="rounded-full bg-[var(--nx-red)] px-1.5 text-[10px] font-bold text-white">
