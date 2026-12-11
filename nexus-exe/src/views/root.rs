@@ -124,6 +124,40 @@ fn top_role<'a>(detail: &'a ServerDetailDto, user_id: &str) -> Option<&'a RoleDt
         .max_by_key(|r| r.position)
 }
 
+fn volumes_path() -> std::path::PathBuf {
+    std::env::var_os("APPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("Unicorn")
+        .join("volumes.json")
+}
+
+fn load_volumes() -> HashMap<String, f32> {
+    let mut out = HashMap::new();
+    if let Ok(text) = std::fs::read_to_string(volumes_path()) {
+        if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&text)
+        {
+            for (k, v) in map {
+                if let Some(f) = v.as_f64() {
+                    out.insert(k, (f as f32).clamp(0.0, 2.0));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn save_volumes(volumes: &HashMap<String, f32>) {
+    let path = volumes_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let map: HashMap<String, f32> = volumes.clone();
+    if let Ok(text) = serde_json::to_string(&map) {
+        let _ = std::fs::write(&path, text);
+    }
+}
+
 fn presence_color(presence: &str) -> u32 {
     match presence {
         "online" => theme::GREEN,
@@ -309,7 +343,7 @@ impl RootView {
             confirm_delete_message: None,
             confirm_delete_channel: None,
             new_channel_kind: "text".to_string(),
-            user_volumes: HashMap::new(),
+            user_volumes: load_volumes(),
             notifications: Vec::new(),
             sharing_screen: false,
             unread_counts: HashMap::new(),
@@ -825,6 +859,9 @@ impl RootView {
         if self.voice_deafened {
             let _ = tx.send(VoiceCommand::SetDeafened(true));
         }
+        for (uid, vol) in self.user_volumes.clone() {
+            let _ = tx.send(VoiceCommand::SetUserVolume(uid, vol));
+        }
         self.voice_tx = Some(tx);
         self.voice_channel_id = Some(channel_id);
         self.voice_participants = participants;
@@ -1287,6 +1324,7 @@ impl RootView {
         let entry = self.user_volumes.entry(user_id.clone()).or_insert(1.0);
         *entry = (*entry + delta).clamp(0.0, 2.0);
         let volume = *entry;
+        save_volumes(&self.user_volumes.clone());
         if let Some(tx) = &self.voice_tx {
             let _ = tx.send(VoiceCommand::SetUserVolume(user_id, volume));
         }
@@ -2269,6 +2307,11 @@ impl RootView {
                 .map(|c| format!("# {}", c.name))
                 .unwrap_or_else(|| "Select a channel".to_string())
         };
+        let dm_unread_total: u32 = self
+            .dm_threads
+            .iter()
+            .map(|t| self.unread_counts.get(&t.channel_id).copied().unwrap_or(0))
+            .sum();
         let dm_in_call = match (&self.voice_channel_id, &self.active_dm) {
             (Some(vid), Some((cid, _, _))) => vid == cid,
             _ => false,
@@ -2451,6 +2494,7 @@ impl RootView {
                         div()
                             .id("nav-friends")
                             .size(px(48.0))
+                            .relative()
                             .rounded_xl()
                             .flex()
                             .items_center()
@@ -2474,7 +2518,25 @@ impl RootView {
                                         d.text_color(rgb(theme::TEXT_MUTED))
                                     })
                                     .child("DM"),
-                            ),
+                            )
+                            .when(dm_unread_total > 0, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(-6.0))
+                                        .right(px(-6.0))
+                                        .rounded_full()
+                                        .px_1()
+                                        .py_0()
+                                        .bg(rgb(theme::RED))
+                                        .border_2()
+                                        .border_color(rgb(theme::BG_RAIL))
+                                        .text_color(gpui::white())
+                                        .text_xs()
+                                        .font_weight(FontWeight::BOLD)
+                                        .child(format!("{dm_unread_total}")),
+                                )
+                            }),
                     )
                     .children(self.servers.iter().enumerate().map(|(ix, s)| {
                         let initials: String = s
@@ -2740,6 +2802,7 @@ impl RootView {
                                                         .bg(rgb(parse_hex_color(
                                                             &t.peer.avatar_color,
                                                         )))
+                                                        .overflow_hidden()
                                                         .flex()
                                                         .items_center()
                                                         .justify_center()
@@ -2747,12 +2810,36 @@ impl RootView {
                                                         .font_weight(FontWeight::BOLD)
                                                         .text_color(gpui::white())
                                                         .child(
-                                                            t.peer
-                                                                .display_name
-                                                                .chars()
-                                                                .next()
-                                                                .map(|c| c.to_string())
-                                                                .unwrap_or_else(|| "?".to_string()),
+                                                            if let Some(url) = t
+                                                                .peer
+                                                                .avatar_url
+                                                                .as_ref()
+                                                                .filter(|u| !u.is_empty())
+                                                            {
+                                                                gpui::img(format!(
+                                                                    "{}{}",
+                                                                    self.base_url
+                                                                        .trim_end_matches('/'),
+                                                                    url
+                                                                ))
+                                                                .size_full()
+                                                                .into_any()
+                                                            } else {
+                                                                div()
+                                                                    .child(
+                                                                        t.peer
+                                                                            .display_name
+                                                                            .chars()
+                                                                            .next()
+                                                                            .map(|c| {
+                                                                                c.to_string()
+                                                                            })
+                                                                            .unwrap_or_else(|| {
+                                                                                "?".to_string()
+                                                                            }),
+                                                                    )
+                                                                    .into_any()
+                                                            },
                                                         ),
                                                 )
                                                 .child(
@@ -3058,6 +3145,7 @@ impl RootView {
                                                                     .unwrap_or(1.0)
                                                                     * 100.0) as i32;
                                                                 let vol_uid_minus = p.user_id.clone();
+                                                                let vp_profile = p.user.clone();
                                                                 let vol_uid_plus = p.user_id.clone();
                                                                 let move_uid = p.user_id.clone();
                                                                 let promote_uid = p.user_id.clone();
@@ -3119,16 +3207,59 @@ impl RootView {
                                                                     .text_xs()
                                                                     .child(
                                                                         div()
-                                                                            .size(px(8.0))
+                                                                            .id(format!("vp-av-{}", p.user_id))
+                                                                            .size(px(22.0))
                                                                             .flex_none()
                                                                             .rounded_full()
-                                                                            .bg(if p.speaking {
+                                                                            .overflow_hidden()
+                                                                            .border_2()
+                                                                            .border_color(if p.speaking {
                                                                                 rgb(theme::GREEN)
                                                                             } else if p.muted {
                                                                                 rgb(theme::RED)
                                                                             } else {
-                                                                                rgb(theme::TEXT_FAINT)
+                                                                                rgb(theme::BG_SIDEBAR)
                                                                             })
+                                                                            .bg(rgb(parse_hex_color(
+                                                                                &p.user.avatar_color,
+                                                                            )))
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .justify_center()
+                                                                            .text_xs()
+                                                                            .font_weight(FontWeight::BOLD)
+                                                                            .text_color(gpui::white())
+                                                                            .cursor_pointer()
+                                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                this.open_profile(vp_profile.clone(), cx);
+                                                                            }))
+                                                                            .child(
+                                                                                if let Some(url) = p
+                                                                                    .user
+                                                                                    .avatar_url
+                                                                                    .as_ref()
+                                                                                    .filter(|u| !u.is_empty())
+                                                                                {
+                                                                                    gpui::img(format!(
+                                                                                        "{}{}",
+                                                                                        self.base_url.trim_end_matches('/'),
+                                                                                        url
+                                                                                    ))
+                                                                                    .size_full()
+                                                                                    .into_any()
+                                                                                } else {
+                                                                                    div()
+                                                                                        .child(
+                                                                                            p.user
+                                                                                                .display_name
+                                                                                                .chars()
+                                                                                                .next()
+                                                                                                .map(|c| c.to_string())
+                                                                                                .unwrap_or_else(|| "?".to_string()),
+                                                                                        )
+                                                                                        .into_any()
+                                                                                },
+                                                                            ),
                                                                     )
                                                                     .child(
                                                                         div()
@@ -4181,6 +4312,71 @@ impl RootView {
                                         }),
                                 )
                             })
+                            .when(self.servers.is_empty() && !self.show_friends, |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .gap_3()
+                                        .mt(px(72.0))
+                                        .child(div().text_size(px(56.0)).child("🦄"))
+                                        .child(
+                                            div()
+                                                .text_xl()
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(rgb(theme::TEXT_PRIMARY))
+                                                .child("Welcome to Unicorn"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .text_color(rgb(theme::TEXT_MUTED))
+                                                .child("Create your first server, or join one with an invite code."),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .gap_2()
+                                                .mt_2()
+                                                .child(
+                                                    div()
+                                                        .id("welcome-create")
+                                                        .rounded_md()
+                                                        .px_4()
+                                                        .py_2()
+                                                        .text_sm()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .cursor_pointer()
+                                                        .bg(rgb(theme::GREEN))
+                                                        .text_color(gpui::white())
+                                                        .hover(|s| s.bg(rgb(theme::GREEN_HOVER)))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.open_create_server(cx);
+                                                        }))
+                                                        .child("Create Server"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id("welcome-join")
+                                                        .rounded_md()
+                                                        .px_4()
+                                                        .py_2()
+                                                        .text_sm()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .cursor_pointer()
+                                                        .bg(rgb(theme::ACCENT))
+                                                        .text_color(gpui::white())
+                                                        .hover(|s| s.bg(rgb(theme::ACCENT_HOVER)))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.open_join_server(cx);
+                                                        }))
+                                                        .child("Join Server"),
+                                                ),
+                                        ),
+                                )
+                            })
                             .when(!friends_mgmt, |d| {
                                 d.children(self.messages.iter().enumerate().flat_map(|(ix, m)| {
                                 let date_changed = ix == 0
@@ -4537,7 +4733,7 @@ impl RootView {
                                 out
                             }))
                             })
-                            .when(self.messages.is_empty() && !friends_mgmt, |d| {
+                            .when(self.messages.is_empty() && !friends_mgmt && !self.servers.is_empty(), |d| {
                                 d.child(
                                     div()
                                         .text_sm()
