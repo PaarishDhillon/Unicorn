@@ -839,6 +839,7 @@ impl RootView {
                 this.screen = Screen::Workspace;
                 this.start_ws(cx);
                 this.load_servers(cx);
+                this.load_social(cx);
             },
         );
         let composer = cx.new(|cx| {
@@ -2333,6 +2334,7 @@ impl RootView {
                     view.screen = Screen::Workspace;
                     view.start_ws(cx);
                     view.load_servers(cx);
+                    view.load_social(cx);
                     cx.notify();
                 });
             }
@@ -4486,10 +4488,13 @@ impl RootView {
         }
     }
 
-    fn open_search(&mut self, cx: &mut Context<Self>) {
+    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui::Focusable as _;
         self.search_input.update(cx, |field, cx| field.clear(cx));
         self.search_results.clear();
         self.modal = Modal::Search;
+        let handle = self.search_input.focus_handle(cx);
+        window.focus(&handle, cx);
         cx.notify();
     }
 
@@ -10956,8 +10961,8 @@ impl RootView {
                                     .cursor_pointer()
                                     .text_color(rgb(theme::text_faint()))
                                     .hover(|s| s.bg(rgb(theme::bg_hover())).text_color(gpui::white()))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_search(cx);
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_search(window, cx);
                                     }))
                                     .child("🔍"),
                             )
