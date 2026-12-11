@@ -10964,7 +10964,14 @@ impl RootView {
                                         .text_color(gpui::white())
                                         .text_xs()
                                         .font_weight(FontWeight::BOLD)
-                                        .child(format!("{dm_unread_total}")),
+                                        .child(format!(
+                                            "{}",
+                                            if dm_unread_total > 99 {
+                                                "99+".to_string()
+                                            } else {
+                                                dm_unread_total.to_string()
+                                            }
+                                        )),
                                 )
                             })
                             .child("🦄"),
@@ -12369,6 +12376,12 @@ impl RootView {
                             .child(
                                 div()
                                     .id("nav-pins")
+                                    .tooltip(|_, cx| {
+                                        cx.new(|_| TextTip {
+                                            label: "Pinned messages".to_string(),
+                                        })
+                                        .into()
+                                    })
                                     .rounded_md()
                                     .px_2()
                                     .py_1()
@@ -12384,6 +12397,12 @@ impl RootView {
                             .child(
                                 div()
                                     .id("nav-search")
+                                    .tooltip(|_, cx| {
+                                        cx.new(|_| TextTip {
+                                            label: "Search messages (Ctrl+F)".to_string(),
+                                        })
+                                        .into()
+                                    })
                                     .rounded_md()
                                     .px_2()
                                     .py_1()
@@ -12400,6 +12419,12 @@ impl RootView {
                                 d.child(
                                     div()
                                         .id("nav-members")
+                                        .tooltip(|_, cx| {
+                                            cx.new(|_| TextTip {
+                                                label: "Member list".to_string(),
+                                            })
+                                            .into()
+                                        })
                                         .rounded_md()
                                         .px_2()
                                         .py_1()
@@ -12423,6 +12448,12 @@ impl RootView {
                                 d.child(
                                     div()
                                         .id("dm-call")
+                                        .tooltip(|_, cx| {
+                                            cx.new(|_| TextTip {
+                                                label: "Voice call".to_string(),
+                                            })
+                                            .into()
+                                        })
                                         .rounded_md()
                                         .px_3()
                                         .py_1()
@@ -14093,6 +14124,12 @@ impl RootView {
                                                         .child(
                                                             div()
                                                                 .id("composer-attach")
+                                                                .tooltip(|_, cx| {
+                                                                    cx.new(|_| TextTip {
+                                                                        label: "Attach files".to_string(),
+                                                                    })
+                                                                    .into()
+                                                                })
                                                                 .flex_none()
                                                                 .cursor_pointer()
                                                                 .text_base()
@@ -14104,6 +14141,12 @@ impl RootView {
                                                         .child(
                                                             div()
                                                                 .id("composer-emoji")
+                                                                .tooltip(|_, cx| {
+                                                                    cx.new(|_| TextTip {
+                                                                        label: "Emoji".to_string(),
+                                                                    })
+                                                                    .into()
+                                                                })
                                                                 .flex_none()
                                                                 .cursor_pointer()
                                                                 .text_base()
@@ -14117,6 +14160,12 @@ impl RootView {
                                                         .child(
                                                             div()
                                                                 .id("composer-send")
+                                                                .tooltip(|_, cx| {
+                                                                    cx.new(|_| TextTip {
+                                                                        label: "Send message".to_string(),
+                                                                    })
+                                                                    .into()
+                                                                })
                                                                 .rounded_md()
                                                                 .px_3()
                                                                 .py_1()
