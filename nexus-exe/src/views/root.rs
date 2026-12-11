@@ -10555,6 +10555,7 @@ impl RootView {
                 .unwrap_or(false);
         let now = now_ms();
         self.typing.retain(|(_, _, expires)| *expires > now);
+        let composer_len = self.composer.read(cx).text().chars().count();
         let typing_label = if self.typing.is_empty() {
             String::new()
         } else {
@@ -13353,7 +13354,17 @@ impl RootView {
                                             .overflow_hidden()
                                             .child(
                                                 if grouped {
-                                                    div().into_any()
+                                                    div()
+                                                        .text_size(px(9.0))
+                                                        .text_color(gpui::hsla(0.0, 0.0, 1.0, 0.0))
+                                                        .group_hover(
+                                                            format!("msg-row-{}", m.id),
+                                                            |s| {
+                                                                s.text_color(rgb(theme::text_faint()))
+                                                            },
+                                                        )
+                                                        .child(fmt_time(m.created_at))
+                                                        .into_any()
                                                 } else if let Some(url) = m
                                                     .author
                                                     .avatar_url
@@ -14157,6 +14168,25 @@ impl RootView {
                                                                 .child("🙂"),
                                                         )
                                                         .child(div().flex_1())
+                                                        .when(composer_len > 3000, |d| {
+                                                            let remaining = 4000i64 - composer_len as i64;
+                                                            d.child(
+                                                                div()
+                                                                    .flex_none()
+                                                                    .pr_1()
+                                                                    .text_xs()
+                                                                    .text_color(rgb(
+                                                                        if remaining < 100 {
+                                                                            theme::red()
+                                                                        } else if remaining < 500 {
+                                                                            theme::amber()
+                                                                        } else {
+                                                                            theme::text_faint()
+                                                                        },
+                                                                    ))
+                                                                    .child(remaining.to_string()),
+                                                            )
+                                                        })
                                                         .child(
                                                             div()
                                                                 .id("composer-send")
