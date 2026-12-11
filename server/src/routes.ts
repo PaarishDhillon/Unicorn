@@ -523,7 +523,7 @@ export function createApiRouter(options: {
   });
 
   const serverPatchSchema = z.object({
-    name: z.string().min(1).max(36).optional(),
+    name: z.string().trim().min(1).max(36).optional(),
     iconColor: z
       .string()
       .regex(/^#[0-9a-fA-F]{6}$/)

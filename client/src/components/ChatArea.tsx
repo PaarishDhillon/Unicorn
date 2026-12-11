@@ -334,6 +334,15 @@ export function ChatArea() {
   }, [activeTextChannelId]);
 
   useEffect(() => {
+    if (!showPins) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') setShowPins(false);
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showPins]);
+
+  useEffect(() => {
     setMentionSel(0);
     setMentionClosed(false);
   }, [mentionMatch?.query]);
