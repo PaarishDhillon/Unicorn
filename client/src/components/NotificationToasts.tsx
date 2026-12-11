@@ -45,7 +45,7 @@ export function NotificationToasts() {
       {notifications.map((n) => (
         <div
           key={n.id}
-          className="pointer-events-auto flex cursor-pointer items-start gap-3 rounded-xl border border-white/10 bg-[var(--nx-bg-deep)]/95 p-3 shadow-2xl backdrop-blur"
+          className="nx-toast-in pointer-events-auto flex cursor-pointer items-start gap-3 rounded-xl border border-white/10 bg-[var(--nx-bg-deep)]/95 p-3 shadow-2xl backdrop-blur"
           onClick={() => handleOpen(n.id, n.kind, n.channelId)}
         >
           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--nx-accent)]/20 text-[#8b95ff]">
