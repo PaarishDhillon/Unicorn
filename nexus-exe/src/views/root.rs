@@ -1875,7 +1875,25 @@ impl RootView {
                                 div()
                                     .h(px(56.0))
                                     .rounded_md()
-                                    .bg(rgb(parse_hex_color(&user.avatar_color))),
+                                    .overflow_hidden()
+                                    .bg(rgb(parse_hex_color(&user.avatar_color)))
+                                    .child(
+                                        if let Some(banner) = user
+                                            .banner_url
+                                            .as_ref()
+                                            .filter(|b| !b.is_empty())
+                                        {
+                                            gpui::img(format!(
+                                                "{}{}",
+                                                self.base_url.trim_end_matches('/'),
+                                                banner
+                                            ))
+                                            .size_full()
+                                            .into_any()
+                                        } else {
+                                            div().into_any()
+                                        },
+                                    ),
                             )
                             .child(
                                 div()
@@ -1893,13 +1911,14 @@ impl RootView {
                                             .border_4()
                                             .border_color(rgb(theme::BG_ELEVATED))
                                             .bg(rgb(parse_hex_color(&user.avatar_color)))
+                                            .overflow_hidden()
                                             .flex()
                                             .items_center()
                                             .justify_center()
                                             .text_lg()
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(gpui::white())
-                                            .child(user.display_name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_string())),
+                                            .child(if let Some(url) = user.avatar_url.as_ref().filter(|au| !au.is_empty()) { gpui::img(format!("{}{}", self.base_url.trim_end_matches('/'), url)).size_full().into_any() } else { div().child(user.display_name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_string())).into_any() }),
                                     )
                                     .child(
                                         div()
@@ -2163,12 +2182,13 @@ impl RootView {
             )
     }
 
-    fn render_toasts(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_toasts(&mut self, cx: &mut Context<Self>, window: &Window) -> impl IntoElement {
+        let vw = window.viewport_size().width / window.scale_factor();
         div()
             .id("toasts")
             .absolute()
-            .top_2()
-            .right_2()
+            .top(px(12.0))
+            .left((vw - px(336.0)).max(px(8.0)))
             .w(px(320.0))
             .flex()
             .flex_col()
@@ -3833,13 +3853,14 @@ impl RootView {
                                                                             .flex_none()
                                                                             .rounded_full()
                                                                             .bg(rgb(parse_hex_color(&f.user.avatar_color)))
+                                                .overflow_hidden()
                                                                             .flex()
                                                                             .items_center()
                                                                             .justify_center()
                                                                             .text_xs()
                                                                             .font_weight(FontWeight::BOLD)
                                                                             .text_color(gpui::white())
-                                                                            .child(f.user.display_name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_string())),
+                                                                            .child(if let Some(url) = f.user.avatar_url.as_ref().filter(|u| !u.is_empty()) { gpui::img(format!("{}{}", self.base_url.trim_end_matches('/'), url)).size_full().into_any() } else { div().child(f.user.display_name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_string())).into_any() }),
                                                                     )
                                                                     .child(
                                                                         div()
@@ -3920,13 +3941,14 @@ impl RootView {
                                                                             .flex_none()
                                                                             .rounded_full()
                                                                             .bg(rgb(parse_hex_color(&f.user.avatar_color)))
+                                                .overflow_hidden()
                                                                             .flex()
                                                                             .items_center()
                                                                             .justify_center()
                                                                             .text_xs()
                                                                             .font_weight(FontWeight::BOLD)
                                                                             .text_color(gpui::white())
-                                                                            .child(f.user.display_name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_string())),
+                                                                            .child(if let Some(url) = f.user.avatar_url.as_ref().filter(|u| !u.is_empty()) { gpui::img(format!("{}{}", self.base_url.trim_end_matches('/'), url)).size_full().into_any() } else { div().child(f.user.display_name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_string())).into_any() }),
                                                                     )
                                                                     .child(
                                                                         div()
@@ -3995,13 +4017,14 @@ impl RootView {
                                                                             .rounded_full()
                                                                             .relative()
                                                                             .bg(rgb(parse_hex_color(&f.user.avatar_color)))
+                                                                            .overflow_hidden()
                                                                             .flex()
                                                                             .items_center()
                                                                             .justify_center()
                                                                             .text_xs()
                                                                             .font_weight(FontWeight::BOLD)
                                                                             .text_color(gpui::white())
-                                                                            .child(f.user.display_name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_string()))
+                                                                            .child(if let Some(url) = f.user.avatar_url.as_ref().filter(|u| !u.is_empty()) { gpui::img(format!("{}{}", self.base_url.trim_end_matches('/'), url)).size_full().into_any() } else { div().child(f.user.display_name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_string())).into_any() })
                                                                             .child(
                                                                                 div()
                                                                                     .absolute()
@@ -4108,13 +4131,14 @@ impl RootView {
                                                                             .flex_none()
                                                                             .rounded_full()
                                                                             .bg(rgb(parse_hex_color(&u.avatar_color)))
+                                                                            .overflow_hidden()
                                                                             .flex()
                                                                             .items_center()
                                                                             .justify_center()
                                                                             .text_xs()
                                                                             .font_weight(FontWeight::BOLD)
                                                                             .text_color(gpui::white())
-                                                                            .child(u.display_name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_string())),
+                                                                            .child(if let Some(url) = u.avatar_url.as_ref().filter(|au| !au.is_empty()) { gpui::img(format!("{}{}", self.base_url.trim_end_matches('/'), url)).size_full().into_any() } else { div().child(u.display_name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_string())).into_any() }),
                                                                     )
                                                                     .child(
                                                                         div()
@@ -4740,7 +4764,7 @@ impl gpui::Render for RootView {
             })
             .when(
                 self.screen == Screen::Workspace && !self.notifications.is_empty(),
-                |d| d.child(self.render_toasts(cx)),
+                |d| d.child(self.render_toasts(cx, window)),
             )
             .when(
                 self.screen == Screen::Workspace && self.modal != Modal::None,
