@@ -143,6 +143,10 @@ export function ChatArea() {
   } = useAppStore();
 
   const [input, setInput] = useState('');
+  const [cursorPos, setCursorPos] = useState(0);
+  const [mentionSel, setMentionSel] = useState(0);
+  const [mentionClosed, setMentionClosed] = useState(false);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -206,6 +210,63 @@ export function ChatArea() {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [activeTextChannelId, messages.length]);
+
+  // @mention autocomplete (mirrors the desktop app): token ends at cursor.
+  const mentionMatch = useMemo(() => {
+    const upto = input.slice(0, cursorPos);
+    const m = upto.match(/@([\w.-]*)$/);
+    if (!m) return null;
+    const at = upto.length - m[0].length;
+    if (at > 0 && !/[\s(]/.test(upto[at - 1])) return null;
+    return { query: m[1].toLowerCase(), start: at, end: cursorPos };
+  }, [input, cursorPos]);
+
+  const mentionSuggestions = useMemo(() => {
+    if (!mentionMatch || activeDmThread) return [];
+    const out: { label: string; insert: string }[] = [];
+    if ('everyone'.startsWith(mentionMatch.query)) {
+      out.push({ label: 'everyone', insert: '@everyone' });
+    }
+    for (const mem of currentServer?.members ?? []) {
+      if (mem.id === user?.id) continue;
+      if (
+        !mentionMatch.query ||
+        mem.username.toLowerCase().includes(mentionMatch.query) ||
+        mem.displayName.toLowerCase().includes(mentionMatch.query)
+      ) {
+        out.push({ label: mem.displayName, insert: `@${mem.username}` });
+      }
+      if (out.length >= 8) break;
+    }
+    return out.slice(0, 8);
+  }, [mentionMatch, currentServer, user?.id, activeDmThread]);
+
+  useEffect(() => {
+    setMentionSel(0);
+    setMentionClosed(false);
+  }, [mentionMatch?.query]);
+
+  const showMentions = !mentionClosed && mentionSuggestions.length > 0;
+
+  function applyMention(ix: number) {
+    const suggestion = mentionSuggestions[ix];
+    if (!suggestion || !mentionMatch) return;
+    const next =
+      input.slice(0, mentionMatch.start) +
+      suggestion.insert +
+      ' ' +
+      input.slice(mentionMatch.end);
+    const pos = mentionMatch.start + suggestion.insert.length + 1;
+    setInput(next);
+    setCursorPos(pos);
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(pos, pos);
+      }
+    });
+  }
 
   async function handleFileSelect(files: FileList | null) {
     if (!files || files.length === 0) return;
@@ -623,6 +684,30 @@ export function ChatArea() {
           </div>
         )}
 
+        {showMentions && (
+          <div className="mb-1 flex flex-col gap-1 rounded-xl border border-white/10 bg-[var(--nx-bg-elevated)] p-1.5">
+            {mentionSuggestions.map((suggestion, ix) => (
+              <button
+                key={suggestion.insert}
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  applyMention(ix);
+                }}
+                onMouseEnter={() => setMentionSel(ix)}
+                className={`flex cursor-pointer items-baseline gap-2 rounded-lg px-2.5 py-1.5 text-left ${
+                  ix === mentionSel
+                    ? 'bg-[var(--nx-bg-active)]'
+                    : 'bg-[var(--nx-bg-main)] hover:bg-[var(--nx-bg-hover)]'
+                }`}
+              >
+                <span className="text-sm font-semibold text-white">{suggestion.label}</span>
+                <span className="text-xs text-[var(--nx-text-faint)]">{suggestion.insert}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
         <div
           className={`flex items-center gap-2 bg-[var(--nx-bg-input)] px-3 py-2 ${
             replyingTo || pendingAttachments.length > 0 ? 'rounded-b-xl' : 'rounded-xl'
@@ -649,13 +734,41 @@ export function ChatArea() {
           </button>
 
           <textarea
+            ref={inputRef}
             rows={1}
             value={input}
             onChange={(e) => {
               setInput(e.target.value);
+              setCursorPos(e.target.selectionStart ?? e.target.value.length);
               emitTyping();
             }}
+            onSelect={(e) => {
+              setCursorPos(e.currentTarget.selectionStart ?? input.length);
+            }}
             onKeyDown={(e) => {
+              if (showMentions) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setMentionSel((i) => (i + 1) % mentionSuggestions.length);
+                  return;
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setMentionSel(
+                    (i) => (i - 1 + mentionSuggestions.length) % mentionSuggestions.length
+                  );
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  setMentionClosed(true);
+                  return;
+                }
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  applyMention(mentionSel);
+                  return;
+                }
+              }
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 void handleSend();
