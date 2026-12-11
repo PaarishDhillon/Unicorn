@@ -553,10 +553,37 @@ pub fn downscale_rgba_nearest(rgba: &[u8], width: u32, height: u32, out_w: u32) 
     out
 }
 
+/// Shared NV12 -> RGBA8 conversion core (BT.601 limited, fixed-point
+/// integer math — roughly 2-3x faster than the f32 loop and autovectorizes).
+/// Samples the source planes nearest-neighbor into an ow x oh frame.
+fn nv12_convert(nv12: &[u8], width: u32, height: u32, ow: usize, oh: usize) -> Vec<u8> {
+    let w = width as usize;
+    let h = height as usize;
+    let mut rgba = vec![0u8; ow * oh * 4];
+    let uv_start = w * h;
+    let clamp = |v: i32| ((v + 128) >> 8).clamp(0, 255) as u8;
+    for y in 0..oh {
+        let sy = (y * h / oh).min(h - 1);
+        let uv_row = uv_start + (sy / 2) * w;
+        for x in 0..ow {
+            let sx = (x * w / ow).min(w - 1);
+            let yy = nv12[sy * w + sx] as i32 - 16;
+            let uv_idx = uv_row + (sx & !1);
+            let u = nv12.get(uv_idx).copied().unwrap_or(128) as i32 - 128;
+            let v = nv12.get(uv_idx + 1).copied().unwrap_or(128) as i32 - 128;
+            let t = yy * 298;
+            let i = (y * ow + x) * 4;
+            rgba[i] = clamp(t + 409 * v);
+            rgba[i + 1] = clamp(t - 100 * u - 208 * v);
+            rgba[i + 2] = clamp(t + 516 * u);
+            rgba[i + 3] = 255;
+        }
+    }
+    rgba
+}
+
 /// NV12 -> RGBA8 capped at `max_w` output width (nearest-neighbor sample of
-/// the source planes). Full-res conversion of a 1440p frame costs ~4x more
-/// than the 1280-wide cap and the displayed panel is never wider, so this
-/// is the hot-path receive conversion. Returns (rgba, out_w, out_h).
+/// the source planes). Returns (rgba, out_w, out_h).
 pub fn nv12_to_rgba_scaled(
     nv12: &[u8],
     width: u32,
@@ -564,54 +591,17 @@ pub fn nv12_to_rgba_scaled(
     max_w: u32,
 ) -> (Vec<u8>, u32, u32) {
     if width <= max_w {
-        return (nv12_to_rgba(nv12, width, height), width, height);
+        return (nv12_convert(nv12, width, height, width as usize, height as usize), width, height);
     }
-    let w = width as usize;
-    let h = height as usize;
     let ow = (max_w as usize) & !1;
-    let oh = (((h * ow / w) as u32) & !1).max(2) as usize;
-    let mut rgba = vec![0u8; ow * oh * 4];
-    let uv_start = w * h;
-    let clamp = |v: f32| v.clamp(0.0, 255.0) as u8;
-    for y in 0..oh {
-        let sy = (y * h / oh).min(h - 1);
-        for x in 0..ow {
-            let sx = (x * w / ow).min(w - 1);
-            let yy = nv12[sy * w + sx] as f32 - 16.0;
-            let uv_idx = uv_start + (sy / 2) * w + (sx & !1);
-            let u = nv12.get(uv_idx).copied().unwrap_or(128) as f32 - 128.0;
-            let v = nv12.get(uv_idx + 1).copied().unwrap_or(128) as f32 - 128.0;
-            let i = (y * ow + x) * 4;
-            rgba[i] = clamp(1.164 * yy + 1.596 * v);
-            rgba[i + 1] = clamp(1.164 * yy - 0.392 * u - 0.813 * v);
-            rgba[i + 2] = clamp(1.164 * yy + 2.017 * u);
-            rgba[i + 3] = 255;
-        }
-    }
+    let oh = ((((height as usize) * ow / width as usize) as u32) & !1).max(2) as usize;
+    let rgba = nv12_convert(nv12, width, height, ow, oh);
     (rgba, ow as u32, oh as u32)
 }
 
 /// Convert NV12 (BT.601 limited) to tightly packed RGBA8.
 pub fn nv12_to_rgba(nv12: &[u8], width: u32, height: u32) -> Vec<u8> {
-    let w = width as usize;
-    let h = height as usize;
-    let mut rgba = vec![0u8; w * h * 4];
-    let uv_start = w * h;
-    let clamp = |v: f32| v.clamp(0.0, 255.0) as u8;
-    for y in 0..h {
-        for x in 0..w {
-            let yy = nv12[y * w + x] as f32 - 16.0;
-            let uv_idx = uv_start + (y / 2) * w + (x & !1);
-            let u = nv12.get(uv_idx).copied().unwrap_or(128) as f32 - 128.0;
-            let v = nv12.get(uv_idx + 1).copied().unwrap_or(128) as f32 - 128.0;
-            let i = (y * w + x) * 4;
-            rgba[i] = clamp(1.164 * yy + 1.596 * v);
-            rgba[i + 1] = clamp(1.164 * yy - 0.392 * u - 0.813 * v);
-            rgba[i + 2] = clamp(1.164 * yy + 2.017 * u);
-            rgba[i + 3] = 255;
-        }
-    }
-    rgba
+    nv12_convert(nv12, width, height, width as usize, height as usize)
 }
 
 pub struct DecodedFrame {
@@ -851,7 +841,7 @@ impl H264Decoder {
                             break;
                         }
                         let (rgba, fw, fh) =
-                            nv12_to_rgba_scaled(&nv12, self.width, self.height, 1280);
+                            nv12_to_rgba_scaled(&nv12, self.width, self.height, 1920);
                         frames.push(DecodedFrame {
                             width: fw,
                             height: fh,

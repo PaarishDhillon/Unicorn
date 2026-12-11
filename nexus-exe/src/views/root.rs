@@ -339,9 +339,9 @@ impl Default for LocalSettings {
             noise_suppression: true,
             auto_gain: true,
             sound_effects: true,
-            stream_resolution: "720p".to_string(),
-            stream_fps: 30,
-            stream_bitrate_kbps: 2500,
+            stream_resolution: "source".to_string(),
+            stream_fps: 60,
+            stream_bitrate_kbps: 25000,
             use_public_stun: true,
             turn_url: String::new(),
             turn_username: String::new(),
@@ -426,6 +426,19 @@ fn load_settings() -> LocalSettings {
     s.turn_credential = get_str("turnCredential");
     s.custom_stun = get_str("customStun");
     s.notifications_enabled = get_bool("notificationsEnabled", true);
+    // One-time quality upgrade: installs saved before the native/highest
+    // defaults existed get bumped from the old 720p30/2.5Mbps defaults.
+    if map.get("qualityV2").and_then(|v| v.as_bool()) != Some(true) {
+        if s.stream_resolution == "720p" {
+            s.stream_resolution = "source".to_string();
+        }
+        if s.stream_fps == 30 {
+            s.stream_fps = 60;
+        }
+        if s.stream_bitrate_kbps == 2500 {
+            s.stream_bitrate_kbps = 25000;
+        }
+    }
     s
 }
 
@@ -453,6 +466,7 @@ fn save_settings(s: &LocalSettings) {
         "turnCredential": s.turn_credential,
         "customStun": s.custom_stun,
         "notificationsEnabled": s.notifications_enabled,
+        "qualityV2": true,
     });
     if let Ok(text) = serde_json::to_string(&text) {
         let _ = std::fs::write(&path, text);

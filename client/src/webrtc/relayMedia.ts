@@ -731,7 +731,7 @@ export class RelayScreenSender {
     this.onFrame = options.onFrame;
     this.onAudio = options.onAudio;
     // Start conservatively at 35% of max target (~8.75 Mbps on 25 Mbps) to avoid bufferbloat, then AIMD ramp
-    const ceiling = Math.min(18_000_000, this.config.maxBitrateKbps * 1000);
+    const ceiling = this.config.maxBitrateKbps * 1000;
     this.currentBitrateBps = Math.min(ceiling, Math.max(4_000_000, Math.round(ceiling * 0.45)));
   }
 
@@ -746,7 +746,7 @@ export class RelayScreenSender {
       this.forceNextKeyframe = true;
     }
     if (patch.maxBitrateKbps !== undefined) {
-      const ceiling = Math.min(18_000_000, this.config.maxBitrateKbps * 1000);
+      const ceiling = this.config.maxBitrateKbps * 1000;
       this.currentBitrateBps = Math.min(ceiling, Math.max(2_500_000, this.currentBitrateBps));
       if (this.encoder && this.lastSampled.width > 0) {
         this.reconfigureEncoderBitrate(this.lastSampled.width, this.lastSampled.height);
@@ -851,7 +851,7 @@ export class RelayScreenSender {
     const congested = !this.canSendFrame() || (this.encoder ? this.encoder.encodeQueueSize > 4 : false);
     if (now - this.lastAimdAt >= 450) {
       this.lastAimdAt = now;
-      const ceiling = Math.min(18_000_000, this.config.maxBitrateKbps * 1000);
+      const ceiling = this.config.maxBitrateKbps * 1000;
       const busy = congested || this.getCongestionState() === 'busy' || this.framesDroppedWindow > 2;
       if (busy) {
         const reduced = Math.max(2_000_000, Math.round(this.currentBitrateBps * 0.72));
