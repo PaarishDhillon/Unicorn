@@ -2140,9 +2140,26 @@ impl RootView {
                 let is_self = payload.get("userId").and_then(|v| v.as_str())
                     == self.user.as_ref().map(|u| u.id.as_str());
                 if !is_self {
+                    let streamer_name = payload
+                        .get("userId")
+                        .and_then(|v| v.as_str())
+                        .and_then(|uid| {
+                            self.voice_participants
+                                .iter()
+                                .find(|p| p.user_id == uid)
+                                .map(|p| p.user.display_name.clone())
+                                .or_else(|| {
+                                    self.servers
+                                        .iter()
+                                        .flat_map(|s| s.members.iter())
+                                        .find(|m| m.id == uid)
+                                        .map(|m| m.display_name.clone())
+                                })
+                        })
+                        .unwrap_or_else(|| "Someone".to_string());
                     self.push_notification(
-                        "Screen share",
-                        "Someone started sharing their screen",
+                        &format!("{streamer_name} is live"),
+                        "Started sharing their screen — click to join",
                         payload
                             .get("channelId")
                             .and_then(|v| v.as_str())
@@ -8129,7 +8146,17 @@ impl RootView {
                                 if cid == "__friends__" {
                                     this.show_friends_view(cx);
                                 } else {
-                                    this.navigate_to_channel(&cid, cx);
+                                    let is_voice = this
+                                        .servers
+                                        .iter()
+                                        .flat_map(|s| s.channels.iter())
+                                        .any(|c| c.id == cid && c.kind == "voice");
+                                    if is_voice {
+                                        this.join_voice(cid, cx);
+                                        this.arena_open = true;
+                                    } else {
+                                        this.navigate_to_channel(&cid, cx);
+                                    }
                                 }
                             }
                         }))
