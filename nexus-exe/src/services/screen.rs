@@ -525,6 +525,303 @@ impl H264Encoder {
     }
 }
 
+/// Convert NV12 (BT.601 limited) to tightly packed RGBA8.
+pub fn nv12_to_rgba(nv12: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let w = width as usize;
+    let h = height as usize;
+    let mut rgba = vec![0u8; w * h * 4];
+    let uv_start = w * h;
+    let clamp = |v: f32| v.clamp(0.0, 255.0) as u8;
+    for y in 0..h {
+        for x in 0..w {
+            let yy = nv12[y * w + x] as f32 - 16.0;
+            let uv_idx = uv_start + (y / 2) * w + (x & !1);
+            let u = nv12.get(uv_idx).copied().unwrap_or(128) as f32 - 128.0;
+            let v = nv12.get(uv_idx + 1).copied().unwrap_or(128) as f32 - 128.0;
+            let i = (y * w + x) * 4;
+            rgba[i] = clamp(1.164 * yy + 1.596 * v);
+            rgba[i + 1] = clamp(1.164 * yy - 0.392 * u - 0.813 * v);
+            rgba[i + 2] = clamp(1.164 * yy + 2.017 * u);
+            rgba[i + 3] = 255;
+        }
+    }
+    rgba
+}
+
+pub struct DecodedFrame {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// MediaFoundation H.264 decoder (Annex B access units in, NV12 out).
+pub struct H264Decoder {
+    transform: IMFTransform,
+    output_configured: bool,
+    out_sample: Option<IMFSample>,
+    width: u32,
+    height: u32,
+}
+
+impl H264Decoder {
+    pub fn new() -> Result<Self, String> {
+        unsafe {
+            MFStartup(MF_VERSION, 0).map_err(|e| mf_err("MFStartup(decoder)", e))?;
+            let input_info = MFT_REGISTER_TYPE_INFO {
+                guidMajorType: MFMediaType_Video,
+                guidSubtype: MFVideoFormat_H264,
+            };
+            let output_info = MFT_REGISTER_TYPE_INFO {
+                guidMajorType: MFMediaType_Video,
+                guidSubtype: MFVideoFormat_NV12,
+            };
+            let mut activates: *mut Option<IMFActivate> = std::ptr::null_mut();
+            let mut count: u32 = 0;
+            MFTEnumEx(
+                MFT_CATEGORY_VIDEO_DECODER,
+                MFT_ENUM_FLAG_SORTANDFILTER_APPROVED_ONLY,
+                Some(&input_info),
+                Some(&output_info),
+                &mut activates,
+                &mut count,
+            )
+            .map_err(|e| mf_err("MFTEnumEx(H264 decoder)", e))?;
+            if count == 0 || activates.is_null() {
+                return Err("no H.264 decoder MFT found on this system".to_string());
+            }
+            let activate: IMFActivate = (*activates)
+                .clone()
+                .ok_or_else(|| "decoder activate is null".to_string())?;
+            windows::Win32::System::Com::CoTaskMemFree(Some(activates as *const core::ffi::c_void));
+            let transform: IMFTransform = activate
+                .ActivateObject()
+                .map_err(|e| mf_err("ActivateObject(decoder)", e))?;
+
+            let in_type = MFCreateMediaType().map_err(|e| mf_err("MFCreateMediaType(dec-in)", e))?;
+            in_type
+                .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+                .map_err(|e| mf_err("dec-in major", e))?;
+            in_type
+                .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)
+                .map_err(|e| mf_err("dec-in subtype", e))?;
+            transform
+                .SetInputType(0, &in_type, 0)
+                .map_err(|e| mf_err("decoder SetInputType(H264)", e))?;
+            screen_log(&format!("H264 decoder ready ({count} enumerated)"));
+            Ok(Self {
+                transform,
+                output_configured: false,
+                out_sample: None,
+                width: 0,
+                height: 0,
+            })
+        }
+    }
+
+    fn configure_output(&mut self) -> Result<(), String> {
+        unsafe {
+            // Find an NV12 output type the decoder offers.
+            let mut index = 0u32;
+            loop {
+                let media_type = match self.transform.GetOutputAvailableType(0, index) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        return Err(mf_err(
+                            &format!("GetOutputAvailableType({index})"),
+                            e,
+                        ))
+                    }
+                };
+                let subtype = media_type
+                    .GetGUID(&MF_MT_SUBTYPE)
+                    .map_err(|e| mf_err("out subtype", e))?;
+                if subtype == MFVideoFormat_NV12 {
+                    let packed = media_type
+                        .GetUINT64(&MF_MT_FRAME_SIZE)
+                        .map_err(|e| mf_err("out frame size", e))?;
+                    self.width = (packed >> 32) as u32;
+                    self.height = (packed & 0xFFFF_FFFF) as u32;
+                    self.transform
+                        .SetOutputType(0, &media_type, 0)
+                        .map_err(|e| mf_err("decoder SetOutputType(NV12)", e))?;
+                    let info = self
+                        .transform
+                        .GetOutputStreamInfo(0)
+                        .map_err(|e| mf_err("decoder GetOutputStreamInfo", e))?;
+                    let sample =
+                        MFCreateSample().map_err(|e| mf_err("MFCreateSample(dec-out)", e))?;
+                    let buffer = MFCreateMemoryBuffer(info.cbSize.max(1024))
+                        .map_err(|e| mf_err("MFCreateMemoryBuffer(dec-out)", e))?;
+                    sample
+                        .AddBuffer(&buffer)
+                        .map_err(|e| mf_err("dec-out AddBuffer", e))?;
+                    self.out_sample = Some(sample);
+                    self.transform
+                        .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
+                        .map_err(|e| mf_err("decoder BEGIN_STREAMING", e))?;
+                    self.output_configured = true;
+                    screen_log(&format!(
+                        "H264 decoder output {}x{} buffer={}",
+                        self.width, self.height, info.cbSize
+                    ));
+                    return Ok(());
+                }
+                index += 1;
+                if index > 16 {
+                    return Err("decoder offers no NV12 output type".to_string());
+                }
+            }
+        }
+    }
+
+    /// Feed one Annex B access unit; returns any decoded frames.
+    pub fn decode(&mut self, au: &[u8]) -> Result<Vec<DecodedFrame>, String> {
+        unsafe {
+            let sample = MFCreateSample().map_err(|e| mf_err("MFCreateSample(dec-in)", e))?;
+            let buffer = MFCreateMemoryBuffer(au.len() as u32)
+                .map_err(|e| mf_err("MFCreateMemoryBuffer(dec-in)", e))?;
+            let mut ptr: *mut u8 = std::ptr::null_mut();
+            buffer
+                .Lock(&mut ptr, None, None)
+                .map_err(|e| mf_err("dec-in Lock", e))?;
+            std::ptr::copy_nonoverlapping(au.as_ptr(), ptr, au.len());
+            let _ = buffer.Unlock();
+            buffer
+                .SetCurrentLength(au.len() as u32)
+                .map_err(|e| mf_err("dec-in SetCurrentLength", e))?;
+            sample
+                .AddBuffer(&buffer)
+                .map_err(|e| mf_err("dec-in AddBuffer", e))?;
+            sample.SetSampleTime(0).map_err(|e| mf_err("dec SetSampleTime", e))?;
+            sample
+                .SetSampleDuration(333_333)
+                .map_err(|e| mf_err("dec SetSampleDuration", e))?;
+
+            match self.transform.ProcessInput(0, &sample, 0) {
+                Ok(()) => {}
+                Err(e)
+                    if e.code() == windows::core::HRESULT(0xC00D36B5u32 as i32)
+                        || e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT =>
+                {
+                    // Need to drain/configure first; fall through to output.
+                    let _ = e;
+                }
+                Err(e) => return Err(mf_err("decoder ProcessInput", e)),
+            }
+
+            if !self.output_configured {
+                // SPS/PPS may be needed before the decoder can offer types.
+                match self.configure_output() {
+                    Ok(()) => {}
+                    Err(e) => {
+                        screen_log(&format!("decoder output not ready yet: {e}"));
+                        return Ok(Vec::new());
+                    }
+                }
+            }
+            self.drain()
+        }
+    }
+
+    fn drain(&mut self) -> Result<Vec<DecodedFrame>, String> {
+        unsafe {
+            let mut frames = Vec::new();
+            let Some(out_sample) = self.out_sample.clone() else {
+                return Ok(frames);
+            };
+            loop {
+                let contiguous = out_sample
+                    .ConvertToContiguousBuffer()
+                    .map_err(|e| mf_err("dec-out ConvertToContiguousBuffer(reset)", e))?;
+                contiguous
+                    .SetCurrentLength(0)
+                    .map_err(|e| mf_err("dec-out SetCurrentLength(0)", e))?;
+                let mut buffers = [MFT_OUTPUT_DATA_BUFFER {
+                    dwStreamID: 0,
+                    pSample: std::mem::ManuallyDrop::new(Some(out_sample.clone())),
+                    dwStatus: 0,
+                    pEvents: std::mem::ManuallyDrop::new(None),
+                }];
+                let mut status: u32 = 0;
+                let result = self.transform.ProcessOutput(0, &mut buffers, &mut status);
+                let taken = std::mem::replace(
+                    &mut buffers[0].pSample,
+                    std::mem::ManuallyDrop::new(None),
+                );
+                drop(std::mem::ManuallyDrop::into_inner(taken));
+                match result {
+                    Ok(()) => {
+                        if status & 1 == 0 {
+                            break;
+                        }
+                        if status & 256 != 0 {
+                            // Format change: reconfigure output type.
+                            if let Err(e) = self.reconfigure_output() {
+                                return Err(e);
+                            }
+                            break;
+                        }
+                        if self.width == 0 || self.height == 0 {
+                            break;
+                        }
+                        let buffer = out_sample
+                            .ConvertToContiguousBuffer()
+                            .map_err(|e| mf_err("dec-out ConvertToContiguousBuffer", e))?;
+                        let len = buffer
+                            .GetCurrentLength()
+                            .map_err(|e| mf_err("dec-out GetCurrentLength", e))? as usize;
+                        let mut ptr: *mut u8 = std::ptr::null_mut();
+                        buffer
+                            .Lock(&mut ptr, None, None)
+                            .map_err(|e| mf_err("dec-out Lock", e))?;
+                        let nv12 = std::slice::from_raw_parts(ptr, len).to_vec();
+                        let _ = buffer.Unlock();
+                        let expected = (self.width * self.height * 3 / 2) as usize;
+                        if nv12.len() < expected {
+                            screen_log(&format!(
+                                "decoder frame short: {} < {expected}",
+                                nv12.len()
+                            ));
+                            break;
+                        }
+                        frames.push(DecodedFrame {
+                            width: self.width,
+                            height: self.height,
+                            rgba: nv12_to_rgba(&nv12, self.width, self.height),
+                        });
+                    }
+                    Err(e) => {
+                        if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT {
+                            break;
+                        }
+                        return Err(mf_err("decoder ProcessOutput", e));
+                    }
+                }
+            }
+            Ok(frames)
+        }
+    }
+
+    fn reconfigure_output(&mut self) -> Result<(), String> {
+        self.output_configured = false;
+        self.out_sample = None;
+        self.width = 0;
+        self.height = 0;
+        self.configure_output()
+    }
+}
+
+impl Drop for H264Decoder {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self
+                .transform
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+            let _ = MFShutdown();
+        }
+    }
+}
+
 impl Drop for H264Encoder {
     fn drop(&mut self) {
         unsafe {

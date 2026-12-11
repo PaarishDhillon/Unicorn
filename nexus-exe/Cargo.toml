@@ -21,4 +21,5 @@ webrtc = "0.21"
 opus = "0.4"
 ringbuf = "0.6"
 windows-capture = "1.5"
+image = "0.25"
 windows = { version = "0.62", features = ["Win32_Media_MediaFoundation", "Win32_Media", "Win32_System_Com", "Win32_System_Time"] }

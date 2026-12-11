@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
@@ -99,6 +100,9 @@ pub struct RootView {
     window_title_cache: String,
     confirm_delete_message: Option<String>,
     confirm_delete_channel: Option<String>,
+    watching_user: Option<String>,
+    watching_name: String,
+    screen_image: Option<Arc<gpui::RenderImage>>,
     new_channel_kind: String,
     user_volumes: HashMap<String, f32>,
     /// (title, body, expires_at_ms, open_channel_id) toast notifications.
@@ -346,6 +350,9 @@ impl RootView {
             window_title_cache: String::new(),
             confirm_delete_message: None,
             confirm_delete_channel: None,
+            watching_user: None,
+            watching_name: String::new(),
+            screen_image: None,
             new_channel_kind: "text".to_string(),
             user_volumes: load_volumes(),
             notifications: Vec::new(),
@@ -808,6 +815,21 @@ impl RootView {
                 }
             }
             "stream:stopped" => {
+                let stopped_user = payload
+                    .get("userId")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                if let Some(uid) = &stopped_user {
+                    if self.watching_user.as_ref() == Some(uid) {
+                        self.watching_user = None;
+                        self.screen_image = None;
+                        if let Some(tx) = &self.voice_tx {
+                            let _ = tx.send(VoiceCommand::CloseScreenPeer {
+                                user_id: uid.clone(),
+                            });
+                        }
+                    }
+                }
                 let is_self = payload.get("userId").and_then(|v| v.as_str())
                     == self.user.as_ref().map(|u| u.id.as_str());
                 if is_self && self.sharing_screen {
@@ -897,6 +919,8 @@ impl RootView {
         self.pending_voice_channel = None;
         self.voice_participants.clear();
         self.sharing_screen = false;
+        self.watching_user = None;
+        self.screen_image = None;
         cx.notify();
     }
 
@@ -958,6 +982,11 @@ impl RootView {
                         }),
                         None,
                     );
+                }
+            }
+            VoiceEvent::ScreenFrame { user_id, image } => {
+                if self.watching_user.as_deref() == Some(user_id.as_str()) {
+                    self.screen_image = Some(image);
                 }
             }
             VoiceEvent::RemoteSpeaking { user_id, speaking } => {
@@ -1530,6 +1559,35 @@ impl RootView {
     fn open_search_result(&mut self, message: MessageDto, cx: &mut Context<Self>) {
         self.modal = Modal::None;
         self.navigate_to_channel(&message.channel_id.clone(), cx);
+    }
+
+    fn start_watching(&mut self, streamer_id: String, streamer_name: String, channel_id: String, cx: &mut Context<Self>) {
+        self.send_ws(
+            "stream:watch",
+            json!({ "channelId": channel_id, "streamerUserId": streamer_id }),
+            None,
+        );
+        self.watching_user = Some(streamer_id);
+        self.watching_name = streamer_name;
+        self.screen_image = None;
+        cx.notify();
+    }
+
+    fn stop_watching(&mut self, cx: &mut Context<Self>) {
+        if let Some(uid) = self.watching_user.take() {
+            if let Some(cid) = self.voice_channel_id.clone() {
+                self.send_ws(
+                    "stream:unwatch",
+                    json!({ "channelId": cid, "streamerUserId": uid.clone() }),
+                    None,
+                );
+            }
+            if let Some(tx) = &self.voice_tx {
+                let _ = tx.send(VoiceCommand::CloseScreenPeer { user_id: uid });
+            }
+        }
+        self.screen_image = None;
+        cx.notify();
     }
 
     fn load_servers(&mut self, cx: &mut Context<Self>) {
@@ -2496,7 +2554,15 @@ impl RootView {
         };
         let channels_h =
             (viewport_h - px(48.0) - px(54.0) - members_h - voice_bar_h).max(px(120.0));
-        let messages_h = (viewport_h - px(48.0) - px(96.0)).max(px(120.0));
+        let messages_h = (viewport_h
+            - px(48.0)
+            - px(96.0)
+            - if self.watching_user.is_some() {
+                px(360.0)
+            } else {
+                px(0.0)
+            })
+        .max(px(120.0));
         // Main column laid out wider than the window (right-side buttons
         // pushed off-screen); pin its width from the viewport instead of
         // flex_1 basis sizing.
@@ -3242,6 +3308,10 @@ impl RootView {
                                                                     * 100.0) as i32;
                                                                 let vol_uid_minus = p.user_id.clone();
                                                                 let vp_profile = p.user.clone();
+                                                                let watch_uid = p.user_id.clone();
+                                                                let watch_name = p.user.display_name.clone();
+                                                                let watch_cid =
+                                                                    self.voice_channel_id.clone();
                                                                 let vol_uid_plus = p.user_id.clone();
                                                                 let move_uid = p.user_id.clone();
                                                                 let promote_uid = p.user_id.clone();
@@ -3442,6 +3512,23 @@ impl RootView {
                                                                                             } else {
                                                                                                 "Demote"
                                                                                             }),
+                                                                                    )
+                                                                                })
+                                                                                .when(p.streaming, |r| {
+                                                                                    r.child(
+                                                                                        div()
+                                                                                            .id(format!("watch-{watch_uid}"))
+                                                                                            .rounded_sm()
+                                                                                            .px_1()
+                                                                                            .cursor_pointer()
+                                                                                            .text_color(rgb(theme::ACCENT))
+                                                                                            .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                                if let Some(cid) = watch_cid.clone() {
+                                                                                                    this.start_watching(watch_uid.clone(), watch_name.clone(), cid, cx);
+                                                                                                }
+                                                                                            }))
+                                                                                            .child("📺 Watch"),
                                                                                     )
                                                                                 }),
                                                                         )
@@ -3983,6 +4070,72 @@ impl RootView {
                                 )
                             }),
                     )
+                    .when(self.watching_user.is_some(), |d| {
+                        d.child(
+                            div()
+                                .id("screen-panel")
+                                .flex_none()
+                                .mx_4()
+                                .mt_3()
+                                .h(px(340.0))
+                                .rounded_xl()
+                                .overflow_hidden()
+                                .relative()
+                                .bg(rgb(0x000000))
+                                .child(
+                                    if let Some(image) = &self.screen_image {
+                                        gpui::img(gpui::ImageSource::Render(image.clone()))
+                                            .w_full()
+                                            .h_full()
+                                            .into_any()
+                                    } else {
+                                        div()
+                                            .w_full()
+                                            .h_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_sm()
+                                            .text_color(rgb(theme::TEXT_FAINT))
+                                            .child("Waiting for video…")
+                                            .into_any()
+                                    },
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top(px(8.0))
+                                        .left(px(8.0))
+                                        .rounded_full()
+                                        .px_2()
+                                        .py_0()
+                                        .bg(rgb(theme::BG_ELEVATED))
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(gpui::white())
+                                        .child(format!("📺 @{}", self.watching_name)),
+                                )
+                                .child(
+                                    div()
+                                        .id("watch-stop")
+                                        .absolute()
+                                        .top(px(8.0))
+                                        .right(px(8.0))
+                                        .rounded_full()
+                                        .px_2()
+                                        .py_0()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .cursor_pointer()
+                                        .bg(rgb(theme::RED))
+                                        .text_color(gpui::white())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.stop_watching(cx);
+                                        }))
+                                        .child("Stop"),
+                                ),
+                        )
+                    })
                     .when(!self.status.is_empty(), |d| {
                         d.child(
                             div()
