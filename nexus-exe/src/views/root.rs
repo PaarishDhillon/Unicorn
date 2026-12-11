@@ -192,6 +192,9 @@ pub struct RootView {
     server_ice_checked: bool,
     mention_suggestions: Vec<(String, String)>,
     mention_range: Option<std::ops::Range<usize>>,
+    mention_selected: usize,
+    mention_last_query: String,
+    mention_counts: HashMap<String, u32>,
     pins_list: Vec<MessageDto>,
     pending_jump: Option<(String, i64, u32)>,
     highlight_message: Option<(String, i64)>,
@@ -1036,6 +1039,9 @@ impl RootView {
             server_ice_checked: false,
             mention_suggestions: Vec::new(),
             mention_range: None,
+            mention_selected: 0,
+            mention_last_query: String::new(),
+            mention_counts: HashMap::new(),
             pins_list: Vec::new(),
             pending_jump: None,
             highlight_message: None,
@@ -1304,6 +1310,13 @@ impl RootView {
             }
         }
         out.truncate(8);
+        if query != self.mention_last_query {
+            self.mention_last_query = query.clone();
+            self.mention_selected = 0;
+        }
+        if self.mention_selected >= out.len() {
+            self.mention_selected = 0;
+        }
         self.mention_suggestions = out;
         self.mention_range = Some(at_pos..cursor);
         cx.notify();
@@ -1326,7 +1339,10 @@ impl RootView {
 
     fn send_message(&mut self, cx: &mut Context<Self>) {
         if !self.mention_suggestions.is_empty() {
-            self.apply_mention(0, cx);
+            let ix = self
+                .mention_selected
+                .min(self.mention_suggestions.len() - 1);
+            self.apply_mention(ix, cx);
             return;
         }
         let Some(channel_id) = self.active_channel.clone() else {
@@ -1645,6 +1661,9 @@ impl RootView {
                         .to_lowercase()
                         .contains(&format!("@{}", u.username.to_lowercase()))
                 });
+                if !is_active && !channel_id.is_empty() {
+                    *self.mention_counts.entry(channel_id.clone()).or_insert(0) += 1;
+                }
                 if !is_active && !covered_by_message_toast && !channel_id.is_empty() {
                     self.push_notification(
                         &format!("{author_name} mentioned you"),
@@ -5059,6 +5078,7 @@ impl RootView {
         }
         self.active_channel = Some(channel_id.clone());
         self.unread_counts.remove(&channel_id);
+        self.mention_counts.remove(&channel_id);
         let placeholder = self
             .servers
             .iter()
@@ -9350,6 +9370,7 @@ impl RootView {
                                                 let cid = c.id.clone();
                                                 let is_active = self.active_channel.as_deref() == Some(cid.as_str());
                                                 let unread = self.unread_counts.get(&cid).copied().unwrap_or(0);
+                                                let mentions = self.mention_counts.get(&cid).copied().unwrap_or(0);
                                                 let is_owner_row = self
                                                     .active_server
                                                     .and_then(|i| self.servers.get(i))
@@ -9416,7 +9437,7 @@ impl RootView {
                                                                 }
                                                             )),
                                                     )
-                                                    .when(unread > 0, |d| {
+                                                    .when(unread > 0 || mentions > 0, |d| {
                                                         d.child(
                                                             div()
                                                                 .flex_none()
@@ -9427,7 +9448,14 @@ impl RootView {
                                                                 .text_color(gpui::white())
                                                                 .text_xs()
                                                                 .font_weight(FontWeight::BOLD)
-                                                                .child(format!("{unread}")),
+                                                                .child(format!(
+                                                                    "{}",
+                                                                    if mentions > 0 {
+                                                                        mentions
+                                                                    } else {
+                                                                        unread
+                                                                    }
+                                                                )),
                                                         )
                                                     })
                                                     .when(is_owner_row, |d| {
@@ -9584,6 +9612,11 @@ impl RootView {
                             .channels
                             .iter()
                             .any(|c| self.unread_counts.contains_key(&c.id));
+                        let server_mentions: u32 = s
+                            .channels
+                            .iter()
+                            .map(|c| self.mention_counts.get(&c.id).copied().unwrap_or(0))
+                            .sum();
                         div()
                             .id(format!("server-{ix}"))
                             .size(px(48.0))
@@ -9617,7 +9650,36 @@ impl RootView {
                                         .bg(rgb(theme::horn_gold())),
                                 )
                             })
-                            .when(server_unread, |d| {
+                            .when(server_mentions > 0, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .bottom_0()
+                                        .right_0()
+                                        .min_w(px(18.0))
+                                        .h(px(18.0))
+                                        .px_1()
+                                        .rounded_2xl()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .bg(rgb(theme::red()))
+                                        .border_2()
+                                        .border_color(rgb(theme::bg_rail()))
+                                        .text_color(gpui::white())
+                                        .text_xs()
+                                        .font_weight(FontWeight::BOLD)
+                                        .child(format!(
+                                            "{}",
+                                            if server_mentions > 99 {
+                                                "99+".to_string()
+                                            } else {
+                                                server_mentions.to_string()
+                                            }
+                                        )),
+                                )
+                            })
+                            .when(server_mentions == 0 && server_unread, |d| {
                                 d.child(
                                     div()
                                         .absolute()
@@ -12410,10 +12472,10 @@ impl RootView {
                                                                             .px_2()
                                                                             .py_1()
                                                                             .cursor_pointer()
-                                                                            .when(ix == 0, |s| {
+                                                                            .when(ix == self.mention_selected, |s| {
                                                                                 s.bg(rgb(theme::bg_active()))
                                                                             })
-                                                                            .when(ix != 0, |s| {
+                                                                            .when(ix != self.mention_selected, |s| {
                                                                                 s.bg(rgb(theme::bg_main()))
                                                                             })
                                                                             .hover(|s| {
@@ -12930,6 +12992,24 @@ impl gpui::Render for RootView {
                     this.modal = Modal::None;
                     cx.notify();
                     return;
+                }
+                if !this.mention_suggestions.is_empty() {
+                    if key == "down" {
+                        this.mention_selected =
+                            (this.mention_selected + 1) % this.mention_suggestions.len();
+                        cx.notify();
+                        return;
+                    }
+                    if key == "up" {
+                        let len = this.mention_suggestions.len();
+                        this.mention_selected = if this.mention_selected == 0 {
+                            len - 1
+                        } else {
+                            this.mention_selected - 1
+                        };
+                        cx.notify();
+                        return;
+                    }
                 }
                 if key == "f11" {
                     window.toggle_fullscreen();
