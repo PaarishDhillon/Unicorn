@@ -111,6 +111,15 @@ pub struct ServerDetailDto {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct ServerIceDto {
+    pub urls: Vec<String>,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub credential: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerUrlDto {
     pub label: String,
@@ -567,6 +576,16 @@ impl ApiClient {
     }
 
     /// GET /api/server-info → shareable addresses for this host.
+    /// Server-configured ICE servers (e.g. TURN from the host env).
+    pub fn server_ice(&self) -> Result<Vec<ServerIceDto>, String> {
+        let v = self.request(reqwest::Method::GET, "/api/server-info", None)?;
+        let list = v.get("iceServers").cloned().unwrap_or(Value::Null);
+        if list.is_null() {
+            return Ok(Vec::new());
+        }
+        serde_json::from_value(list).map_err(|e| format!("Invalid server-info response: {e}"))
+    }
+
     pub fn server_info(&self) -> Result<Vec<ServerUrlDto>, String> {
         let v = self.request(reqwest::Method::GET, "/api/server-info", None)?;
         let list = v.get("urls").cloned().unwrap_or(Value::Null);

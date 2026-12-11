@@ -778,6 +778,7 @@ export const useAppStore = create<AppState>((set, get) => {
     refreshServerInfo: async () => {
       try {
         const info = await api.getServerInfo();
+        peerManager.setServerIceServers(info.iceServers ?? []);
         set({ serverNetworkInfo: info });
       } catch {
         // Ignore

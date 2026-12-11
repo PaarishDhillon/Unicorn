@@ -1151,4 +1151,30 @@ test('Unicorn server REST + DB + rooms integration', async (t) => {
     audioHostWs.close();
     audioOutWs.close();
   }
+
+  // 28. Server-info ICE: absent by default, TURN/STUN from env when set
+  const noTurn = await call('GET', '/server-info', hostData.token);
+  assert.equal(noTurn.status, 200);
+  assert.equal(noTurn.json.iceServers, undefined);
+  process.env.UNICORN_TURN_URL = 'turn:turn.example.com:3478';
+  process.env.UNICORN_TURN_USERNAME = 'unicorn';
+  process.env.UNICORN_TURN_CREDENTIAL = 's3cret';
+  process.env.UNICORN_STUN_URL = 'stun:stun.example.com:3478';
+  try {
+    const withTurn = await call('GET', '/server-info', hostData.token);
+    assert.equal(withTurn.status, 200);
+    const ice = withTurn.json.iceServers as Array<Record<string, unknown>>;
+    assert.ok(Array.isArray(ice));
+    const turn = ice.find((e) => Array.isArray(e.urls) && (e.urls as string[]).includes('turn:turn.example.com:3478'));
+    assert.ok(turn, 'TURN entry present');
+    assert.equal(turn.username, 'unicorn');
+    assert.equal(turn.credential, 's3cret');
+    const stun = ice.find((e) => Array.isArray(e.urls) && (e.urls as string[]).includes('stun:stun.example.com:3478'));
+    assert.ok(stun, 'STUN entry present');
+  } finally {
+    delete process.env.UNICORN_TURN_URL;
+    delete process.env.UNICORN_TURN_USERNAME;
+    delete process.env.UNICORN_TURN_CREDENTIAL;
+    delete process.env.UNICORN_STUN_URL;
+  }
 });

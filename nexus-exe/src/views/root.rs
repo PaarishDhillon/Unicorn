@@ -175,6 +175,8 @@ pub struct RootView {
     ws_voice_channel_restore: Option<String>,
     loading_older: bool,
     has_more_history: bool,
+    server_ice: Vec<crate::services::api::ServerIceDto>,
+    server_ice_checked: bool,
     channel_participants: HashMap<String, Vec<VoiceParticipantDto>>,
     emoji_open: bool,
     create_icon_color: String,
@@ -975,6 +977,8 @@ impl RootView {
             ws_voice_channel_restore: None,
             loading_older: false,
             has_more_history: false,
+            server_ice: Vec::new(),
+            server_ice_checked: false,
             channel_participants: HashMap::new(),
             emoji_open: false,
             create_icon_color: "#5865F2".to_string(),
@@ -2644,9 +2648,16 @@ impl RootView {
     /// connected to voice; values also apply on the next join.
     fn apply_voice_settings(&self) {
         if let Some(tx) = &self.voice_tx {
-            let _ = tx.send(VoiceCommand::SetIceServers(
-                self.local_settings.ice_servers(),
-            ));
+            let mut ice = self.local_settings.ice_servers();
+            for srv in &self.server_ice {
+                ice.push(crate::services::voice::RTCIceServer {
+                    urls: srv.urls.clone(),
+                    username: srv.username.clone().unwrap_or_default(),
+                    credential: srv.credential.clone().unwrap_or_default(),
+                    ..Default::default()
+                });
+            }
+            let _ = tx.send(VoiceCommand::SetIceServers(ice));
             let _ = tx.send(VoiceCommand::SetVadThreshold(self.local_settings.vad_rms()));
             let _ = tx.send(VoiceCommand::SetDevices {
                 input: self.local_settings.input_device.clone(),
@@ -4361,6 +4372,23 @@ impl RootView {
         let Some(token) = self.token.clone() else {
             return;
         };
+        if !self.server_ice_checked {
+            self.server_ice_checked = true;
+            let ice_client = ApiClient::new(self.base_url.clone(), Some(token.clone()));
+            let ice_rx = run_blocking(move || ice_client.server_ice());
+            cx.spawn(async move |this, cx| {
+                if let Ok(Ok(servers)) = ice_rx.await {
+                    if !servers.is_empty() {
+                        let _ = this.update(cx, |view, cx| {
+                            view.server_ice = servers;
+                            view.apply_voice_settings();
+                            cx.notify();
+                        });
+                    }
+                }
+            })
+            .detach();
+        }
         let client = ApiClient::new(self.base_url.clone(), Some(token));
         let rx = run_blocking(move || client.servers());
         cx.spawn(async move |this, cx| {

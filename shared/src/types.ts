@@ -200,10 +200,18 @@ export interface ServerAddressEntry {
   kind: 'local' | 'lan' | 'tailscale' | 'tunnel';
 }
 
+export interface IceServerInfo {
+  urls: string[];
+  username?: string;
+  credential?: string;
+}
+
 export interface ServerNetworkInfo {
   port: number;
   hostname: string;
   urls: ServerAddressEntry[];
+  /** Server-configured ICE servers (e.g. TURN from env) for cross-NAT calls. */
+  iceServers?: IceServerInfo[];
 }
 
 export interface RegistrationPolicy {

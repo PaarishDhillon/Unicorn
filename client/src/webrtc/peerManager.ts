@@ -85,7 +85,7 @@ function getSocketBufferedBytes(sock: Socket | null): number {
   }
 }
 
-function getRtcConfig(iceSettings: IceSettings): RTCConfiguration {
+function getRtcConfig(iceSettings: IceSettings, serverIceServers: RTCIceServer[] = []): RTCConfiguration {
   const iceServers: RTCIceServer[] = [];
   if (iceSettings.usePublicStun) {
     iceServers.push(
@@ -106,6 +106,15 @@ function getRtcConfig(iceSettings: IceSettings): RTCConfiguration {
       username: iceSettings.turnUsername?.trim() || undefined,
       credential: iceSettings.turnCredential || undefined
     });
+  }
+  // Server-configured ICE (e.g. TURN from the host env), deduped by urls.
+  const seen = new Set(iceServers.map((s) => JSON.stringify(s.urls)));
+  for (const srv of serverIceServers) {
+    const key = JSON.stringify(srv.urls);
+    if (!seen.has(key)) {
+      iceServers.push(srv);
+      seen.add(key);
+    }
   }
   return {
     iceServers,
@@ -150,6 +159,7 @@ export class UnicornPeerManager {
   private selfUserId: string | null = null;
   private currentChannelId: string | null = null;
   private iceSettings: IceSettings = { ...DEFAULT_ICE_SETTINGS };
+  private serverIceServers: RTCIceServer[] = [];
 
   private peers = new Map<string, PeerSlot>();
   private peerStatus = new Map<string, PeerTransportStatus>();
@@ -204,6 +214,14 @@ export class UnicornPeerManager {
 
   setIceSettings(settings: IceSettings): void {
     this.iceSettings = settings;
+  }
+
+  setServerIceServers(servers: { urls: string[]; username?: string; credential?: string }[]): void {
+    this.serverIceServers = servers.map((srv) => ({
+      urls: srv.urls,
+      ...(srv.username ? { username: srv.username } : {}),
+      ...(srv.credential ? { credential: srv.credential } : {})
+    }));
   }
 
   setListeners(listeners: {
@@ -855,7 +873,7 @@ export class UnicornPeerManager {
     remoteUserId: string,
     channelId: string
   ): PeerSlot {
-    const pc = new RTCPeerConnection(getRtcConfig(this.iceSettings));
+    const pc = new RTCPeerConnection(getRtcConfig(this.iceSettings, this.serverIceServers));
     const slot: PeerSlot = {
       key,
       kind,

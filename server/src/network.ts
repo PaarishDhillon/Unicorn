@@ -1,6 +1,30 @@
 import fs from 'node:fs';
 import os from 'node:os';
-import type { ServerAddressEntry, ServerNetworkInfo } from '@unicorn/shared';
+import type { IceServerInfo, ServerAddressEntry, ServerNetworkInfo } from '@unicorn/shared';
+
+/**
+ * ICE servers from the environment (optional): UNICORN_TURN_URL (+ optional
+ * UNICORN_TURN_USERNAME / UNICORN_TURN_CREDENTIAL) for deployments behind a
+ * TURN relay (e.g. coturn), and UNICORN_STUN_URL for a self-hosted STUN.
+ * Clients merge these with their local settings.
+ */
+function resolveIceServersFromEnv(): IceServerInfo[] {
+  const servers: IceServerInfo[] = [];
+  const stunUrl = process.env.UNICORN_STUN_URL?.trim();
+  if (stunUrl) {
+    servers.push({ urls: [stunUrl] });
+  }
+  const turnUrl = process.env.UNICORN_TURN_URL?.trim();
+  if (turnUrl) {
+    const entry: IceServerInfo = { urls: [turnUrl] };
+    const username = process.env.UNICORN_TURN_USERNAME?.trim();
+    const credential = process.env.UNICORN_TURN_CREDENTIAL?.trim();
+    if (username) entry.username = username;
+    if (credential) entry.credential = credential;
+    servers.push(entry);
+  }
+  return servers;
+}
 
 function isTailscaleIp(ip: string): boolean {
   const parts = ip.split('.').map(Number);
@@ -63,9 +87,11 @@ export function getServerNetworkInfo(port: number, publicUrlFile?: string): Serv
     }
   }
 
+  const iceServers = resolveIceServersFromEnv();
   return {
     port,
     hostname: os.hostname(),
-    urls
+    urls,
+    ...(iceServers.length > 0 ? { iceServers } : {})
   };
 }
