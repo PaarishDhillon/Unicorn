@@ -8921,10 +8921,26 @@ impl RootView {
                     .child("You're muted as audience — the host can promote you to speak"),
             );
         }
-        // Theater
+        // Theater (letterboxed: preserve the stream aspect instead of
+        // stretching it across the ultra-wide 340px-tall panel)
+        let theater_box_w = (window.viewport_size().width - px(312.0 + 32.0)).max(px(320.0));
+        let theater_box_h = px(340.0);
+        let (fit_w, fit_h) = theater_image
+            .as_ref()
+            .map(|img| {
+                let iw = img.size(0).width.0.max(1) as f32;
+                let ih = img.size(0).height.0.max(1) as f32;
+                let scale =
+                    (f32::from(theater_box_w) / iw).min(f32::from(theater_box_h) / ih);
+                (px(iw * scale), px(ih * scale))
+            })
+            .unwrap_or((theater_box_w, theater_box_h));
         let mut theater = div()
             .id("arena-theater")
             .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
             .mx_4()
             .mt_3()
             .h(px(340.0))
@@ -8939,8 +8955,8 @@ impl RootView {
         theater = theater.child(
             if let Some(image) = &theater_image {
                 gpui::img(gpui::ImageSource::Render(image.clone()))
-                    .w_full()
-                    .h_full()
+                    .w(fit_w)
+                    .h(fit_h)
                     .into_any()
             } else {
                 div()
@@ -9862,6 +9878,20 @@ impl RootView {
         // pushed off-screen); pin its width from the viewport instead of
         // flex_1 basis sizing.
         let main_w = (window.viewport_size().width - px(312.0 + right_w)).max(px(320.0));
+        // Letterbox fit for the in-chat stream panel (same 340px box issue
+        // as the arena theater: never stretch the frame).
+        let (screen_fit_w, screen_fit_h) = self
+            .screen_image
+            .as_ref()
+            .map(|img| {
+                let box_w = (main_w - px(32.0)).max(px(320.0));
+                let box_h = px(340.0);
+                let iw = img.size(0).width.0.max(1) as f32;
+                let ih = img.size(0).height.0.max(1) as f32;
+                let scale = (f32::from(box_w) / iw).min(f32::from(box_h) / ih);
+                (px(iw * scale), px(ih * scale))
+            })
+            .unwrap_or(((main_w - px(32.0)).max(px(320.0)), px(340.0)));
 
         let has_incoming = self.friends.iter().any(|f| f.status == "pending_incoming");
         let has_outgoing = self.friends.iter().any(|f| f.status == "pending_outgoing");
@@ -11714,6 +11744,9 @@ impl RootView {
                             div()
                                 .id("screen-panel")
                                 .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
                                 .mx_4()
                                 .mt_3()
                                 .h(px(340.0))
@@ -11729,8 +11762,8 @@ impl RootView {
                                 .child(
                                     if let Some(image) = &self.screen_image {
                                         gpui::img(gpui::ImageSource::Render(image.clone()))
-                                            .w_full()
-                                            .h_full()
+                                            .w(screen_fit_w)
+                                            .h(screen_fit_h)
                                             .into_any()
                                     } else {
                                         div()
