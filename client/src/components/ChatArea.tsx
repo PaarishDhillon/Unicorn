@@ -221,6 +221,9 @@ export function ChatArea() {
       ? Math.max(0, Math.ceil((slowmodeSeconds * 1000 - (nowTick - lastOwnMessageAt)) / 1000))
       : 0;
 
+  const [nearBottom, setNearBottom] = useState(true);
+  const nearBottomRef = useRef(true);
+
   useEffect(() => {
     if (nearBottomRef.current) {
       bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -260,8 +263,6 @@ export function ChatArea() {
   }, [activeTextChannelId]);
 
   const [highlightId, setHighlightId] = useState<string | null>(null);
-  const [nearBottom, setNearBottom] = useState(true);
-  const nearBottomRef = useRef(true);
   const jumpPagesRef = useRef(0);
   useEffect(() => {
     if (!pendingJump || pendingJump.channelId !== activeTextChannelId) return;
