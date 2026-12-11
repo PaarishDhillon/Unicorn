@@ -170,6 +170,9 @@ pub struct RootView {
     stream_bitrate_acc: HashMap<String, (u64, i64)>,
     stream_bitrates: HashMap<String, u32>,
     peer_rtts: HashMap<String, u32>,
+    ws_reconnecting: bool,
+    ws_reconnect_attempt: u32,
+    ws_voice_channel_restore: Option<String>,
     channel_participants: HashMap<String, Vec<VoiceParticipantDto>>,
     emoji_open: bool,
     create_icon_color: String,
@@ -965,6 +968,9 @@ impl RootView {
             stream_bitrate_acc: HashMap::new(),
             stream_bitrates: HashMap::new(),
             peer_rtts: HashMap::new(),
+            ws_reconnecting: false,
+            ws_reconnect_attempt: 0,
+            ws_voice_channel_restore: None,
             channel_participants: HashMap::new(),
             emoji_open: false,
             create_icon_color: "#5865F2".to_string(),
@@ -1425,6 +1431,9 @@ impl RootView {
     }
 
     fn handle_ws_frame(&mut self, frame: Value, cx: &mut Context<Self>) {
+        if self.ws_reconnect_attempt > 0 {
+            self.ws_reconnect_attempt = 0;
+        }
         let event = frame.get("event").and_then(|v| v.as_str()).unwrap_or("");
         let payload = frame.get("payload").cloned().unwrap_or(Value::Null);
         match event {
@@ -2006,7 +2015,62 @@ impl RootView {
                 }
             }
             "__closed" => {
-                self.status = "Live connection lost — restart the app to reconnect".into();
+                if self.screen != Screen::Connect
+                    && self.token.is_some()
+                    && !self.ws_reconnecting
+                {
+                    // The server dropped our socket (restart/blip): it also
+                    // removed us from voice server-side. Tear voice down
+                    // locally, remember the channel, and reconnect with
+                    // backoff, then resync servers/messages and rejoin.
+                    if let Some(vcid) = self.voice_channel_id.take() {
+                        self.ws_voice_channel_restore = Some(vcid);
+                        if let Some(tx) = &self.voice_tx {
+                            let _ = tx.send(VoiceCommand::Leave);
+                        }
+                        self.pending_voice_channel = None;
+                        self.voice_participants.clear();
+                        self.sharing_screen = false;
+                        self.watching_user = None;
+                        self.watched_users.clear();
+                        self.screen_images.clear();
+                        self.screen_image = None;
+                        self.self_preview_image = None;
+                        self.peer_transports.clear();
+                        self.arena_open = false;
+                        self.stream_frame_stamps.clear();
+                        self.stream_bitrate_acc.clear();
+                        self.stream_bitrates.clear();
+                        self.peer_rtts.clear();
+                        self.relay_requested.clear();
+                        self.watch_started_ms.clear();
+                    }
+                    self.ws_reconnecting = true;
+                    let attempt = self.ws_reconnect_attempt;
+                    self.ws_reconnect_attempt = self.ws_reconnect_attempt.saturating_add(1);
+                    let delay_secs = [1u64, 2, 5, 10, 15, 30]
+                        [(attempt as usize).min(5)];
+                    self.status = "Connection lost — reconnecting…".into();
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_secs(delay_secs))
+                            .await;
+                        let _ = this.update(cx, |view, cx| {
+                            view.ws_reconnecting = false;
+                            if view.token.is_some() && view.screen != Screen::Connect {
+                                view.start_ws(cx);
+                                view.load_servers(cx);
+                                if view.active_channel.is_some() {
+                                    view.load_messages(cx);
+                                }
+                                if let Some(vcid) = view.ws_voice_channel_restore.take() {
+                                    view.join_voice(vcid, cx);
+                                }
+                            }
+                        });
+                    })
+                    .detach();
+                }
             }
             _ => {}
         }
@@ -4300,6 +4364,12 @@ impl RootView {
             let _ = this.update(cx, |view, cx| {
                 match result {
                     Ok((servers, counts, voices)) => {
+                        let status_text = view.status.to_string();
+                        if status_text.starts_with("Could not load servers")
+                            || status_text.starts_with("Connection lost")
+                        {
+                            view.status = "Reconnected".into();
+                        }
                         view.voice_counts = counts;
                         view.channel_participants = voices;
                         let prev_server_id = view
