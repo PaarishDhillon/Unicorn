@@ -291,15 +291,15 @@ export function VoiceStage() {
   return (
     <div className="flex h-full flex-1 flex-col bg-[#1a1b1e]">
       {/* Header */}
-      <header className="flex h-12 shrink-0 items-center justify-between border-b border-white/10 bg-[#2b2d31] px-4">
+      <header className="flex h-12 shrink-0 items-center justify-between border-b border-white/10 bg-[var(--nx-bg-sidebar)] px-4">
         <div className="flex items-center gap-2.5">
-          <Radio className="h-4 w-4 text-[#23a55a]" />
+          <Radio className="h-4 w-4 text-[var(--nx-green)]" />
           <span className="font-bold text-white">{voiceChannelName ?? 'Voice Channel'}</span>
-          <span className="rounded-full bg-white/10 px-2 py-0.5 text-xs text-[#b5bac1]">
+          <span className="rounded-full bg-white/10 px-2 py-0.5 text-xs text-[var(--nx-text-muted)]">
             {participants.length} connected
           </span>
           {isStageChannel && (
-            <span className="rounded-full bg-[#f0b232]/20 px-2 py-0.5 text-xs font-semibold text-[#f0b232]">
+            <span className="rounded-full bg-[var(--nx-amber)]/20 px-2 py-0.5 text-xs font-semibold text-[var(--nx-amber)]">
               Stage • {isAudience ? 'Audience' : 'Speaker'}
             </span>
           )}
@@ -310,7 +310,7 @@ export function VoiceStage() {
             type="button"
             onClick={() => setShowStats((s) => !s)}
             className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition cursor-pointer ${
-              showStats ? 'bg-[#5865f2]/25 text-white' : 'bg-white/5 text-[#b5bac1] hover:text-white'
+              showStats ? 'bg-[var(--nx-accent)]/25 text-white' : 'bg-white/5 text-[var(--nx-text-muted)] hover:text-white'
             }`}
           >
             <Activity className="h-3.5 w-3.5" />
@@ -323,7 +323,7 @@ export function VoiceStage() {
               disabled={isAudience}
               onClick={() => setActiveModal('goLive')}
               title={isAudience ? 'Audience members cannot stream — ask the host to promote you' : undefined}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#5865f2] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#4752c4] disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--nx-accent)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--nx-accent-hover)] disabled:opacity-50 cursor-pointer"
             >
               <MonitorUp className="h-3.5 w-3.5" />
               Share Screen (60 FPS)
@@ -332,7 +332,7 @@ export function VoiceStage() {
             <button
               type="button"
               onClick={stopScreenShare}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#f23f43] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#d83538] cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--nx-red)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--nx-red-hover)] cursor-pointer"
             >
               <MonitorOff className="h-3.5 w-3.5" />
               Stop Stream
@@ -342,7 +342,7 @@ export function VoiceStage() {
           <button
             type="button"
             onClick={() => setShowVoiceStage(false)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#383a40] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#464850] cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--nx-bg-input)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--nx-bg-active)] cursor-pointer"
           >
             <MessageSquare className="h-3.5 w-3.5" />
             Text Chat
@@ -353,12 +353,12 @@ export function VoiceStage() {
       {/* Main Content */}
       <div className="flex flex-1 flex-col overflow-y-auto p-4 gap-4">
         {deafened && (
-          <div className="flex items-center justify-between rounded-xl border border-[#f23f43]/30 bg-[#f23f43]/10 px-4 py-2.5 text-sm text-[#ff7b7e]">
+          <div className="flex items-center justify-between rounded-xl border border-[var(--nx-red)]/30 bg-[var(--nx-red)]/10 px-4 py-2.5 text-sm text-[var(--nx-red-bright)]">
             <span>You're deafened — you can't hear voice or stream audio right now.</span>
             <button
               type="button"
               onClick={toggleDeafen}
-              className="rounded-lg bg-[#f23f43] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#d83538] cursor-pointer"
+              className="rounded-lg bg-[var(--nx-red)] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[var(--nx-red-hover)] cursor-pointer"
             >
               Undeafen
             </button>
@@ -366,7 +366,7 @@ export function VoiceStage() {
         )}
 
         {isStageChannel && isAudience && (
-          <div className="rounded-xl border border-[#f0b232]/30 bg-[#f0b232]/10 px-4 py-2.5 text-sm text-[#f0b232]">
+          <div className="rounded-xl border border-[var(--nx-amber)]/30 bg-[var(--nx-amber)]/10 px-4 py-2.5 text-sm text-[var(--nx-amber)]">
             You're in the audience — you're muted. The server host can promote you to speaker.
           </div>
         )}
@@ -390,12 +390,12 @@ export function VoiceStage() {
                   className="h-full w-full object-contain"
                 />
               ) : (
-                <div className="text-sm text-[#949ba4]">Connecting P2P video stream...</div>
+                <div className="text-sm text-[var(--nx-text-faint)]">Connecting P2P video stream...</div>
               )}
 
               {/* Live Badge */}
               <div className="absolute left-3 top-3 flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 rounded-md bg-[#f23f43] px-2 py-0.5 text-[11px] font-bold text-white shadow">
+                <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--nx-red)] px-2 py-0.5 text-[11px] font-bold text-white shadow">
                   <span className="h-1.5 w-1.5 rounded-full bg-white animate-pulse" />
                   LIVE
                 </span>
@@ -404,7 +404,7 @@ export function VoiceStage() {
                   {focusedParticipant?.streamMeta?.sourceName ?? 'Screen'}
                 </span>
                 {!isViewingOwnPreview && effectiveFocusedId && (
-                  <span className="rounded-md bg-black/70 px-2 py-0.5 text-[11px] font-medium text-[#dbdee1] backdrop-blur">
+                  <span className="rounded-md bg-black/70 px-2 py-0.5 text-[11px] font-medium text-[var(--nx-text-body)] backdrop-blur">
                     {peerStatuses[`screen:in:${effectiveFocusedId}`] === 'p2p'
                       ? 'Direct P2P'
                       : peerStatuses[`screen:in:${effectiveFocusedId}`] === 'relay'
@@ -426,7 +426,7 @@ export function VoiceStage() {
                       void videoRef.current.play().catch(() => undefined);
                     }
                   }}
-                  className="absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full bg-[#5865f2] px-4 py-1.5 text-xs font-semibold text-white shadow-lg hover:bg-[#4752c4] cursor-pointer"
+                  className="absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full bg-[var(--nx-accent)] px-4 py-1.5 text-xs font-semibold text-white shadow-lg hover:bg-[var(--nx-accent-hover)] cursor-pointer"
                 >
                   Click to Unmute Stream Audio
                 </button>
@@ -440,7 +440,7 @@ export function VoiceStage() {
                     toggleDeafen();
                   }}
                   title="Deafen mutes all voice and stream audio. Click to undeafen."
-                  className={`absolute left-1/2 -translate-x-1/2 rounded-full bg-[#f23f43] px-4 py-1.5 text-xs font-semibold text-white shadow-lg hover:bg-[#d83538] cursor-pointer ${
+                  className={`absolute left-1/2 -translate-x-1/2 rounded-full bg-[var(--nx-red)] px-4 py-1.5 text-xs font-semibold text-white shadow-lg hover:bg-[var(--nx-red-hover)] cursor-pointer ${
                     autoplayMuted ? 'bottom-16' : 'bottom-4'
                   }`}
                 >
@@ -450,18 +450,18 @@ export function VoiceStage() {
 
               {/* Telemetry Stats HUD */}
               {showStats && focusedTelemetry && (
-                <div className="absolute right-3 top-3 w-56 rounded-xl border border-white/15 bg-black/75 p-3 text-[11px] text-[#dbdee1] backdrop-blur-md shadow-lg">
+                <div className="absolute right-3 top-3 w-56 rounded-xl border border-white/15 bg-black/75 p-3 text-[11px] text-[var(--nx-text-body)] backdrop-blur-md shadow-lg">
                   <div className="mb-1.5 flex items-center justify-between border-b border-white/10 pb-1">
-                    <span className="font-bold uppercase tracking-wider text-[#949ba4]">
+                    <span className="font-bold uppercase tracking-wider text-[var(--nx-text-faint)]">
                       Stream Telemetry
                     </span>
                     <span
                       className={`font-bold ${
                         focusedTelemetry.fps >= 55
-                          ? 'text-[#23a55a]'
+                          ? 'text-[var(--nx-green)]'
                           : focusedTelemetry.fps >= 28
-                            ? 'text-[#f0b232]'
-                            : 'text-[#f23f43]'
+                            ? 'text-[var(--nx-amber)]'
+                            : 'text-[var(--nx-red)]'
                       }`}
                     >
                       {focusedTelemetry.fps} FPS
@@ -469,7 +469,7 @@ export function VoiceStage() {
                   </div>
                   <div className="space-y-1 font-mono">
                     <div className="flex justify-between">
-                      <span className="text-[#949ba4]">Resolution</span>
+                      <span className="text-[var(--nx-text-faint)]">Resolution</span>
                       <span>
                         {focusedTelemetry.width > 0
                           ? `${focusedTelemetry.width}×${focusedTelemetry.height}`
@@ -477,32 +477,32 @@ export function VoiceStage() {
                       </span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-[#949ba4]">Bitrate</span>
+                      <span className="text-[var(--nx-text-faint)]">Bitrate</span>
                       <span>{focusedTelemetry.bitrateMbps} Mbps</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-[#949ba4]">Ping (RTT)</span>
+                      <span className="text-[var(--nx-text-faint)]">Ping (RTT)</span>
                       <span>{focusedTelemetry.rttMs} ms</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-[#949ba4]">Loss / Jitter</span>
+                      <span className="text-[var(--nx-text-faint)]">Loss / Jitter</span>
                       <span>
                         {focusedTelemetry.packetLossPct}% / {focusedTelemetry.jitterMs}ms
                       </span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-[#949ba4]">Codec</span>
+                      <span className="text-[var(--nx-text-faint)]">Codec</span>
                       <span className="truncate max-w-[115px]">{focusedTelemetry.codec}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-[#949ba4]">Pipeline</span>
+                      <span className="text-[var(--nx-text-faint)]">Pipeline</span>
                       <span className="truncate max-w-[115px]" title={focusedTelemetry.encoderImpl}>
                         {focusedTelemetry.encoderImpl}
                       </span>
                     </div>
                     {focusedTelemetry.role === 'sender' && focusedTelemetry.encodeTimeMs > 0 && (
                       <div className="flex justify-between">
-                        <span className="text-[#949ba4]">Encode/Frame</span>
+                        <span className="text-[var(--nx-text-faint)]">Encode/Frame</span>
                         <span>{focusedTelemetry.encodeTimeMs} ms</span>
                       </div>
                     )}
@@ -512,18 +512,18 @@ export function VoiceStage() {
             </div>
 
             {/* Theater Bottom Controls */}
-            <div className="flex flex-wrap items-center justify-between gap-3 bg-[#1e1f22] px-4 py-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-[var(--nx-bg-rail)] px-4 py-2.5">
               <div className="flex items-center gap-3">
                 {!isViewingOwnPreview ? (
                   <>
                     <button
                       type="button"
                       onClick={() => setStreamMuted((m) => !m)}
-                      className="rounded p-1 text-[#dbdee1] hover:bg-white/10 cursor-pointer"
+                      className="rounded p-1 text-[var(--nx-text-body)] hover:bg-white/10 cursor-pointer"
                       title={streamMuted ? 'Unmute Stream Audio' : 'Mute Stream Audio'}
                     >
                       {streamMuted ? (
-                        <VolumeX className="h-4 w-4 text-[#f23f43]" />
+                        <VolumeX className="h-4 w-4 text-[var(--nx-red)]" />
                       ) : (
                         <Volume2 className="h-4 w-4" />
                       )}
@@ -539,7 +539,7 @@ export function VoiceStage() {
                           setStreamVolume(effectiveFocusedId, Number(e.target.value) / 100);
                         }
                       }}
-                      className="w-24 accent-[#5865f2]"
+                      className="w-24 accent-[var(--nx-accent)]"
                       title="Stream Audio Volume"
                     />
                     <button
@@ -553,7 +553,7 @@ export function VoiceStage() {
                   </>
                 ) : (
                   <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="font-semibold text-[#949ba4]">Live FPS:</span>
+                    <span className="font-semibold text-[var(--nx-text-faint)]">Live FPS:</span>
                     {FPS_OPTIONS.map((fps) => (
                       <button
                         key={fps}
@@ -561,20 +561,20 @@ export function VoiceStage() {
                         onClick={() => void updateScreenShare({ fps: fps as StreamFps })}
                         className={`rounded px-2 py-1 font-semibold cursor-pointer ${
                           localStreamMeta?.fps === fps
-                            ? 'bg-[#5865f2] text-white'
-                            : 'bg-[#2b2d31] text-[#b5bac1] hover:text-white'
+                            ? 'bg-[var(--nx-accent)] text-white'
+                            : 'bg-[var(--nx-bg-sidebar)] text-[var(--nx-text-muted)] hover:text-white'
                         }`}
                       >
                         {fps}
                       </button>
                     ))}
-                    <span className="ml-2 font-semibold text-[#949ba4]">Bitrate:</span>
+                    <span className="ml-2 font-semibold text-[var(--nx-text-faint)]">Bitrate:</span>
                     <select
                       value={localStreamMeta?.maxBitrateKbps ?? 25000}
                       onChange={(e) =>
                         void updateScreenShare({ maxBitrateKbps: Number(e.target.value) })
                       }
-                      className="rounded bg-[#2b2d31] px-2 py-1 text-xs text-white outline-none"
+                      className="rounded bg-[var(--nx-bg-sidebar)] px-2 py-1 text-xs text-white outline-none"
                     >
                       {BITRATE_PRESETS_KBPS.map((b) => (
                         <option key={b.kbps} value={b.kbps}>
@@ -599,8 +599,8 @@ export function VoiceStage() {
                     }
                     className={`rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer ${
                       effectiveFocusedId === s.userId
-                        ? 'bg-[#5865f2] text-white'
-                        : 'bg-[#2b2d31] text-[#b5bac1] hover:text-white'
+                        ? 'bg-[var(--nx-accent)] text-white'
+                        : 'bg-[var(--nx-bg-sidebar)] text-[var(--nx-text-muted)] hover:text-white'
                     }`}
                   >
                     {s.user.displayName} ({s.streamMeta?.fps} FPS)
@@ -610,7 +610,7 @@ export function VoiceStage() {
                   type="button"
                   onClick={() => void togglePiP()}
                   title="Picture-in-Picture"
-                  className="rounded p-1.5 text-[#b5bac1] hover:bg-white/10 hover:text-white cursor-pointer"
+                  className="rounded p-1.5 text-[var(--nx-text-muted)] hover:bg-white/10 hover:text-white cursor-pointer"
                 >
                   <PictureInPicture2 className="h-4 w-4" />
                 </button>
@@ -618,7 +618,7 @@ export function VoiceStage() {
                   type="button"
                   onClick={() => void toggleFullscreen()}
                   title={isAnyFullscreen ? 'Exit Fullscreen' : 'View Stream in Fullscreen'}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-[#5865f2] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#4752c4] cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-md bg-[var(--nx-accent)] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[var(--nx-accent-hover)] cursor-pointer"
                 >
                   {isAnyFullscreen ? (
                     <Minimize2 className="h-3.5 w-3.5" />
@@ -642,7 +642,7 @@ export function VoiceStage() {
               return (
                 <div
                   key={s.userId}
-                  className="flex cursor-pointer items-center justify-between rounded-xl border border-white/10 bg-[#2b2d31] p-3 hover:border-white/25"
+                  className="flex cursor-pointer items-center justify-between rounded-xl border border-white/10 bg-[var(--nx-bg-sidebar)] p-3 hover:border-white/25"
                   title={isSelf ? 'Preview stream' : isWatching ? 'Focus stream' : 'Watch stream'}
                   onClick={() => {
                     if (isSelf) {
@@ -659,11 +659,11 @@ export function VoiceStage() {
                         <span className="truncate text-sm font-semibold text-white">
                           {s.user.displayName}
                         </span>
-                        <span className="rounded bg-[#f23f43] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                        <span className="rounded bg-[var(--nx-red)] px-1.5 py-0.5 text-[10px] font-bold text-white">
                           LIVE
                         </span>
                       </div>
-                      <div className="truncate text-xs text-[#949ba4]">
+                      <div className="truncate text-xs text-[var(--nx-text-faint)]">
                         {meta.resolution === 'source'
                           ? meta.actualWidth && meta.actualHeight
                             ? `${meta.actualWidth}×${meta.actualHeight}`
@@ -687,8 +687,8 @@ export function VoiceStage() {
                         }}
                         className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
                           isWatching
-                            ? 'bg-[#383a40] text-white hover:bg-[#464850]'
-                            : 'bg-[#23a55a] text-white hover:bg-[#1e8e4c]'
+                            ? 'bg-[var(--nx-bg-input)] text-white hover:bg-[var(--nx-bg-active)]'
+                            : 'bg-[var(--nx-green)] text-white hover:bg-[var(--nx-green-hover)]'
                         }`}
                       >
                         {isWatching ? (
@@ -708,7 +708,7 @@ export function VoiceStage() {
                           e.stopPropagation();
                           setFocusedStreamerId(s.userId);
                         }}
-                        className="rounded-lg bg-[#383a40] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#464850] cursor-pointer"
+                        className="rounded-lg bg-[var(--nx-bg-input)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--nx-bg-active)] cursor-pointer"
                       >
                         Preview
                       </button>
@@ -720,7 +720,7 @@ export function VoiceStage() {
                         watchInFullscreen(s.userId);
                       }}
                       title="Watch in Fullscreen"
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#5865f2] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#4752c4] cursor-pointer"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--nx-accent)] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--nx-accent-hover)] cursor-pointer"
                     >
                       <Maximize2 className="h-3.5 w-3.5" />
                       Fullscreen
@@ -742,9 +742,9 @@ export function VoiceStage() {
             return (
               <div
                 key={p.userId}
-                className={`relative flex flex-col items-center justify-center rounded-2xl border bg-[#232428] p-5 transition ${
+                className={`relative flex flex-col items-center justify-center rounded-2xl border bg-[var(--nx-bg-elevated)] p-5 transition ${
                   p.speaking
-                    ? 'border-[#23a55a] shadow-[0_0_20px_rgba(35,165,90,0.2)]'
+                    ? 'border-[var(--nx-green)] shadow-[0_0_20px_rgba(35,165,90,0.2)]'
                     : 'border-white/10'
                 } ${p.streaming ? 'cursor-pointer hover:border-white/25' : ''}`}
                 title={p.streaming ? 'Watch stream' : undefined}
@@ -775,17 +775,17 @@ export function VoiceStage() {
                     {p.user.displayName}
                   </span>
                   {p.deafened ? (
-                    <HeadphoneOff className="h-3.5 w-3.5 text-[#f23f43]" />
+                    <HeadphoneOff className="h-3.5 w-3.5 text-[var(--nx-red)]" />
                   ) : p.muted ? (
-                    <MicOff className="h-3.5 w-3.5 text-[#f23f43]" />
+                    <MicOff className="h-3.5 w-3.5 text-[var(--nx-red)]" />
                   ) : null}
                   {isStageChannel && p.stageRole && (
-                    <span className="rounded bg-white/10 px-1 py-px text-[9px] font-bold uppercase text-[#b5bac1]">
+                    <span className="rounded bg-white/10 px-1 py-px text-[9px] font-bold uppercase text-[var(--nx-text-muted)]">
                       {p.stageRole}
                     </span>
                   )}
                 </div>
-                <span className="mt-0.5 text-[11px] text-[#949ba4]">
+                <span className="mt-0.5 text-[11px] text-[var(--nx-text-faint)]">
                   {p.streaming
                     ? `Streaming ${p.streamMeta?.fps} FPS`
                     : p.speaking
@@ -806,7 +806,7 @@ export function VoiceStage() {
                       e.stopPropagation();
                       setStageSpeaker(p.userId, p.stageRole !== 'speaker');
                     }}
-                    className="mt-3 w-full rounded-lg bg-[#5865f2] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#4752c4] cursor-pointer"
+                    className="mt-3 w-full rounded-lg bg-[var(--nx-accent)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--nx-accent-hover)] cursor-pointer"
                   >
                     {p.stageRole === 'speaker' ? 'Move to Audience' : 'Make Speaker'}
                   </button>
@@ -820,7 +820,7 @@ export function VoiceStage() {
                         e.stopPropagation();
                         setVolumeOpenFor(showVol ? null : p.userId);
                       }}
-                      className="mx-auto flex items-center gap-1 rounded bg-white/5 px-2 py-1 text-[11px] text-[#b5bac1] hover:bg-white/10 hover:text-white cursor-pointer"
+                      className="mx-auto flex items-center gap-1 rounded bg-white/5 px-2 py-1 text-[11px] text-[var(--nx-text-muted)] hover:bg-white/10 hover:text-white cursor-pointer"
                     >
                       <Volume2 className="h-3 w-3" /> {volPct}%
                     </button>
@@ -832,7 +832,7 @@ export function VoiceStage() {
                           max={200}
                           value={volPct}
                           onChange={(e) => handleUserVolumeChange(p.userId, Number(e.target.value))}
-                          className="w-full accent-[#5865f2]"
+                          className="w-full accent-[var(--nx-accent)]"
                         />
                       </div>
                     )}

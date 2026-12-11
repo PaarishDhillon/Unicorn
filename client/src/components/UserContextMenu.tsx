@@ -159,7 +159,7 @@ export function UserContextMenu() {
   }
 
   const itemClass =
-    'flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm text-[#dbdee1] hover:bg-[#5865f2] hover:text-white cursor-pointer';
+    'flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm text-[var(--nx-text-body)] hover:bg-[var(--nx-accent)] hover:text-white cursor-pointer';
 
   return (
     <>
@@ -168,13 +168,13 @@ export function UserContextMenu() {
         closeUserContextMenu();
       }} />
       <div
-        className="fixed z-[60] w-56 rounded-xl border border-white/10 bg-[#111214] p-1.5 shadow-2xl"
+        className="fixed z-[60] w-56 rounded-xl border border-white/10 bg-[var(--nx-bg-deep)] p-1.5 shadow-2xl"
         style={{ left, top }}
         role="menu"
       >
         <div className="px-2.5 pb-1.5 pt-1">
           <div className="truncate text-sm font-semibold text-white">{profile.displayName}</div>
-          <div className="truncate text-xs text-[#949ba4]">@{profile.username}</div>
+          <div className="truncate text-xs text-[var(--nx-text-faint)]">@{profile.username}</div>
         </div>
         <div className="my-1 h-px bg-white/10" />
         <button
@@ -214,11 +214,11 @@ export function UserContextMenu() {
                 </button>
               ))}
             {showServers && manageableServers.length === 0 && (
-              <div className="px-2.5 py-1.5 pl-8 text-xs text-[#949ba4]">
+              <div className="px-2.5 py-1.5 pl-8 text-xs text-[var(--nx-text-faint)]">
                 No servers you manage where they aren't already a member
               </div>
             )}
-            <button type="button" className={`${itemClass} hover:bg-[#f23f43]`} onClick={() => void handleRemove()}>
+            <button type="button" className={`${itemClass} hover:bg-[var(--nx-red)]`} onClick={() => void handleRemove()}>
               <UserMinus className="h-4 w-4" /> Remove Friend
             </button>
           </>
@@ -227,7 +227,7 @@ export function UserContextMenu() {
           <>
             <div className="my-1 h-px bg-white/10" />
             <div className="px-2.5 py-1.5">
-              <div className="flex items-center justify-between text-xs text-[#b5bac1]">
+              <div className="flex items-center justify-between text-xs text-[var(--nx-text-muted)]">
                 <span>User Volume</span>
                 <span>{Math.round((userVolumes[profile.id] ?? 1) * 100)}%</span>
               </div>
@@ -237,12 +237,12 @@ export function UserContextMenu() {
                 max={200}
                 value={Math.round((userVolumes[profile.id] ?? 1) * 100)}
                 onChange={(e) => setUserVolume(profile.id, Number(e.target.value) / 100)}
-                className="mt-1 w-full accent-[#5865f2]"
+                className="mt-1 w-full accent-[var(--nx-accent)]"
               />
             </div>
             {targetParticipant.streaming && (
               <div className="px-2.5 py-1.5">
-                <div className="flex items-center justify-between text-xs text-[#b5bac1]">
+                <div className="flex items-center justify-between text-xs text-[var(--nx-text-muted)]">
                   <span>Stream Volume</span>
                   <span>{Math.round((streamVolumes[profile.id] ?? 1) * 100)}%</span>
                 </div>
@@ -252,7 +252,7 @@ export function UserContextMenu() {
                   max={100}
                   value={Math.round((streamVolumes[profile.id] ?? 1) * 100)}
                   onChange={(e) => setStreamVolume(profile.id, Number(e.target.value) / 100)}
-                  className="mt-1 w-full accent-[#5865f2]"
+                  className="mt-1 w-full accent-[var(--nx-accent)]"
                 />
               </div>
             )}
@@ -269,12 +269,12 @@ export function UserContextMenu() {
           </button>
         )}
         {!isSelf && friendship?.status === 'pending_outgoing' && (
-          <div className="px-2.5 py-1.5 text-sm text-[#949ba4]">Friend Request Sent</div>
+          <div className="px-2.5 py-1.5 text-sm text-[var(--nx-text-faint)]">Friend Request Sent</div>
         )}
         {!isSelf && (
           <>
             <div className="my-1 h-px bg-white/10" />
-            <button type="button" className={`${itemClass} hover:bg-[#f23f43]`} onClick={() => void handleBlock()}>
+            <button type="button" className={`${itemClass} hover:bg-[var(--nx-red)]`} onClick={() => void handleBlock()}>
               <Ban className="h-4 w-4" /> Block User
             </button>
           </>

@@ -55,7 +55,7 @@ export function ServerModals() {
     Record<string, { name: string; color: string; permissions: number }>
   >({});
   const [newRoleName, setNewRoleName] = useState('');
-  const [newRoleColor, setNewRoleColor] = useState('#5865f2');
+  const [newRoleColor, setNewRoleColor] = useState('var(--nx-accent)');
   const [newRolePerms, setNewRolePerms] = useState(
     PERMISSIONS.VIEW_CHANNELS | PERMISSIONS.SEND_MESSAGES | PERMISSIONS.CONNECT_VOICE | PERMISSIONS.STREAM
   );
@@ -348,7 +348,7 @@ export function ServerModals() {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
       <div
-        className={`w-full rounded-2xl border border-white/10 bg-[#2b2d31] p-6 shadow-2xl ${
+        className={`w-full rounded-2xl border border-white/10 bg-[var(--nx-bg-sidebar)] p-6 shadow-2xl ${
           activeModal === 'serverSettings' ? 'max-w-3xl max-h-[88vh] overflow-y-auto' : 'max-w-md'
         }`}
       >
@@ -365,7 +365,7 @@ export function ServerModals() {
           <button
             type="button"
             onClick={() => setActiveModal(null)}
-            className="rounded-lg p-1 text-[#949ba4] hover:bg-white/10 hover:text-white cursor-pointer"
+            className="rounded-lg p-1 text-[var(--nx-text-faint)] hover:bg-white/10 hover:text-white cursor-pointer"
           >
             <X className="h-5 w-5" />
           </button>
@@ -374,7 +374,7 @@ export function ServerModals() {
         {activeModal === 'createServer' && (
           <form onSubmit={(e) => void handleCreateServer(e)} className="space-y-4">
             <div>
-              <label className="mb-1 block text-xs font-bold uppercase text-[#b5bac1]">
+              <label className="mb-1 block text-xs font-bold uppercase text-[var(--nx-text-muted)]">
                 Server Name
               </label>
               <input
@@ -383,13 +383,13 @@ export function ServerModals() {
                 value={nameInput}
                 onChange={(e) => setNameInput(e.target.value)}
                 placeholder="e.g. Squad 60FPS"
-                className="w-full rounded-lg bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
+                className="w-full rounded-lg bg-[var(--nx-bg-rail)] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[var(--nx-accent)]"
               />
             </div>
             <button
               type="submit"
               disabled={submitting}
-              className="w-full rounded-lg bg-[#5865f2] py-2.5 text-sm font-semibold text-white hover:bg-[#4752c4] cursor-pointer"
+              className="w-full rounded-lg bg-[var(--nx-accent)] py-2.5 text-sm font-semibold text-white hover:bg-[var(--nx-accent-hover)] cursor-pointer"
             >
               Create Server
             </button>
@@ -399,7 +399,7 @@ export function ServerModals() {
         {activeModal === 'joinServer' && (
           <form onSubmit={(e) => void handleJoinServer(e)} className="space-y-4">
             <div>
-              <label className="mb-1 block text-xs font-bold uppercase text-[#b5bac1]">
+              <label className="mb-1 block text-xs font-bold uppercase text-[var(--nx-text-muted)]">
                 Invite Code
               </label>
               <input
@@ -408,13 +408,13 @@ export function ServerModals() {
                 value={inviteInput}
                 onChange={(e) => setInviteInput(e.target.value)}
                 placeholder="e.g. A1B2C3D4"
-                className="w-full rounded-lg bg-[#1e1f22] px-3.5 py-2.5 text-sm uppercase text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
+                className="w-full rounded-lg bg-[var(--nx-bg-rail)] px-3.5 py-2.5 text-sm uppercase text-white outline-none ring-1 ring-white/10 focus:ring-[var(--nx-accent)]"
               />
             </div>
             <button
               type="submit"
               disabled={submitting}
-              className="w-full rounded-lg bg-[#23a55a] py-2.5 text-sm font-semibold text-white hover:bg-[#1e8e4c] cursor-pointer"
+              className="w-full rounded-lg bg-[var(--nx-green)] py-2.5 text-sm font-semibold text-white hover:bg-[var(--nx-green-hover)] cursor-pointer"
             >
               Join Server
             </button>
@@ -429,8 +429,8 @@ export function ServerModals() {
                 onClick={() => setChannelType('text')}
                 className={`flex items-center gap-2 rounded-lg border px-3 py-2.5 text-sm font-medium cursor-pointer ${
                   channelType === 'text'
-                    ? 'border-[#5865f2] bg-[#5865f2]/20 text-white'
-                    : 'border-white/10 bg-[#1e1f22] text-[#b5bac1]'
+                    ? 'border-[var(--nx-accent)] bg-[var(--nx-accent)]/20 text-white'
+                    : 'border-white/10 bg-[var(--nx-bg-rail)] text-[var(--nx-text-muted)]'
                 }`}
               >
                 <Hash className="h-4 w-4" /> Text Channel
@@ -440,8 +440,8 @@ export function ServerModals() {
                 onClick={() => setChannelType('voice')}
                 className={`flex items-center gap-2 rounded-lg border px-3 py-2.5 text-sm font-medium cursor-pointer ${
                   channelType === 'voice'
-                    ? 'border-[#5865f2] bg-[#5865f2]/20 text-white'
-                    : 'border-white/10 bg-[#1e1f22] text-[#b5bac1]'
+                    ? 'border-[var(--nx-accent)] bg-[var(--nx-accent)]/20 text-white'
+                    : 'border-white/10 bg-[var(--nx-bg-rail)] text-[var(--nx-text-muted)]'
                 }`}
               >
                 <Volume2 className="h-4 w-4" /> Voice &amp; Stream
@@ -453,8 +453,8 @@ export function ServerModals() {
                 onClick={() => setCreateIsStage((v) => !v)}
                 className={`flex w-full items-center justify-between rounded-lg border px-3 py-2.5 text-sm cursor-pointer ${
                   createIsStage
-                    ? 'border-[#5865f2] bg-[#5865f2]/20 text-white'
-                    : 'border-white/10 bg-[#1e1f22] text-[#b5bac1]'
+                    ? 'border-[var(--nx-accent)] bg-[var(--nx-accent)]/20 text-white'
+                    : 'border-white/10 bg-[var(--nx-bg-rail)] text-[var(--nx-text-muted)]'
                 }`}
               >
                 <span className="text-left">
@@ -464,7 +464,7 @@ export function ServerModals() {
                   </span>
                 </span>
                 <span
-                  className={`relative h-5 w-9 shrink-0 rounded-full transition ${createIsStage ? 'bg-[#5865f2]' : 'bg-white/15'}`}
+                  className={`relative h-5 w-9 shrink-0 rounded-full transition ${createIsStage ? 'bg-[var(--nx-accent)]' : 'bg-white/15'}`}
                 >
                   <span
                     className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${createIsStage ? 'left-[18px]' : 'left-0.5'}`}
@@ -477,8 +477,8 @@ export function ServerModals() {
               onClick={() => setCreateIsLocked((v) => !v)}
               className={`flex w-full items-center justify-between rounded-lg border px-3 py-2.5 text-sm cursor-pointer ${
                 createIsLocked
-                  ? 'border-[#f0b232] bg-[#f0b232]/15 text-white'
-                  : 'border-white/10 bg-[#1e1f22] text-[#b5bac1]'
+                  ? 'border-[var(--nx-amber)] bg-[var(--nx-amber)]/15 text-white'
+                  : 'border-white/10 bg-[var(--nx-bg-rail)] text-[var(--nx-text-muted)]'
               }`}
             >
               <span className="text-left">
@@ -489,7 +489,7 @@ export function ServerModals() {
                 </span>
               </span>
               <span
-                className={`relative h-5 w-9 shrink-0 rounded-full transition ${createIsLocked ? 'bg-[#f0b232]' : 'bg-white/15'}`}
+                className={`relative h-5 w-9 shrink-0 rounded-full transition ${createIsLocked ? 'bg-[var(--nx-amber)]' : 'bg-white/15'}`}
               >
                 <span
                   className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${createIsLocked ? 'left-[18px]' : 'left-0.5'}`}
@@ -497,7 +497,7 @@ export function ServerModals() {
               </span>
             </button>
             <div>
-              <label className="mb-1 block text-xs font-bold uppercase text-[#b5bac1]">
+              <label className="mb-1 block text-xs font-bold uppercase text-[var(--nx-text-muted)]">
                 Channel Name
               </label>
               <input
@@ -506,11 +506,11 @@ export function ServerModals() {
                 value={nameInput}
                 onChange={(e) => setNameInput(e.target.value)}
                 placeholder={channelType === 'text' ? 'clips' : 'Ranked 60FPS'}
-                className="w-full rounded-lg bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
+                className="w-full rounded-lg bg-[var(--nx-bg-rail)] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[var(--nx-accent)]"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-bold uppercase text-[#b5bac1]">
+              <label className="mb-1 block text-xs font-bold uppercase text-[var(--nx-text-muted)]">
                 Topic (optional)
               </label>
               <input
@@ -518,18 +518,18 @@ export function ServerModals() {
                 value={topicInput}
                 onChange={(e) => setTopicInput(e.target.value)}
                 placeholder="What's this channel for?"
-                className="w-full rounded-lg bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
+                className="w-full rounded-lg bg-[var(--nx-bg-rail)] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[var(--nx-accent)]"
               />
             </div>
             {channelType === 'text' && (
               <div>
-                <label className="mb-1 block text-xs font-bold uppercase text-[#b5bac1]">
+                <label className="mb-1 block text-xs font-bold uppercase text-[var(--nx-text-muted)]">
                   Slowmode
                 </label>
                 <select
                   value={createSlowmode}
                   onChange={(e) => setCreateSlowmode(Number(e.target.value))}
-                  className="w-full rounded-lg bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
+                  className="w-full rounded-lg bg-[var(--nx-bg-rail)] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[var(--nx-accent)]"
                 >
                   {SLOWMODE_OPTIONS.map((o) => (
                     <option key={o.value} value={o.value}>
@@ -541,13 +541,13 @@ export function ServerModals() {
             )}
             {activeCategories.length > 0 && (
               <div>
-                <label className="mb-1 block text-xs font-bold uppercase text-[#b5bac1]">
+                <label className="mb-1 block text-xs font-bold uppercase text-[var(--nx-text-muted)]">
                   Category
                 </label>
                 <select
                   value={channelCategoryId}
                   onChange={(e) => setChannelCategoryId(e.target.value)}
-                  className="w-full rounded-lg bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
+                  className="w-full rounded-lg bg-[var(--nx-bg-rail)] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[var(--nx-accent)]"
                 >
                   <option value="">No category</option>
                   {activeCategories.map((cat) => (
@@ -561,7 +561,7 @@ export function ServerModals() {
             <button
               type="submit"
               disabled={submitting}
-              className="w-full rounded-lg bg-[#5865f2] py-2.5 text-sm font-semibold text-white hover:bg-[#4752c4] cursor-pointer"
+              className="w-full rounded-lg bg-[var(--nx-accent)] py-2.5 text-sm font-semibold text-white hover:bg-[var(--nx-accent-hover)] cursor-pointer"
             >
               Create Channel
             </button>
@@ -571,7 +571,7 @@ export function ServerModals() {
         {activeModal === 'createCategory' && (
           <form onSubmit={(e) => void handleCreateCategory(e)} className="space-y-4">
             <div>
-              <label className="mb-1 block text-xs font-bold uppercase text-[#b5bac1]">
+              <label className="mb-1 block text-xs font-bold uppercase text-[var(--nx-text-muted)]">
                 Category Name
               </label>
               <input
@@ -580,9 +580,9 @@ export function ServerModals() {
                 value={categoryInput}
                 onChange={(e) => setCategoryInput(e.target.value)}
                 placeholder="e.g. Game Night"
-                className="w-full rounded-lg bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
+                className="w-full rounded-lg bg-[var(--nx-bg-rail)] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[var(--nx-accent)]"
               />
-              <p className="mt-1.5 text-xs text-[#949ba4]">
+              <p className="mt-1.5 text-xs text-[var(--nx-text-faint)]">
                 Channels you move into this category will be grouped under it in the sidebar.
                 Deleting a category keeps its channels (they become uncategorized).
               </p>
@@ -590,7 +590,7 @@ export function ServerModals() {
             <button
               type="submit"
               disabled={submitting}
-              className="w-full rounded-lg bg-[#5865f2] py-2.5 text-sm font-semibold text-white hover:bg-[#4752c4] cursor-pointer"
+              className="w-full rounded-lg bg-[var(--nx-accent)] py-2.5 text-sm font-semibold text-white hover:bg-[var(--nx-accent-hover)] cursor-pointer"
             >
               Create Category
             </button>
@@ -600,7 +600,7 @@ export function ServerModals() {
         {activeModal === 'channelSettings' && settingsChannel && (
           <form onSubmit={(e) => void handleSaveChannelSettings(e)} className="space-y-4">
             <div>
-              <label className="mb-1 block text-xs font-bold uppercase text-[#b5bac1]">
+              <label className="mb-1 block text-xs font-bold uppercase text-[var(--nx-text-muted)]">
                 Channel Name
               </label>
               <input
@@ -608,28 +608,28 @@ export function ServerModals() {
                 required
                 value={settingsName}
                 onChange={(e) => setSettingsName(e.target.value)}
-                className="w-full rounded-lg bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
+                className="w-full rounded-lg bg-[var(--nx-bg-rail)] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[var(--nx-accent)]"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-bold uppercase text-[#b5bac1]">
+              <label className="mb-1 block text-xs font-bold uppercase text-[var(--nx-text-muted)]">
                 Topic
               </label>
               <input
                 type="text"
                 value={settingsTopic}
                 onChange={(e) => setSettingsTopic(e.target.value)}
-                className="w-full rounded-lg bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
+                className="w-full rounded-lg bg-[var(--nx-bg-rail)] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[var(--nx-accent)]"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-bold uppercase text-[#b5bac1]">
+              <label className="mb-1 block text-xs font-bold uppercase text-[var(--nx-text-muted)]">
                 Category
               </label>
               <select
                 value={settingsCategoryId}
                 onChange={(e) => setSettingsCategoryId(e.target.value)}
-                className="w-full rounded-lg bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
+                className="w-full rounded-lg bg-[var(--nx-bg-rail)] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[var(--nx-accent)]"
               >
                 <option value="">No category</option>
                 {activeCategories.map((cat) => (
@@ -641,13 +641,13 @@ export function ServerModals() {
             </div>
             {settingsChannel.type === 'text' && (
               <div>
-                <label className="mb-1 block text-xs font-bold uppercase text-[#b5bac1]">
+                <label className="mb-1 block text-xs font-bold uppercase text-[var(--nx-text-muted)]">
                   Slowmode
                 </label>
                 <select
                   value={settingsSlowmode}
                   onChange={(e) => setSettingsSlowmode(Number(e.target.value))}
-                  className="w-full rounded-lg bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
+                  className="w-full rounded-lg bg-[var(--nx-bg-rail)] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[var(--nx-accent)]"
                 >
                   {SLOWMODE_OPTIONS.map((o) => (
                     <option key={o.value} value={o.value}>
@@ -655,7 +655,7 @@ export function ServerModals() {
                     </option>
                   ))}
                 </select>
-                <p className="mt-1.5 text-xs text-[#949ba4]">
+                <p className="mt-1.5 text-xs text-[var(--nx-text-faint)]">
                   Members must wait this long between messages. The server owner is exempt.
                 </p>
               </div>
@@ -666,8 +666,8 @@ export function ServerModals() {
                 onClick={() => setSettingsIsStage((v) => !v)}
                 className={`flex w-full items-center justify-between rounded-lg border px-3 py-2.5 text-sm cursor-pointer ${
                   settingsIsStage
-                    ? 'border-[#5865f2] bg-[#5865f2]/20 text-white'
-                    : 'border-white/10 bg-[#1e1f22] text-[#b5bac1]'
+                    ? 'border-[var(--nx-accent)] bg-[var(--nx-accent)]/20 text-white'
+                    : 'border-white/10 bg-[var(--nx-bg-rail)] text-[var(--nx-text-muted)]'
                 }`}
               >
                 <span className="text-left">
@@ -677,7 +677,7 @@ export function ServerModals() {
                   </span>
                 </span>
                 <span
-                  className={`relative h-5 w-9 shrink-0 rounded-full transition ${settingsIsStage ? 'bg-[#5865f2]' : 'bg-white/15'}`}
+                  className={`relative h-5 w-9 shrink-0 rounded-full transition ${settingsIsStage ? 'bg-[var(--nx-accent)]' : 'bg-white/15'}`}
                 >
                   <span
                     className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${settingsIsStage ? 'left-[18px]' : 'left-0.5'}`}
@@ -690,8 +690,8 @@ export function ServerModals() {
               onClick={() => setSettingsIsLocked((v) => !v)}
               className={`flex w-full items-center justify-between rounded-lg border px-3 py-2.5 text-sm cursor-pointer ${
                 settingsIsLocked
-                  ? 'border-[#f0b232] bg-[#f0b232]/15 text-white'
-                  : 'border-white/10 bg-[#1e1f22] text-[#b5bac1]'
+                  ? 'border-[var(--nx-amber)] bg-[var(--nx-amber)]/15 text-white'
+                  : 'border-white/10 bg-[var(--nx-bg-rail)] text-[var(--nx-text-muted)]'
               }`}
             >
               <span className="text-left">
@@ -702,7 +702,7 @@ export function ServerModals() {
                 </span>
               </span>
               <span
-                className={`relative h-5 w-9 shrink-0 rounded-full transition ${settingsIsLocked ? 'bg-[#f0b232]' : 'bg-white/15'}`}
+                className={`relative h-5 w-9 shrink-0 rounded-full transition ${settingsIsLocked ? 'bg-[var(--nx-amber)]' : 'bg-white/15'}`}
               >
                 <span
                   className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${settingsIsLocked ? 'left-[18px]' : 'left-0.5'}`}
@@ -710,8 +710,8 @@ export function ServerModals() {
               </span>
             </button>
             <div className="space-y-2 border-t border-white/10 pt-4">
-              <div className="text-xs font-bold uppercase text-[#b5bac1]">Channel Permissions</div>
-              <p className="text-xs text-[#949ba4]">
+              <div className="text-xs font-bold uppercase text-[var(--nx-text-muted)]">Channel Permissions</div>
+              <p className="text-xs text-[var(--nx-text-faint)]">
                 Per-role overrides for this channel. An explicit allow beats a deny. Changes apply immediately.
               </p>
               {(settingsChannel.type === 'text'
@@ -735,7 +735,7 @@ export function ServerModals() {
                       const current = ov ? (ov.allowed ? 'allow' : 'deny') : 'inherit';
                       return (
                         <div key={role.id} className="flex items-center justify-between gap-2">
-                          <span className="flex min-w-0 items-center gap-1.5 text-xs text-[#dbdee1]">
+                          <span className="flex min-w-0 items-center gap-1.5 text-xs text-[var(--nx-text-body)]">
                             <span
                               className="h-2.5 w-2.5 shrink-0 rounded-full"
                               style={{ backgroundColor: role.color }}
@@ -745,7 +745,7 @@ export function ServerModals() {
                               {role.isDefault ? ' (everyone)' : ''}
                             </span>
                           </span>
-                          <span className="flex shrink-0 rounded-lg bg-[#1e1f22] p-0.5 text-[11px] font-medium">
+                          <span className="flex shrink-0 rounded-lg bg-[var(--nx-bg-rail)] p-0.5 text-[11px] font-medium">
                             {(['inherit', 'allow', 'deny'] as const).map((v) => (
                               <button
                                 key={v}
@@ -754,11 +754,11 @@ export function ServerModals() {
                                 className={`rounded-md px-2 py-1 capitalize cursor-pointer ${
                                   current === v
                                     ? v === 'allow'
-                                      ? 'bg-[#23a55a] text-white'
+                                      ? 'bg-[var(--nx-green)] text-white'
                                       : v === 'deny'
-                                        ? 'bg-[#f23f43] text-white'
-                                        : 'bg-[#5865f2] text-white'
-                                    : 'text-[#949ba4] hover:text-white'
+                                        ? 'bg-[var(--nx-red)] text-white'
+                                        : 'bg-[var(--nx-accent)] text-white'
+                                    : 'text-[var(--nx-text-faint)] hover:text-white'
                                 }`}
                               >
                                 {v}
@@ -775,7 +775,7 @@ export function ServerModals() {
             <button
               type="submit"
               disabled={submitting}
-              className="w-full rounded-lg bg-[#5865f2] py-2.5 text-sm font-semibold text-white hover:bg-[#4752c4] cursor-pointer"
+              className="w-full rounded-lg bg-[var(--nx-accent)] py-2.5 text-sm font-semibold text-white hover:bg-[var(--nx-accent-hover)] cursor-pointer"
             >
               Save Changes
             </button>
@@ -789,7 +789,7 @@ export function ServerModals() {
                   setConfirmDeleteChannel(true);
                 }
               }}
-              className="w-full rounded-lg bg-[#f23f43]/15 py-2.5 text-sm font-semibold text-[#f23f43] hover:bg-[#f23f43] hover:text-white cursor-pointer"
+              className="w-full rounded-lg bg-[var(--nx-red)]/15 py-2.5 text-sm font-semibold text-[var(--nx-red)] hover:bg-[var(--nx-red)] hover:text-white cursor-pointer"
             >
               {confirmDeleteChannel ? 'Click Again to Delete Channel' : 'Delete Channel'}
             </button>
@@ -798,14 +798,14 @@ export function ServerModals() {
 
         {activeModal === 'serverSettings' && activeServerDetail && (
           <div className="space-y-5">
-            <p className="text-xs text-[#949ba4]">
+            <p className="text-xs text-[var(--nx-text-faint)]">
               Roles decide what members can do. The server owner always has every permission. The
               default Everyone role applies to all members — edit it to lock the whole server down,
               or grant exceptions with custom roles.
             </p>
 
-            <form onSubmit={(e) => void handleCreateRole(e)} className="space-y-3 rounded-xl bg-[#1e1f22] p-3.5">
-              <div className="text-xs font-bold uppercase text-[#b5bac1]">Create Role</div>
+            <form onSubmit={(e) => void handleCreateRole(e)} className="space-y-3 rounded-xl bg-[var(--nx-bg-rail)] p-3.5">
+              <div className="text-xs font-bold uppercase text-[var(--nx-text-muted)]">Create Role</div>
               <div className="flex gap-2">
                 <input
                   type="text"
@@ -813,7 +813,7 @@ export function ServerModals() {
                   value={newRoleName}
                   onChange={(e) => setNewRoleName(e.target.value)}
                   placeholder="Role name (e.g. Moderator)"
-                  className="min-w-0 flex-1 rounded-lg bg-[#111214] px-3 py-2 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
+                  className="min-w-0 flex-1 rounded-lg bg-[var(--nx-bg-deep)] px-3 py-2 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[var(--nx-accent)]"
                 />
                 <input
                   type="color"
@@ -825,14 +825,14 @@ export function ServerModals() {
               </div>
               <div className="grid grid-cols-2 gap-1.5">
                 {PERMISSION_OPTIONS.map((o) => (
-                  <label key={o.bit} className="flex cursor-pointer items-center gap-2 text-xs text-[#dbdee1]">
+                  <label key={o.bit} className="flex cursor-pointer items-center gap-2 text-xs text-[var(--nx-text-body)]">
                     <input
                       type="checkbox"
                       checked={(newRolePerms & o.bit) !== 0}
                       onChange={(e) =>
                         setNewRolePerms((p) => (e.target.checked ? p | o.bit : p & ~o.bit))
                       }
-                      className="accent-[#5865f2]"
+                      className="accent-[var(--nx-accent)]"
                     />
                     {o.label}
                   </label>
@@ -841,7 +841,7 @@ export function ServerModals() {
               <button
                 type="submit"
                 disabled={submitting}
-                className="rounded-lg bg-[#5865f2] px-3.5 py-2 text-sm font-semibold text-white hover:bg-[#4752c4] disabled:opacity-50 cursor-pointer"
+                className="rounded-lg bg-[var(--nx-accent)] px-3.5 py-2 text-sm font-semibold text-white hover:bg-[var(--nx-accent-hover)] disabled:opacity-50 cursor-pointer"
               >
                 Create Role
               </button>
@@ -856,7 +856,7 @@ export function ServerModals() {
               const setDraft = (patch: Partial<typeof draft>) =>
                 setRoleDrafts((prev) => ({ ...prev, [role.id]: { ...draft, ...patch } }));
               return (
-                <div key={role.id} className="space-y-2.5 rounded-xl bg-[#1e1f22] p-3.5">
+                <div key={role.id} className="space-y-2.5 rounded-xl bg-[var(--nx-bg-rail)] p-3.5">
                   <div className="flex items-center gap-2">
                     <input
                       type="color"
@@ -869,10 +869,10 @@ export function ServerModals() {
                       type="text"
                       value={draft.name}
                       onChange={(e) => setDraft({ name: e.target.value })}
-                      className="min-w-0 flex-1 rounded-lg bg-[#111214] px-3 py-2 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
+                      className="min-w-0 flex-1 rounded-lg bg-[var(--nx-bg-deep)] px-3 py-2 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[var(--nx-accent)]"
                     />
                     {role.isDefault && (
-                      <span className="shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold uppercase text-[#b5bac1]">
+                      <span className="shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold uppercase text-[var(--nx-text-muted)]">
                         Everyone
                       </span>
                     )}
@@ -881,7 +881,7 @@ export function ServerModals() {
                     {PERMISSION_OPTIONS.map((o) => (
                       <label
                         key={o.bit}
-                        className="flex cursor-pointer items-center gap-2 text-xs text-[#dbdee1]"
+                        className="flex cursor-pointer items-center gap-2 text-xs text-[var(--nx-text-body)]"
                         title={o.hint}
                       >
                         <input
@@ -894,7 +894,7 @@ export function ServerModals() {
                                 : draft.permissions & ~o.bit
                             })
                           }
-                          className="accent-[#5865f2]"
+                          className="accent-[var(--nx-accent)]"
                         />
                         {o.label}
                       </label>
@@ -905,7 +905,7 @@ export function ServerModals() {
                       type="button"
                       disabled={submitting}
                       onClick={() => void handleSaveRole(role.id)}
-                      className="rounded-lg bg-[#5865f2] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#4752c4] disabled:opacity-50 cursor-pointer"
+                      className="rounded-lg bg-[var(--nx-accent)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--nx-accent-hover)] disabled:opacity-50 cursor-pointer"
                     >
                       Save Role
                     </button>
@@ -915,7 +915,7 @@ export function ServerModals() {
                           type="button"
                           disabled={submitting}
                           onClick={() => void handleDeleteRole(role.id)}
-                          className="rounded-lg bg-[#f23f43] px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                          className="rounded-lg bg-[var(--nx-red)] px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
                         >
                           Click Again to Delete
                         </button>
@@ -924,7 +924,7 @@ export function ServerModals() {
                           type="button"
                           disabled={submitting}
                           onClick={() => setConfirmDeleteRoleId(role.id)}
-                          className="rounded-lg bg-white/5 px-3.5 py-1.5 text-xs font-semibold text-[#f23f43] hover:bg-[#f23f43]/15 cursor-pointer"
+                          className="rounded-lg bg-white/5 px-3.5 py-1.5 text-xs font-semibold text-[var(--nx-red)] hover:bg-[var(--nx-red)]/15 cursor-pointer"
                         >
                           Delete Role
                         </button>
@@ -935,14 +935,14 @@ export function ServerModals() {
             })}
 
             <div className="space-y-2">
-              <div className="text-xs font-bold uppercase text-[#b5bac1]">Members</div>
+              <div className="text-xs font-bold uppercase text-[var(--nx-text-muted)]">Members</div>
               {activeServerDetail.members.map((m) => {
                 const isOwner = m.id === activeServerDetail.server.ownerId;
                 const assigned = activeServerDetail.memberRoles?.[m.id] ?? [];
                 return (
                   <div
                     key={m.id}
-                    className="flex flex-wrap items-center gap-1.5 rounded-lg bg-[#1e1f22] px-3 py-2"
+                    className="flex flex-wrap items-center gap-1.5 rounded-lg bg-[var(--nx-bg-rail)] px-3 py-2"
                   >
                     <span
                       className="h-2.5 w-2.5 shrink-0 rounded-full"
@@ -950,7 +950,7 @@ export function ServerModals() {
                     />
                     <span className="text-sm font-medium text-white">{m.displayName}</span>
                     {isOwner ? (
-                      <span className="text-xs text-[#f0b232]">Host — all permissions</span>
+                      <span className="text-xs text-[var(--nx-amber)]">Host — all permissions</span>
                     ) : (
                       <span className="flex flex-wrap gap-1">
                         {(activeServerDetail.roles ?? [])
@@ -963,8 +963,8 @@ export function ServerModals() {
                               title={assigned.includes(r.id) ? `Remove ${r.name}` : `Add ${r.name}`}
                               className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium cursor-pointer ${
                                 assigned.includes(r.id)
-                                  ? 'bg-[#5865f2] text-white'
-                                  : 'bg-white/5 text-[#b5bac1] hover:text-white'
+                                  ? 'bg-[var(--nx-accent)] text-white'
+                                  : 'bg-white/5 text-[var(--nx-text-muted)] hover:text-white'
                               }`}
                             >
                               <span
@@ -985,14 +985,14 @@ export function ServerModals() {
 
         {activeModal === 'invite' && currentServer && (
           <div className="space-y-4">
-            <div className="rounded-xl bg-[#1e1f22] p-3.5">
+            <div className="rounded-xl bg-[var(--nx-bg-rail)] p-3.5">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold uppercase text-[#949ba4]">Server Invite Code</span>
+                <span className="text-xs font-bold uppercase text-[var(--nx-text-faint)]">Server Invite Code</span>
                 {currentServer.ownerId === user?.id && (
                   <button
                     type="button"
                     onClick={() => void handleRegenerateInvite()}
-                    className="inline-flex items-center gap-1 text-xs text-[#00a8fc] hover:underline cursor-pointer"
+                    className="inline-flex items-center gap-1 text-xs text-[var(--nx-link)] hover:underline cursor-pointer"
                   >
                     <RefreshCw className="h-3 w-3" /> New Code
                   </button>
@@ -1005,7 +1005,7 @@ export function ServerModals() {
                 <button
                   type="button"
                   onClick={() => copyValue(currentServer.inviteCode)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#5865f2] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#4752c4] cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--nx-accent)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--nx-accent-hover)] cursor-pointer"
                 >
                   {copied === currentServer.inviteCode ? (
                     <>
@@ -1022,7 +1022,7 @@ export function ServerModals() {
 
             {serverNetworkInfo && (
               <div className="space-y-2">
-                <div className="text-xs font-bold uppercase text-[#949ba4]">
+                <div className="text-xs font-bold uppercase text-[var(--nx-text-faint)]">
                   One-Click Friend Invite Links
                 </div>
                 {serverNetworkInfo.urls
@@ -1034,18 +1034,18 @@ export function ServerModals() {
                         key={u.url}
                         className={`flex items-center justify-between rounded-lg px-3 py-2 text-xs ${
                           u.kind === 'tunnel'
-                            ? 'border border-[#23a55a]/40 bg-[#23a55a]/10'
-                            : 'bg-[#1e1f22]'
+                            ? 'border border-[var(--nx-green)]/40 bg-[var(--nx-green)]/10'
+                            : 'bg-[var(--nx-bg-rail)]'
                         }`}
                       >
                         <div className="min-w-0 pr-2">
                           <div className="font-semibold text-white">{u.label}</div>
-                          <div className="truncate font-mono text-[#00a8fc]">{link}</div>
+                          <div className="truncate font-mono text-[var(--nx-link)]">{link}</div>
                         </div>
                         <button
                           type="button"
                           onClick={() => copyValue(link)}
-                          className="shrink-0 rounded bg-[#5865f2] px-2.5 py-1 font-medium text-white hover:bg-[#4752c4] cursor-pointer"
+                          className="shrink-0 rounded bg-[var(--nx-accent)] px-2.5 py-1 font-medium text-white hover:bg-[var(--nx-accent-hover)] cursor-pointer"
                         >
                           {copied === link ? 'Copied' : 'Copy'}
                         </button>

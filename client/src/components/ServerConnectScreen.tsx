@@ -134,17 +134,17 @@ export function ServerConnectScreen() {
   }
 
   return (
-    <div className="flex h-full w-full flex-col bg-[#1e1f22] text-[#dbdee1]">
+    <div className="flex h-full w-full flex-col bg-[var(--nx-bg-rail)] text-[var(--nx-text-body)]">
       {isElectron && (
-        <div className="app-drag-region flex h-8 shrink-0 items-center justify-between bg-[#111214] px-4 text-xs font-medium text-[#949ba4]">
+        <div className="app-drag-region flex h-8 shrink-0 items-center justify-between bg-[var(--nx-bg-deep)] px-4 text-xs font-medium text-[var(--nx-text-faint)]">
           <span>Unicorn Desktop</span>
         </div>
       )}
 
       <div className="flex flex-1 items-center justify-center overflow-y-auto p-4">
-        <div className="grid w-full max-w-4xl grid-cols-1 overflow-hidden rounded-2xl border border-white/10 bg-[#2b2d31] shadow-2xl md:grid-cols-5">
+        <div className="grid w-full max-w-4xl grid-cols-1 overflow-hidden rounded-2xl border border-white/10 bg-[var(--nx-bg-sidebar)] shadow-2xl md:grid-cols-5">
           {/* Left Hero Column */}
-          <div className="flex flex-col justify-between bg-gradient-to-br from-[#5865f2] via-[#4752c4] to-[#2c3284] p-7 text-white md:col-span-2">
+          <div className="flex flex-col justify-between bg-gradient-to-br from-[var(--nx-accent)] via-[var(--nx-accent-hover)] to-[#2c3284] p-7 text-white md:col-span-2">
             <div>
               <div className="mb-4 inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold backdrop-blur">
                 <Sparkles className="h-3.5 w-3.5" />
@@ -178,22 +178,22 @@ export function ServerConnectScreen() {
           {/* Right Form Column */}
           <div className="p-7 md:col-span-3">
             {isElectron && (
-              <div className="mb-5 rounded-xl border border-white/10 bg-[#1e1f22] p-3.5">
+              <div className="mb-5 rounded-xl border border-white/10 bg-[var(--nx-bg-rail)] p-3.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-[#949ba4]">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-[var(--nx-text-faint)]">
                     Host Server Connection
                   </span>
                   <div className="flex items-center gap-1.5 text-xs">
                     {serverStatus === 'ok' ? (
-                      <span className="inline-flex items-center gap-1 text-[#23a55a]">
+                      <span className="inline-flex items-center gap-1 text-[var(--nx-green)]">
                         <CheckCircle2 className="h-3.5 w-3.5" /> Online
                       </span>
                     ) : serverStatus === 'error' ? (
-                      <span className="inline-flex items-center gap-1 text-[#f23f43]">
+                      <span className="inline-flex items-center gap-1 text-[var(--nx-red)]">
                         <AlertCircle className="h-3.5 w-3.5" /> Offline
                       </span>
                     ) : (
-                      <span className="text-[#949ba4]">Checking...</span>
+                      <span className="text-[var(--nx-text-faint)]">Checking...</span>
                     )}
                   </div>
                 </div>
@@ -205,13 +205,13 @@ export function ServerConnectScreen() {
                     onChange={(e) => setUrlInput(e.target.value)}
                     onBlur={() => void checkHealth(urlInput)}
                     placeholder="http://127.0.0.1:3001 or friend's IP"
-                    className="flex-1 rounded-lg bg-[#2b2d31] px-3 py-1.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
+                    className="flex-1 rounded-lg bg-[var(--nx-bg-sidebar)] px-3 py-1.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[var(--nx-accent)]"
                   />
                   {!localHosting && (
                     <button
                       type="button"
                       onClick={() => void handleStartLocalServer()}
-                      className="shrink-0 rounded-lg bg-[#23a55a] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1e8e4c] transition cursor-pointer"
+                      className="shrink-0 rounded-lg bg-[var(--nx-green)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--nx-green-hover)] transition cursor-pointer"
                     >
                       Host on This PC
                     </button>
@@ -220,7 +220,7 @@ export function ServerConnectScreen() {
               </div>
             )}
 
-            <div className="mb-5 flex gap-2 rounded-lg bg-[#1e1f22] p-1">
+            <div className="mb-5 flex gap-2 rounded-lg bg-[var(--nx-bg-rail)] p-1">
               <button
                 type="button"
                 onClick={() => {
@@ -228,7 +228,7 @@ export function ServerConnectScreen() {
                   setError(null);
                 }}
                 className={`flex-1 rounded-md py-1.5 text-sm font-semibold transition cursor-pointer ${
-                  mode === 'login' ? 'bg-[#5865f2] text-white' : 'text-[#949ba4] hover:text-white'
+                  mode === 'login' ? 'bg-[var(--nx-accent)] text-white' : 'text-[var(--nx-text-faint)] hover:text-white'
                 }`}
               >
                 Sign In
@@ -241,8 +241,8 @@ export function ServerConnectScreen() {
                 }}
                 className={`flex-1 rounded-md py-1.5 text-sm font-semibold transition cursor-pointer ${
                   mode === 'register'
-                    ? 'bg-[#5865f2] text-white'
-                    : 'text-[#949ba4] hover:text-white'
+                    ? 'bg-[var(--nx-accent)] text-white'
+                    : 'text-[var(--nx-text-faint)] hover:text-white'
                 }`}
               >
                 Create Account
@@ -251,7 +251,7 @@ export function ServerConnectScreen() {
 
             <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
               <div>
-                <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-[#b5bac1]">
+                <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-[var(--nx-text-muted)]">
                   Username
                 </label>
                 <input
@@ -260,13 +260,13 @@ export function ServerConnectScreen() {
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="e.g. paarish"
-                  className="w-full rounded-lg bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
+                  className="w-full rounded-lg bg-[var(--nx-bg-rail)] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[var(--nx-accent)]"
                 />
               </div>
 
               {mode === 'register' && (
                 <div>
-                  <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-[#b5bac1]">
+                  <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-[var(--nx-text-muted)]">
                     Display Name
                   </label>
                   <input
@@ -274,13 +274,13 @@ export function ServerConnectScreen() {
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
                     placeholder="How friends see you"
-                    className="w-full rounded-lg bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
+                    className="w-full rounded-lg bg-[var(--nx-bg-rail)] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[var(--nx-accent)]"
                   />
                 </div>
               )}
 
               <div>
-                <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-[#b5bac1]">
+                <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-[var(--nx-text-muted)]">
                   Password
                 </label>
                 <input
@@ -289,12 +289,12 @@ export function ServerConnectScreen() {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
-                  className="w-full rounded-lg bg-[#1e1f22] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[#5865f2]"
+                  className="w-full rounded-lg bg-[var(--nx-bg-rail)] px-3.5 py-2.5 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-[var(--nx-accent)]"
                 />
               </div>
 
               {error && (
-                <div className="rounded-lg bg-[#f23f43]/15 px-3 py-2 text-xs text-[#ff7b7e] ring-1 ring-[#f23f43]/30">
+                <div className="rounded-lg bg-[var(--nx-red)]/15 px-3 py-2 text-xs text-[var(--nx-red-bright)] ring-1 ring-[var(--nx-red)]/30">
                   {error}
                 </div>
               )}
@@ -302,7 +302,7 @@ export function ServerConnectScreen() {
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full rounded-lg bg-[#5865f2] py-2.5 text-sm font-semibold text-white transition hover:bg-[#4752c4] disabled:opacity-50 cursor-pointer"
+                className="w-full rounded-lg bg-[var(--nx-accent)] py-2.5 text-sm font-semibold text-white transition hover:bg-[var(--nx-accent-hover)] disabled:opacity-50 cursor-pointer"
               >
                 {submitting
                   ? 'Connecting...'
@@ -314,7 +314,7 @@ export function ServerConnectScreen() {
 
             {googleEnabled && (
               <div className="mt-4">
-                <div className="flex items-center gap-3 text-xs text-[#949ba4]">
+                <div className="flex items-center gap-3 text-xs text-[var(--nx-text-faint)]">
                   <span className="h-px flex-1 bg-white/10" />
                   <span>or</span>
                   <span className="h-px flex-1 bg-white/10" />
@@ -322,12 +322,12 @@ export function ServerConnectScreen() {
                 <button
                   type="button"
                   onClick={handleGoogle}
-                  className="mt-3 flex w-full items-center justify-center gap-2.5 rounded-lg bg-white py-2.5 text-sm font-semibold text-[#1e1f22] transition hover:bg-[#e8eaed] cursor-pointer"
+                  className="mt-3 flex w-full items-center justify-center gap-2.5 rounded-lg bg-white py-2.5 text-sm font-semibold text-[var(--nx-bg-rail)] transition hover:bg-[var(--nx-text-body)] cursor-pointer"
                 >
                   <span className="text-base font-bold leading-none text-[#4285F4]">G</span>
                   Continue with Google
                 </button>
-                <p className="mt-2 text-center text-[11px] text-[#80848e]">
+                <p className="mt-2 text-center text-[11px] text-[var(--nx-text-placeholder)]">
                   Sign in with your Google account — no Unicorn password needed
                 </p>
               </div>

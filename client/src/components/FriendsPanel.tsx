@@ -119,10 +119,10 @@ export function FriendsPanel() {
   const list = tab === 'online' ? online : tab === 'all' ? accepted : pending;
 
   return (
-    <div className="flex h-full flex-1 flex-col bg-[#313338]">
-      <header className="flex h-12 shrink-0 items-center gap-4 border-b border-[#1f2023] px-5">
+    <div className="flex h-full flex-1 flex-col bg-[var(--nx-bg-main)]">
+      <header className="flex h-12 shrink-0 items-center gap-4 border-b border-[var(--nx-bg-deep)] px-5">
         <div className="flex items-center gap-2 font-bold text-white">
-          <Users className="h-5 w-5 text-[#949ba4]" />
+          <Users className="h-5 w-5 text-[var(--nx-text-faint)]" />
           <span>Friends</span>
         </div>
 
@@ -143,8 +143,8 @@ export function FriendsPanel() {
               onClick={() => setTab(key)}
               className={`rounded-md px-2.5 py-1 font-medium transition cursor-pointer ${
                 tab === key
-                  ? 'bg-[#404249] text-white'
-                  : 'text-[#b5bac1] hover:bg-[#383a40] hover:text-white'
+                  ? 'bg-[var(--nx-bg-active)] text-white'
+                  : 'text-[var(--nx-text-muted)] hover:bg-[var(--nx-bg-input)] hover:text-white'
               }`}
             >
               {label}
@@ -155,8 +155,8 @@ export function FriendsPanel() {
             onClick={() => setTab('add')}
             className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-semibold transition cursor-pointer ${
               tab === 'add'
-                ? 'bg-[#23a55a]/20 text-[#3ba55d]'
-                : 'bg-[#23a55a] text-white hover:bg-[#1e8e4c]'
+                ? 'bg-[var(--nx-green)]/20 text-[var(--nx-green-bright)]'
+                : 'bg-[var(--nx-green)] text-white hover:bg-[var(--nx-green-hover)]'
             }`}
           >
             <UserPlus className="h-3.5 w-3.5" />
@@ -169,30 +169,30 @@ export function FriendsPanel() {
         {tab === 'blocked' ? (
           <div className="max-w-3xl space-y-2">
             {blockedUsers.length === 0 && (
-              <div className="rounded-xl border border-white/5 bg-[#2b2d31] p-8 text-center text-sm text-[#949ba4]">
+              <div className="rounded-xl border border-white/5 bg-[var(--nx-bg-sidebar)] p-8 text-center text-sm text-[var(--nx-text-faint)]">
                 No blocked users. Blocked people cannot send you friend requests, DMs, or calls.
               </div>
             )}
             {blockedUsers.map((blocked) => (
               <div
                 key={blocked.id}
-                className="flex items-center justify-between rounded-xl border border-white/5 bg-[#2b2d31]/60 px-4 py-3 hover:bg-[#383a40]"
+                className="flex items-center justify-between rounded-xl border border-white/5 bg-[var(--nx-bg-sidebar)]/60 px-4 py-3 hover:bg-[var(--nx-bg-input)]"
               >
                 <div className="flex items-center gap-3">
                   <Avatar user={blocked} size="md" />
                   <div>
                     <div className="text-sm font-semibold text-white">
                       {blocked.displayName}{' '}
-                      <span className="text-xs font-normal text-[#949ba4]">@{blocked.username}</span>
+                      <span className="text-xs font-normal text-[var(--nx-text-faint)]">@{blocked.username}</span>
                     </div>
-                    <div className="text-xs text-[#949ba4]">Blocked</div>
+                    <div className="text-xs text-[var(--nx-text-faint)]">Blocked</div>
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => void handleUnblockUser(blocked.id)}
                   title="Unblock"
-                  className="rounded-full bg-[#232428] px-3 py-1.5 text-xs font-semibold text-[#b5bac1] hover:text-white cursor-pointer"
+                  className="rounded-full bg-[var(--nx-bg-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--nx-text-muted)] hover:text-white cursor-pointer"
                 >
                   Unblock
                 </button>
@@ -202,7 +202,7 @@ export function FriendsPanel() {
         ) : tab === 'add' ? (
           <div className="max-w-lg">
             <h3 className="text-base font-bold uppercase tracking-wide text-white">Add Friend</h3>
-            <p className="mt-1 text-sm text-[#949ba4]">
+            <p className="mt-1 text-sm text-[var(--nx-text-faint)]">
               Enter a friend&apos;s username or display name registered on this Unicorn server.
             </p>
             <form onSubmit={(e) => void handleAddFriend(e)} className="mt-4 flex gap-2">
@@ -211,12 +211,12 @@ export function FriendsPanel() {
                 value={friendUsername}
                 onChange={(e) => setFriendUsername(e.target.value)}
                 placeholder="Enter a username (e.g. alex)"
-                className="flex-1 rounded-xl border border-white/10 bg-[#1e1f22] px-4 py-2.5 text-sm text-white outline-none focus:border-[#5865f2]"
+                className="flex-1 rounded-xl border border-white/10 bg-[var(--nx-bg-rail)] px-4 py-2.5 text-sm text-white outline-none focus:border-[var(--nx-accent)]"
               />
               <button
                 type="submit"
                 disabled={submitting || !friendUsername.trim()}
-                className="rounded-xl bg-[#5865f2] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#4752c4] disabled:opacity-50 cursor-pointer"
+                className="rounded-xl bg-[var(--nx-accent)] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[var(--nx-accent-hover)] disabled:opacity-50 cursor-pointer"
               >
                 Send Request
               </button>
@@ -225,7 +225,7 @@ export function FriendsPanel() {
         ) : (
           <div className="max-w-3xl space-y-2">
             {list.length === 0 && (
-              <div className="rounded-xl border border-white/5 bg-[#2b2d31] p-8 text-center text-sm text-[#949ba4]">
+              <div className="rounded-xl border border-white/5 bg-[var(--nx-bg-sidebar)] p-8 text-center text-sm text-[var(--nx-text-faint)]">
                 {tab === 'online'
                   ? 'No friends are online right now.'
                   : tab === 'pending'
@@ -237,7 +237,7 @@ export function FriendsPanel() {
             {list.map((entry) => (
               <div
                 key={entry.id}
-                className="flex items-center justify-between rounded-xl border border-white/5 bg-[#2b2d31]/60 px-4 py-3 hover:bg-[#383a40]"
+                className="flex items-center justify-between rounded-xl border border-white/5 bg-[var(--nx-bg-sidebar)]/60 px-4 py-3 hover:bg-[var(--nx-bg-input)]"
                 onContextMenu={(e) => {
                   e.preventDefault();
                   openUserContextMenu(entry.user.id, e.clientX, e.clientY);
@@ -252,11 +252,11 @@ export function FriendsPanel() {
                   <div>
                     <div className="text-sm font-semibold text-white">
                       {entry.user.displayName}{' '}
-                      <span className="text-xs font-normal text-[#949ba4]">
+                      <span className="text-xs font-normal text-[var(--nx-text-faint)]">
                         @{entry.user.username}
                       </span>
                     </div>
-                    <div className="text-xs text-[#949ba4]">
+                    <div className="text-xs text-[var(--nx-text-faint)]">
                       {entry.status === 'pending_incoming'
                         ? 'Incoming Friend Request'
                         : entry.status === 'pending_outgoing'
@@ -273,7 +273,7 @@ export function FriendsPanel() {
                         type="button"
                         onClick={() => void handleOpenDm(entry.user.id, false)}
                         title="Direct Message"
-                        className="rounded-full bg-[#232428] p-2 text-[#b5bac1] hover:text-white cursor-pointer"
+                        className="rounded-full bg-[var(--nx-bg-elevated)] p-2 text-[var(--nx-text-muted)] hover:text-white cursor-pointer"
                       >
                         <MessageSquare className="h-4 w-4" />
                       </button>
@@ -281,7 +281,7 @@ export function FriendsPanel() {
                         type="button"
                         onClick={() => void handleOpenDm(entry.user.id, true)}
                         title="Start 1-on-1 Voice & Stream Call"
-                        className="rounded-full bg-[#232428] p-2 text-[#23a55a] hover:bg-[#23a55a] hover:text-white cursor-pointer"
+                        className="rounded-full bg-[var(--nx-bg-elevated)] p-2 text-[var(--nx-green)] hover:bg-[var(--nx-green)] hover:text-white cursor-pointer"
                       >
                         <PhoneCall className="h-4 w-4" />
                       </button>
@@ -293,8 +293,8 @@ export function FriendsPanel() {
                         title="Remove Friend"
                         className={`rounded-full p-2 cursor-pointer ${
                           confirmKey === `${entry.id}:remove`
-                            ? 'bg-[#f23f43] text-white'
-                            : 'bg-[#232428] text-[#b5bac1] hover:text-[#f23f43]'
+                            ? 'bg-[var(--nx-red)] text-white'
+                            : 'bg-[var(--nx-bg-elevated)] text-[var(--nx-text-muted)] hover:text-[var(--nx-red)]'
                         }`}
                       >
                         {confirmKey === `${entry.id}:remove` ? (
@@ -311,8 +311,8 @@ export function FriendsPanel() {
                         title="Block User"
                         className={`rounded-full p-2 cursor-pointer ${
                           confirmKey === `${entry.id}:block`
-                            ? 'bg-[#f23f43] text-white'
-                            : 'bg-[#232428] text-[#b5bac1] hover:text-[#f23f43]'
+                            ? 'bg-[var(--nx-red)] text-white'
+                            : 'bg-[var(--nx-bg-elevated)] text-[var(--nx-text-muted)] hover:text-[var(--nx-red)]'
                         }`}
                       >
                         {confirmKey === `${entry.id}:block` ? (
@@ -328,7 +328,7 @@ export function FriendsPanel() {
                         type="button"
                         onClick={() => void handleRespond(entry.id, true)}
                         title="Accept"
-                        className="rounded-full bg-[#23a55a]/20 p-2 text-[#23a55a] hover:bg-[#23a55a] hover:text-white cursor-pointer"
+                        className="rounded-full bg-[var(--nx-green)]/20 p-2 text-[var(--nx-green)] hover:bg-[var(--nx-green)] hover:text-white cursor-pointer"
                       >
                         <Check className="h-4 w-4" />
                       </button>
@@ -336,7 +336,7 @@ export function FriendsPanel() {
                         type="button"
                         onClick={() => void handleRespond(entry.id, false)}
                         title="Decline"
-                        className="rounded-full bg-[#f23f43]/20 p-2 text-[#f23f43] hover:bg-[#f23f43] hover:text-white cursor-pointer"
+                        className="rounded-full bg-[var(--nx-red)]/20 p-2 text-[var(--nx-red)] hover:bg-[var(--nx-red)] hover:text-white cursor-pointer"
                       >
                         <X className="h-4 w-4" />
                       </button>
@@ -346,7 +346,7 @@ export function FriendsPanel() {
                       type="button"
                       onClick={() => void handleRespond(entry.id, false)}
                       title="Cancel Request"
-                      className="rounded-full bg-[#232428] p-2 text-[#949ba4] hover:text-[#f23f43] cursor-pointer"
+                      className="rounded-full bg-[var(--nx-bg-elevated)] p-2 text-[var(--nx-text-faint)] hover:text-[var(--nx-red)] cursor-pointer"
                     >
                       <X className="h-4 w-4" />
                     </button>

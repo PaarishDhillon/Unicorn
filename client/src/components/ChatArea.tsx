@@ -52,7 +52,7 @@ function renderInlineMarkdown(text: string): ReactNode[] {
       parts.push(
         <code
           key={key++}
-          className="rounded bg-[#1e1f22] px-1.5 py-0.5 font-mono text-[13px] text-[#e8eaed]"
+          className="rounded bg-[var(--nx-bg-rail)] px-1.5 py-0.5 font-mono text-[13px] text-[var(--nx-text-body)]"
         >
           {token.slice(1, -1)}
         </code>
@@ -64,7 +64,7 @@ function renderInlineMarkdown(text: string): ReactNode[] {
           href={token}
           target="_blank"
           rel="noreferrer"
-          className="text-[#00a8fc] hover:underline break-all"
+          className="text-[var(--nx-link)] hover:underline break-all"
         >
           {token}
         </a>
@@ -82,14 +82,14 @@ function renderInlineMarkdown(text: string): ReactNode[] {
 function RichMessageContent({ content }: { content: string }) {
   const segments = content.split(/(```[\s\S]*?```)/g);
   return (
-    <div className="space-y-1.5 text-[15px] leading-relaxed text-[#dbdee1] break-words">
+    <div className="space-y-1.5 text-[15px] leading-relaxed text-[var(--nx-text-body)] break-words">
       {segments.map((seg, i) => {
         if (seg.startsWith('```') && seg.endsWith('```')) {
           const inner = seg.slice(3, -3).replace(/^[a-zA-Z0-9_-]+\n/, '');
           return (
             <pre
               key={i}
-              className="overflow-x-auto rounded-lg border border-white/10 bg-[#1e1f22] p-3 font-mono text-[13px] text-[#e8eaed]"
+              className="overflow-x-auto rounded-lg border border-white/10 bg-[var(--nx-bg-rail)] p-3 font-mono text-[13px] text-[var(--nx-text-body)]"
             >
               <code>{inner}</code>
             </pre>
@@ -245,7 +245,7 @@ export function ChatArea() {
 
   return (
     <div
-      className="flex h-full flex-1 flex-col bg-[#313338] min-w-0"
+      className="flex h-full flex-1 flex-col bg-[var(--nx-bg-main)] min-w-0"
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
@@ -253,16 +253,16 @@ export function ChatArea() {
       }}
     >
       {/* Header */}
-      <header className="flex h-12 shrink-0 items-center justify-between border-b border-[#1f2023] px-4">
+      <header className="flex h-12 shrink-0 items-center justify-between border-b border-[var(--nx-bg-deep)] px-4">
         <div className="flex min-w-0 items-center gap-2.5">
           {activeDmThread ? (
             <Avatar user={activeDmThread.peer} size="xs" />
           ) : (
-            <Hash className="h-5 w-5 shrink-0 text-[#80848e]" />
+            <Hash className="h-5 w-5 shrink-0 text-[var(--nx-text-placeholder)]" />
           )}
           <span className="truncate font-bold text-white">{headerTitle}</span>
           {activeChannel?.topic && (
-            <span className="hidden truncate border-l border-white/10 pl-2.5 text-xs text-[#949ba4] md:inline">
+            <span className="hidden truncate border-l border-white/10 pl-2.5 text-xs text-[var(--nx-text-faint)] md:inline">
               {activeChannel.topic}
             </span>
           )}
@@ -273,7 +273,7 @@ export function ChatArea() {
             <button
               type="button"
               onClick={() => setShowVoiceStage(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#23a55a]/20 px-2.5 py-1 text-xs font-semibold text-[#3ba55d] hover:bg-[#23a55a]/30 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--nx-green)]/20 px-2.5 py-1 text-xs font-semibold text-[var(--nx-green-bright)] hover:bg-[var(--nx-green)]/30 cursor-pointer"
             >
               <MonitorUp className="h-3.5 w-3.5" />
               View Voice / Stream
@@ -286,7 +286,7 @@ export function ChatArea() {
                 startDirectCall(activeDmThread.peer.id, activeDmThread.channelId)
               }
               title="Start Voice & Stream Call"
-              className="rounded-lg p-1.5 text-[#b5bac1] hover:bg-white/10 hover:text-white cursor-pointer"
+              className="rounded-lg p-1.5 text-[var(--nx-text-muted)] hover:bg-white/10 hover:text-white cursor-pointer"
             >
               <PhoneCall className="h-4 w-4" />
             </button>
@@ -297,7 +297,7 @@ export function ChatArea() {
               onClick={toggleMemberList}
               title="Toggle Member List"
               className={`rounded-lg p-1.5 transition cursor-pointer ${
-                showMemberList ? 'text-white bg-white/10' : 'text-[#b5bac1] hover:bg-white/10'
+                showMemberList ? 'text-white bg-white/10' : 'text-[var(--nx-text-muted)] hover:bg-white/10'
               }`}
             >
               <Users className="h-4 w-4" />
@@ -310,11 +310,11 @@ export function ChatArea() {
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-1">
         {messages.length === 0 && (
           <div className="py-10 text-center">
-            <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-[#404249] text-white">
+            <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-[var(--nx-bg-active)] text-white">
               <Hash className="h-7 w-7" />
             </div>
             <h3 className="text-lg font-bold text-white">Welcome to #{headerTitle}!</h3>
-            <p className="mt-1 text-sm text-[#949ba4]">
+            <p className="mt-1 text-sm text-[var(--nx-text-faint)]">
               Start the conversation or drop images, videos, and clips directly here.
             </p>
           </div>
@@ -341,14 +341,14 @@ export function ChatArea() {
               }`}
             >
               {/* Hover Action Toolbar */}
-              <div className="absolute -top-3 right-3 hidden items-center gap-0.5 rounded-lg border border-white/10 bg-[#232428] p-0.5 shadow-lg group-hover:flex z-10">
+              <div className="absolute -top-3 right-3 hidden items-center gap-0.5 rounded-lg border border-white/10 bg-[var(--nx-bg-elevated)] p-0.5 shadow-lg group-hover:flex z-10">
                 <button
                   type="button"
                   onClick={() =>
                     setReactionPickerFor(reactionPickerFor === msg.id ? null : msg.id)
                   }
                   title="Add Reaction"
-                  className="rounded p-1.5 text-[#b5bac1] hover:bg-white/10 hover:text-white cursor-pointer"
+                  className="rounded p-1.5 text-[var(--nx-text-muted)] hover:bg-white/10 hover:text-white cursor-pointer"
                 >
                   <SmilePlus className="h-3.5 w-3.5" />
                 </button>
@@ -356,7 +356,7 @@ export function ChatArea() {
                   type="button"
                   onClick={() => setReplyingTo(msg)}
                   title="Reply"
-                  className="rounded p-1.5 text-[#b5bac1] hover:bg-white/10 hover:text-white cursor-pointer"
+                  className="rounded p-1.5 text-[var(--nx-text-muted)] hover:bg-white/10 hover:text-white cursor-pointer"
                 >
                   <Reply className="h-3.5 w-3.5" />
                 </button>
@@ -369,7 +369,7 @@ export function ChatArea() {
                         setEditDraft(msg.content);
                       }}
                       title="Edit"
-                      className="rounded p-1.5 text-[#b5bac1] hover:bg-white/10 hover:text-white cursor-pointer"
+                      className="rounded p-1.5 text-[var(--nx-text-muted)] hover:bg-white/10 hover:text-white cursor-pointer"
                     >
                       <Pencil className="h-3.5 w-3.5" />
                     </button>
@@ -377,7 +377,7 @@ export function ChatArea() {
                       type="button"
                       onClick={() => deleteMessage(msg.id, msg.channelId)}
                       title="Delete"
-                      className="rounded p-1.5 text-[#f23f43] hover:bg-[#f23f43]/15 cursor-pointer"
+                      className="rounded p-1.5 text-[var(--nx-red)] hover:bg-[var(--nx-red)]/15 cursor-pointer"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -386,7 +386,7 @@ export function ChatArea() {
               </div>
 
               {reactionPickerFor === msg.id && (
-                <div className="absolute right-3 top-6 z-20 flex gap-1 rounded-xl border border-white/10 bg-[#1e1f22] p-1.5 shadow-xl">
+                <div className="absolute right-3 top-6 z-20 flex gap-1 rounded-xl border border-white/10 bg-[var(--nx-bg-rail)] p-1.5 shadow-xl">
                   {QUICK_REACTIONS.map((emoji) => (
                     <button
                       key={emoji}
@@ -405,16 +405,16 @@ export function ChatArea() {
 
               {/* Quoted Reply */}
               {msg.replyTo && (
-                <div className="mb-1 flex items-center gap-2 pl-12 text-xs text-[#949ba4]">
+                <div className="mb-1 flex items-center gap-2 pl-12 text-xs text-[var(--nx-text-faint)]">
                   <span className="h-2 w-4 rounded-tl border-l-2 border-t-2 border-[#4e5058]" />
-                  <span className="font-semibold text-[#dbdee1]">{msg.replyTo.authorName}</span>
+                  <span className="font-semibold text-[var(--nx-text-body)]">{msg.replyTo.authorName}</span>
                   <span className="truncate">{msg.replyTo.content}</span>
                 </div>
               )}
 
               <div className="flex items-start gap-3">
                 {isGrouped ? (
-                  <span className="w-9 shrink-0 pt-1 text-center text-[10px] text-transparent group-hover:text-[#949ba4] select-none">
+                  <span className="w-9 shrink-0 pt-1 text-center text-[10px] text-transparent group-hover:text-[var(--nx-text-faint)] select-none">
                     {timeStr}
                   </span>
                 ) : (
@@ -447,7 +447,7 @@ export function ChatArea() {
                       >
                         {msg.author.displayName}
                       </span>
-                      <span className="text-[11px] text-[#949ba4]">{timeStr}</span>
+                      <span className="text-[11px] text-[var(--nx-text-faint)]">{timeStr}</span>
                     </div>
                   )}
 
@@ -462,13 +462,13 @@ export function ChatArea() {
                           if (e.key === 'Escape') setEditingId(null);
                         }}
                         autoFocus
-                        className="w-full rounded-lg bg-[#383a40] px-3 py-1.5 text-sm text-white outline-none ring-1 ring-[#5865f2]"
+                        className="w-full rounded-lg bg-[var(--nx-bg-input)] px-3 py-1.5 text-sm text-white outline-none ring-1 ring-[var(--nx-accent)]"
                       />
-                      <div className="flex gap-2 text-xs text-[#949ba4]">
+                      <div className="flex gap-2 text-xs text-[var(--nx-text-faint)]">
                         <button
                           type="button"
                           onClick={() => handleSaveEdit(msg)}
-                          className="text-[#00a8fc] hover:underline cursor-pointer"
+                          className="text-[var(--nx-link)] hover:underline cursor-pointer"
                         >
                           Save
                         </button>
@@ -486,7 +486,7 @@ export function ChatArea() {
                       <div className="flex items-baseline gap-1.5">
                         <RichMessageContent content={msg.content} />
                         {msg.editedAt && (
-                          <span className="text-[10px] text-[#949ba4]">(edited)</span>
+                          <span className="text-[10px] text-[var(--nx-text-faint)]">(edited)</span>
                         )}
                       </div>
                     )
@@ -524,7 +524,7 @@ export function ChatArea() {
                             href={fullUrl}
                             target="_blank"
                             rel="noreferrer"
-                            className="flex items-center gap-2 rounded-lg border border-white/10 bg-[#2b2d31] px-3 py-2 text-xs text-[#00a8fc] hover:bg-[#35373c]"
+                            className="flex items-center gap-2 rounded-lg border border-white/10 bg-[var(--nx-bg-sidebar)] px-3 py-2 text-xs text-[var(--nx-link)] hover:bg-[var(--nx-bg-hover)]"
                           >
                             <FileText className="h-4 w-4 shrink-0" />
                             <span className="truncate max-w-[200px]">{att.filename}</span>
@@ -546,8 +546,8 @@ export function ChatArea() {
                             onClick={() => toggleReaction(msg.id, msg.channelId, r.emoji)}
                             className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-xs transition cursor-pointer ${
                               reactedBySelf
-                                ? 'border-[#5865f2] bg-[#5865f2]/20 text-white'
-                                : 'border-white/10 bg-[#2b2d31] text-[#b5bac1] hover:border-white/25'
+                                ? 'border-[var(--nx-accent)] bg-[var(--nx-accent)]/20 text-white'
+                                : 'border-white/10 bg-[var(--nx-bg-sidebar)] text-[var(--nx-text-muted)] hover:border-white/25'
                             }`}
                           >
                             <span>{r.emoji}</span>
@@ -568,7 +568,7 @@ export function ChatArea() {
       {/* Composer */}
       <div className="shrink-0 px-4 pb-4">
         {typingUsers.length > 0 && (
-          <div className="mb-1 px-1 text-xs text-[#b5bac1]">
+          <div className="mb-1 px-1 text-xs text-[var(--nx-text-muted)]">
             <span className="font-semibold">
               {typingUsers.map((t) => t.displayName).join(', ')}
             </span>{' '}
@@ -577,7 +577,7 @@ export function ChatArea() {
         )}
 
         {replyingTo && (
-          <div className="flex items-center justify-between rounded-t-xl bg-[#2b2d31] px-3.5 py-2 text-xs text-[#b5bac1]">
+          <div className="flex items-center justify-between rounded-t-xl bg-[var(--nx-bg-sidebar)] px-3.5 py-2 text-xs text-[var(--nx-text-muted)]">
             <span>
               Replying to{' '}
               <strong className="text-white">{replyingTo.author.displayName}</strong>
@@ -585,7 +585,7 @@ export function ChatArea() {
             <button
               type="button"
               onClick={() => setReplyingTo(null)}
-              className="text-[#949ba4] hover:text-white cursor-pointer"
+              className="text-[var(--nx-text-faint)] hover:text-white cursor-pointer"
             >
               <X className="h-4 w-4" />
             </button>
@@ -593,11 +593,11 @@ export function ChatArea() {
         )}
 
         {pendingAttachments.length > 0 && (
-          <div className="flex flex-wrap gap-2 bg-[#2b2d31] px-3.5 py-2 border-b border-white/5">
+          <div className="flex flex-wrap gap-2 bg-[var(--nx-bg-sidebar)] px-3.5 py-2 border-b border-white/5">
             {pendingAttachments.map((att) => (
               <div
                 key={att.id}
-                className="flex items-center gap-2 rounded-lg bg-[#1e1f22] px-2.5 py-1 text-xs text-white"
+                className="flex items-center gap-2 rounded-lg bg-[var(--nx-bg-rail)] px-2.5 py-1 text-xs text-white"
               >
                 <span className="truncate max-w-[160px]">{att.filename}</span>
                 <button
@@ -605,7 +605,7 @@ export function ChatArea() {
                   onClick={() =>
                     setPendingAttachments((list) => list.filter((x) => x.id !== att.id))
                   }
-                  className="text-[#949ba4] hover:text-[#f23f43] cursor-pointer"
+                  className="text-[var(--nx-text-faint)] hover:text-[var(--nx-red)] cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -615,7 +615,7 @@ export function ChatArea() {
         )}
 
         <div
-          className={`flex items-center gap-2 bg-[#383a40] px-3 py-2 ${
+          className={`flex items-center gap-2 bg-[var(--nx-bg-input)] px-3 py-2 ${
             replyingTo || pendingAttachments.length > 0 ? 'rounded-b-xl' : 'rounded-xl'
           }`}
         >
@@ -634,9 +634,9 @@ export function ChatArea() {
             disabled={uploading}
             onClick={() => fileInputRef.current?.click()}
             title="Attach File, Image or Clip (up to 50 MB)"
-            className="rounded-lg p-1.5 text-[#b5bac1] hover:bg-white/10 hover:text-white cursor-pointer"
+            className="rounded-lg p-1.5 text-[var(--nx-text-muted)] hover:bg-white/10 hover:text-white cursor-pointer"
           >
-            <Paperclip className={`h-5 w-5 ${uploading ? 'animate-pulse text-[#5865f2]' : ''}`} />
+            <Paperclip className={`h-5 w-5 ${uploading ? 'animate-pulse text-[var(--nx-accent)]' : ''}`} />
           </button>
 
           <textarea
@@ -660,14 +660,14 @@ export function ChatArea() {
                   ? `Slowmode — wait ${slowmodeRemaining}s`
                   : `Message ${activeDmThread ? `@${activeDmThread.peer.username}` : `#${headerTitle}`}`
             }
-            className="max-h-36 flex-1 resize-none bg-transparent text-[15px] text-white placeholder-[#80848e] outline-none disabled:opacity-60"
+            className="max-h-36 flex-1 resize-none bg-transparent text-[15px] text-white placeholder-[var(--nx-text-placeholder)] outline-none disabled:opacity-60"
           />
 
           <button
             type="button"
             disabled={slowmodeRemaining > 0 || channelLockedForMe}
             onClick={() => void handleSend()}
-            className="rounded-lg bg-[#5865f2] p-2 text-white transition hover:bg-[#4752c4] disabled:opacity-50 cursor-pointer"
+            className="rounded-lg bg-[var(--nx-accent)] p-2 text-white transition hover:bg-[var(--nx-accent-hover)] disabled:opacity-50 cursor-pointer"
             title={
               channelLockedForMe
                 ? 'This channel is locked'

@@ -16,11 +16,11 @@ const SIZE_CLASSES: Record<NonNullable<AvatarProps['size']>, string> = {
 };
 
 const PRESENCE_COLOR: Record<PresenceStatus, string> = {
-  online: 'bg-[#23a55a]',
-  idle: 'bg-[#f0b232]',
-  dnd: 'bg-[#f23f43]',
-  invisible: 'bg-[#80848e]',
-  offline: 'bg-[#80848e]'
+  online: 'bg-[var(--nx-green)]',
+  idle: 'bg-[var(--nx-amber)]',
+  dnd: 'bg-[var(--nx-red)]',
+  invisible: 'bg-[var(--nx-text-placeholder)]',
+  offline: 'bg-[var(--nx-text-placeholder)]'
 };
 
 export function Avatar({
@@ -39,7 +39,7 @@ export function Avatar({
   return (
     <div
       className={`relative inline-flex shrink-0 items-center justify-center rounded-full font-semibold text-white select-none transition-shadow ${SIZE_CLASSES[size]} ${
-        speaking ? 'ring-2 ring-[#23a55a] ring-offset-2 ring-offset-[#2b2d31]' : ''
+        speaking ? 'ring-2 ring-[var(--nx-green)] ring-offset-2 ring-offset-[var(--nx-bg-sidebar)]' : ''
       }`}
       style={{ backgroundColor: user.avatarColor }}
     >
@@ -54,7 +54,7 @@ export function Avatar({
       )}
       {showPresence && (
         <span
-          className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-[#2b2d31] ${PRESENCE_COLOR[user.presence]}`}
+          className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-[var(--nx-bg-sidebar)] ${PRESENCE_COLOR[user.presence]}`}
           title={user.presence}
         />
       )}

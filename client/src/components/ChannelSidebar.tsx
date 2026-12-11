@@ -97,21 +97,21 @@ export function ChannelSidebar() {
           onClick={() => void selectChannel(ch.id)}
           className={`flex flex-1 min-w-0 items-center justify-between rounded-md px-2 py-1.5 text-sm transition cursor-pointer ${
             isActive
-              ? 'bg-[#404249] font-medium text-white'
+              ? 'bg-[var(--nx-bg-active)] font-medium text-white'
               : unread > 0
-                ? 'font-semibold text-white hover:bg-[#35373c]'
-                : 'text-[#949ba4] hover:bg-[#35373c] hover:text-[#dbdee1]'
+                ? 'font-semibold text-white hover:bg-[var(--nx-bg-hover)]'
+                : 'text-[var(--nx-text-faint)] hover:bg-[var(--nx-bg-hover)] hover:text-[var(--nx-text-body)]'
           }`}
         >
           <span className="flex min-w-0 items-center gap-2">
-            <Hash className="h-4 w-4 shrink-0 text-[#80848e]" />
+            <Hash className="h-4 w-4 shrink-0 text-[var(--nx-text-placeholder)]" />
             <span className="truncate">{ch.name}</span>
             {ch.isLocked && (
-              <Lock className="h-3 w-3 shrink-0 text-[#f0b232]" aria-label="Locked" />
+              <Lock className="h-3 w-3 shrink-0 text-[var(--nx-amber)]" aria-label="Locked" />
             )}
           </span>
           {unread > 0 && (
-            <span className="rounded-full bg-[#f23f43] px-1.5 text-[10px] font-bold text-white">
+            <span className="rounded-full bg-[var(--nx-red)] px-1.5 text-[10px] font-bold text-white">
               {unread}
             </span>
           )}
@@ -121,7 +121,7 @@ export function ChannelSidebar() {
             type="button"
             onClick={() => openChannelSettings(ch.id)}
             title="Channel Settings"
-            className="shrink-0 rounded p-1 text-[#949ba4] opacity-0 group-hover:opacity-100 hover:text-white cursor-pointer"
+            className="shrink-0 rounded p-1 text-[var(--nx-text-faint)] opacity-0 group-hover:opacity-100 hover:text-white cursor-pointer"
           >
             <Settings className="h-3.5 w-3.5" />
           </button>
@@ -138,7 +138,7 @@ export function ChannelSidebar() {
         key={ch.id}
         className={
           dragOverChannelId === ch.id
-            ? 'rounded-md bg-[#5865f2]/10 ring-2 ring-[#5865f2]'
+            ? 'rounded-md bg-[var(--nx-accent)]/10 ring-2 ring-[var(--nx-accent)]'
             : undefined
         }
         onDragOver={(e) => {
@@ -164,28 +164,28 @@ export function ChannelSidebar() {
             onClick={() => void joinVoiceChannel(ch)}
             className={`flex flex-1 min-w-0 items-center justify-between rounded-md px-2 py-1.5 text-sm transition cursor-pointer ${
               isJoined
-                ? 'bg-[#404249]/80 font-medium text-[#23a55a]'
-                : 'text-[#949ba4] hover:bg-[#35373c] hover:text-[#dbdee1]'
+                ? 'bg-[var(--nx-bg-active)]/80 font-medium text-[var(--nx-green)]'
+                : 'text-[var(--nx-text-faint)] hover:bg-[var(--nx-bg-hover)] hover:text-[var(--nx-text-body)]'
             }`}
           >
             <span className="flex min-w-0 items-center gap-2">
               {ch.isStage ? (
-                <Radio className="h-4 w-4 shrink-0 text-[#f0b232]" />
+                <Radio className="h-4 w-4 shrink-0 text-[var(--nx-amber)]" />
               ) : (
                 <Volume2 className="h-4 w-4 shrink-0" />
               )}
               <span className="truncate">{ch.name}</span>
               {ch.isStage && (
-                <span className="rounded bg-[#f0b232]/20 px-1 py-px text-[9px] font-bold text-[#f0b232]">
+                <span className="rounded bg-[var(--nx-amber)]/20 px-1 py-px text-[9px] font-bold text-[var(--nx-amber)]">
                   STAGE
                 </span>
               )}
               {ch.isLocked && (
-                <Lock className="h-3 w-3 shrink-0 text-[#f0b232]" aria-label="Locked" />
+                <Lock className="h-3 w-3 shrink-0 text-[var(--nx-amber)]" aria-label="Locked" />
               )}
             </span>
             {participants.length > 0 && (
-              <span className="text-[11px] text-[#949ba4]">{participants.length}</span>
+              <span className="text-[11px] text-[var(--nx-text-faint)]">{participants.length}</span>
             )}
           </button>
           {isServerOwner && (
@@ -193,7 +193,7 @@ export function ChannelSidebar() {
               type="button"
               onClick={() => openChannelSettings(ch.id)}
               title="Channel Settings"
-              className="shrink-0 rounded p-1 text-[#949ba4] opacity-0 group-hover:opacity-100 hover:text-white cursor-pointer"
+              className="shrink-0 rounded p-1 text-[var(--nx-text-faint)] opacity-0 group-hover:opacity-100 hover:text-white cursor-pointer"
             >
               <Settings className="h-3.5 w-3.5" />
             </button>
@@ -225,7 +225,7 @@ export function ChannelSidebar() {
                   openUserContextMenu(p.userId, e.clientX, e.clientY);
                 }}
                 title="Drag to move to another voice channel"
-                className="flex cursor-grab items-center justify-between rounded px-1.5 py-1 text-xs text-[#b5bac1] hover:bg-[#35373c] active:cursor-grabbing"
+                className="flex cursor-grab items-center justify-between rounded px-1.5 py-1 text-xs text-[var(--nx-text-muted)] hover:bg-[var(--nx-bg-hover)] active:cursor-grabbing"
               >
                 <div className="flex min-w-0 items-center gap-2">
                   <Avatar user={p.user} size="xs" showPresence={false} speaking={p.speaking} />
@@ -233,14 +233,14 @@ export function ChannelSidebar() {
                 </div>
                 <div className="flex items-center gap-1">
                   {p.streaming && (
-                    <span className="inline-flex items-center gap-0.5 rounded bg-[#f23f43] px-1.5 py-0.5 text-[9px] font-bold text-white">
+                    <span className="inline-flex items-center gap-0.5 rounded bg-[var(--nx-red)] px-1.5 py-0.5 text-[9px] font-bold text-white">
                       LIVE {p.streamMeta?.fps ?? 60}
                     </span>
                   )}
                   {p.deafened ? (
-                    <HeadphoneOff className="h-3 w-3 text-[#f23f43]" />
+                    <HeadphoneOff className="h-3 w-3 text-[var(--nx-red)]" />
                   ) : p.muted ? (
-                    <MicOff className="h-3 w-3 text-[#f23f43]" />
+                    <MicOff className="h-3 w-3 text-[var(--nx-red)]" />
                   ) : null}
                 </div>
               </div>
@@ -263,10 +263,10 @@ export function ChannelSidebar() {
   }
 
   return (
-    <aside className="flex h-full w-60 shrink-0 flex-col bg-[#2b2d31] select-none">
+    <aside className="flex h-full w-60 shrink-0 flex-col bg-[var(--nx-bg-sidebar)] select-none">
       {/* Header */}
       {viewMode === 'server' && currentServer ? (
-        <div className="flex h-12 shrink-0 items-center justify-between border-b border-[#1f2023] px-4">
+        <div className="flex h-12 shrink-0 items-center justify-between border-b border-[var(--nx-bg-deep)] px-4">
           <h2 className="truncate text-[15px] font-bold text-white">
             {currentServer.server.name}
           </h2>
@@ -275,7 +275,7 @@ export function ChannelSidebar() {
               type="button"
               onClick={() => setActiveModal('invite')}
               title="Invite Friends"
-              className="rounded p-1 text-[#b5bac1] hover:bg-white/10 hover:text-white cursor-pointer"
+              className="rounded p-1 text-[var(--nx-text-muted)] hover:bg-white/10 hover:text-white cursor-pointer"
             >
               <UserPlus className="h-4 w-4" />
             </button>
@@ -284,7 +284,7 @@ export function ChannelSidebar() {
                 type="button"
                 onClick={() => setActiveModal('serverSettings')}
                 title="Server Settings — Roles & Permissions"
-                className="rounded p-1 text-[#b5bac1] hover:bg-white/10 hover:text-white cursor-pointer"
+                className="rounded p-1 text-[var(--nx-text-muted)] hover:bg-white/10 hover:text-white cursor-pointer"
               >
                 <Settings className="h-4 w-4" />
               </button>
@@ -293,14 +293,14 @@ export function ChannelSidebar() {
               type="button"
               onClick={() => openCreateChannel()}
               title="Create Channel"
-              className="rounded p-1 text-[#b5bac1] hover:bg-white/10 hover:text-white cursor-pointer"
+              className="rounded p-1 text-[var(--nx-text-muted)] hover:bg-white/10 hover:text-white cursor-pointer"
             >
               <Plus className="h-4 w-4" />
             </button>
           </div>
         </div>
       ) : (
-        <div className="flex h-12 shrink-0 items-center justify-between border-b border-[#1f2023] px-4">
+        <div className="flex h-12 shrink-0 items-center justify-between border-b border-[var(--nx-bg-deep)] px-4">
           <h2 className="text-[15px] font-bold text-white">Direct Messages</h2>
         </div>
       )}
@@ -317,8 +317,8 @@ export function ChannelSidebar() {
               }}
               className={`flex w-full items-center justify-between rounded-md px-2.5 py-2 text-sm font-medium transition cursor-pointer ${
                 activeTextChannelId === null
-                  ? 'bg-[#404249] text-white'
-                  : 'text-[#949ba4] hover:bg-[#35373c] hover:text-[#dbdee1]'
+                  ? 'bg-[var(--nx-bg-active)] text-white'
+                  : 'text-[var(--nx-text-faint)] hover:bg-[var(--nx-bg-hover)] hover:text-[var(--nx-text-body)]'
               }`}
             >
               <span className="flex items-center gap-2.5">
@@ -326,19 +326,19 @@ export function ChannelSidebar() {
                 Friends
               </span>
               {pendingCount > 0 && (
-                <span className="rounded-full bg-[#f23f43] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                <span className="rounded-full bg-[var(--nx-red)] px-1.5 py-0.5 text-[10px] font-bold text-white">
                   {pendingCount}
                 </span>
               )}
             </button>
 
             <div>
-              <div className="mb-1.5 px-2 text-[11px] font-bold uppercase tracking-wider text-[#949ba4]">
+              <div className="mb-1.5 px-2 text-[11px] font-bold uppercase tracking-wider text-[var(--nx-text-faint)]">
                 Direct Messages
               </div>
               <div className="space-y-0.5">
                 {dmThreads.length === 0 && (
-                  <p className="px-2 py-2 text-xs text-[#80848e]">
+                  <p className="px-2 py-2 text-xs text-[var(--nx-text-placeholder)]">
                     No direct messages yet. Add a friend to start chatting or calling!
                   </p>
                 )}
@@ -356,8 +356,8 @@ export function ChannelSidebar() {
                       }}
                       className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left transition cursor-pointer ${
                         isActive
-                          ? 'bg-[#404249] text-white'
-                          : 'text-[#949ba4] hover:bg-[#35373c] hover:text-[#dbdee1]'
+                          ? 'bg-[var(--nx-bg-active)] text-white'
+                          : 'text-[var(--nx-text-faint)] hover:bg-[var(--nx-bg-hover)] hover:text-[var(--nx-text-body)]'
                       }`}
                     >
                       <div className="flex min-w-0 items-center gap-2.5">
@@ -367,14 +367,14 @@ export function ChannelSidebar() {
                             {thread.peer.displayName}
                           </div>
                           {thread.lastMessagePreview && (
-                            <div className="truncate text-[11px] text-[#80848e]">
+                            <div className="truncate text-[11px] text-[var(--nx-text-placeholder)]">
                               {thread.lastMessagePreview}
                             </div>
                           )}
                         </div>
                       </div>
                       {unread > 0 && (
-                        <span className="ml-1 rounded-full bg-[#f23f43] px-1.5 text-[10px] font-bold text-white">
+                        <span className="ml-1 rounded-full bg-[var(--nx-red)] px-1.5 text-[10px] font-bold text-white">
                           {unread}
                         </span>
                       )}
@@ -406,7 +406,7 @@ export function ChannelSidebar() {
                       onClick={() =>
                         setCollapsedCategories((prev) => ({ ...prev, [cat.id]: !prev[cat.id] }))
                       }
-                      className="flex min-w-0 items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-[#949ba4] hover:text-white cursor-pointer"
+                      className="flex min-w-0 items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-[var(--nx-text-faint)] hover:text-white cursor-pointer"
                     >
                       <ChevronDown
                         className={`h-3.5 w-3.5 shrink-0 transition-transform ${collapsed ? '-rotate-90' : ''}`}
@@ -423,7 +423,7 @@ export function ChannelSidebar() {
                               void handleDeleteCategory(cat.id);
                             }}
                             title="Confirm Delete Category (channels become uncategorized)"
-                            className="rounded bg-[#f23f43] px-1.5 py-0.5 text-[10px] font-bold text-white cursor-pointer"
+                            className="rounded bg-[var(--nx-red)] px-1.5 py-0.5 text-[10px] font-bold text-white cursor-pointer"
                           >
                             Sure?
                           </button>
@@ -432,7 +432,7 @@ export function ChannelSidebar() {
                             type="button"
                             onClick={() => setConfirmDeleteCategoryId(cat.id)}
                             title="Delete Category"
-                            className="rounded p-0.5 text-[#949ba4] hover:text-[#f23f43] cursor-pointer"
+                            className="rounded p-0.5 text-[var(--nx-text-faint)] hover:text-[var(--nx-red)] cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -441,7 +441,7 @@ export function ChannelSidebar() {
                           type="button"
                           onClick={() => openCreateChannel(cat.id)}
                           title="Create Channel in Category"
-                          className="rounded p-0.5 text-[#949ba4] hover:text-white cursor-pointer"
+                          className="rounded p-0.5 text-[var(--nx-text-faint)] hover:text-white cursor-pointer"
                         >
                           <Plus className="h-3.5 w-3.5" />
                         </button>
@@ -462,7 +462,7 @@ export function ChannelSidebar() {
               <button
                 type="button"
                 onClick={() => setActiveModal('createCategory')}
-                className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-[#949ba4] hover:bg-[#35373c] hover:text-white cursor-pointer"
+                className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-[var(--nx-text-faint)] hover:bg-[var(--nx-bg-hover)] hover:text-white cursor-pointer"
               >
                 <Plus className="h-3.5 w-3.5" /> Create Category
               </button>
@@ -472,7 +472,7 @@ export function ChannelSidebar() {
           <>
             {/* Text Channels */}
             <div>
-              <div className="mb-1 flex items-center justify-between px-2 text-[11px] font-bold uppercase tracking-wider text-[#949ba4]">
+              <div className="mb-1 flex items-center justify-between px-2 text-[11px] font-bold uppercase tracking-wider text-[var(--nx-text-faint)]">
                 <span>Text Channels</span>
                 <button
                   type="button"
@@ -487,7 +487,7 @@ export function ChannelSidebar() {
 
             {/* Voice & Stream Channels */}
             <div>
-              <div className="mb-1 flex items-center justify-between px-2 text-[11px] font-bold uppercase tracking-wider text-[#949ba4]">
+              <div className="mb-1 flex items-center justify-between px-2 text-[11px] font-bold uppercase tracking-wider text-[var(--nx-text-faint)]">
                 <span>Voice &amp; Stream</span>
                 <button
                   type="button"
@@ -504,7 +504,7 @@ export function ChannelSidebar() {
               <button
                 type="button"
                 onClick={() => setActiveModal('createCategory')}
-                className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-[#949ba4] hover:bg-[#35373c] hover:text-white cursor-pointer"
+                className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-[var(--nx-text-faint)] hover:bg-[var(--nx-bg-hover)] hover:text-white cursor-pointer"
               >
                 <Plus className="h-3.5 w-3.5" /> Create Category
               </button>
@@ -515,18 +515,18 @@ export function ChannelSidebar() {
 
       {/* Connected Voice & Stream Status Bar */}
       {voiceChannelId && (
-        <div className="border-t border-[#1f2023] bg-[#232428] px-3 py-2.5">
+        <div className="border-t border-[var(--nx-bg-deep)] bg-[var(--nx-bg-elevated)] px-3 py-2.5">
           <div className="flex items-center justify-between gap-2">
             <button
               type="button"
               onClick={() => setShowVoiceStage(true)}
               className="min-w-0 text-left cursor-pointer group"
             >
-              <div className="flex items-center gap-1.5 text-xs font-bold text-[#23a55a]">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--nx-green)]">
                 <Radio className="h-3.5 w-3.5 animate-pulse" />
                 Voice Connected
               </div>
-              <div className="truncate text-[11px] text-[#949ba4] group-hover:underline">
+              <div className="truncate text-[11px] text-[var(--nx-text-faint)] group-hover:underline">
                 {voiceChannelName}
               </div>
             </button>
@@ -542,8 +542,8 @@ export function ChannelSidebar() {
                 }
                 className={`rounded-md p-1.5 transition cursor-pointer ${
                   isStreaming
-                    ? 'bg-[#23a55a] text-white hover:bg-[#1e8e4c]'
-                    : 'bg-[#313338] text-[#dbdee1] hover:bg-[#404249]'
+                    ? 'bg-[var(--nx-green)] text-white hover:bg-[var(--nx-green-hover)]'
+                    : 'bg-[var(--nx-bg-main)] text-[var(--nx-text-body)] hover:bg-[var(--nx-bg-active)]'
                 }`}
               >
                 <MonitorUp className="h-4 w-4" />
@@ -552,7 +552,7 @@ export function ChannelSidebar() {
                 type="button"
                 onClick={leaveVoiceChannel}
                 title="Disconnect"
-                className="rounded-md bg-[#313338] p-1.5 text-[#f23f43] transition hover:bg-[#f23f43] hover:text-white cursor-pointer"
+                className="rounded-md bg-[var(--nx-bg-main)] p-1.5 text-[var(--nx-red)] transition hover:bg-[var(--nx-red)] hover:text-white cursor-pointer"
               >
                 <PhoneOff className="h-4 w-4" />
               </button>
@@ -563,7 +563,7 @@ export function ChannelSidebar() {
 
       {/* User Controls Footer */}
       {user && (
-        <div className="flex h-[54px] shrink-0 items-center justify-between border-t border-[#1f2023] bg-[#232428] px-2.5">
+        <div className="flex h-[54px] shrink-0 items-center justify-between border-t border-[var(--nx-bg-deep)] bg-[var(--nx-bg-elevated)] px-2.5">
           <button
             type="button"
             onClick={() => setActiveModal('settings')}
@@ -572,7 +572,7 @@ export function ChannelSidebar() {
             <Avatar user={user} size="sm" />
             <div className="min-w-0">
               <div className="truncate text-xs font-semibold text-white">{user.displayName}</div>
-              <div className="truncate text-[11px] text-[#949ba4]">
+              <div className="truncate text-[11px] text-[var(--nx-text-faint)]">
                 {user.statusText || `@${user.username}`}
               </div>
             </div>
@@ -585,8 +585,8 @@ export function ChannelSidebar() {
               title={muted ? 'Unmute Mic' : 'Mute Mic'}
               className={`rounded-md p-1.5 transition cursor-pointer ${
                 muted
-                  ? 'text-[#f23f43] hover:bg-white/10'
-                  : 'text-[#b5bac1] hover:bg-white/10 hover:text-white'
+                  ? 'text-[var(--nx-red)] hover:bg-white/10'
+                  : 'text-[var(--nx-text-muted)] hover:bg-white/10 hover:text-white'
               }`}
             >
               {muted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
@@ -597,8 +597,8 @@ export function ChannelSidebar() {
               title={deafened ? 'Undeafen' : 'Deafen'}
               className={`rounded-md p-1.5 transition cursor-pointer ${
                 deafened
-                  ? 'text-[#f23f43] hover:bg-white/10'
-                  : 'text-[#b5bac1] hover:bg-white/10 hover:text-white'
+                  ? 'text-[var(--nx-red)] hover:bg-white/10'
+                  : 'text-[var(--nx-text-muted)] hover:bg-white/10 hover:text-white'
               }`}
             >
               {deafened ? <HeadphoneOff className="h-4 w-4" /> : <Headphones className="h-4 w-4" />}
@@ -607,7 +607,7 @@ export function ChannelSidebar() {
               type="button"
               onClick={() => setActiveModal('settings')}
               title="Voice, Stream & Host Settings"
-              className="rounded-md p-1.5 text-[#b5bac1] transition hover:bg-white/10 hover:text-white cursor-pointer"
+              className="rounded-md p-1.5 text-[var(--nx-text-muted)] transition hover:bg-white/10 hover:text-white cursor-pointer"
             >
               <Settings className="h-4 w-4" />
             </button>

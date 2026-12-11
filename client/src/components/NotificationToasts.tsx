@@ -34,10 +34,10 @@ export function NotificationToasts() {
       {notifications.map((n) => (
         <div
           key={n.id}
-          className="pointer-events-auto flex cursor-pointer items-start gap-3 rounded-xl border border-white/10 bg-[#111214]/95 p-3 shadow-2xl backdrop-blur"
+          className="pointer-events-auto flex cursor-pointer items-start gap-3 rounded-xl border border-white/10 bg-[var(--nx-bg-deep)]/95 p-3 shadow-2xl backdrop-blur"
           onClick={() => handleOpen(n.id, n.kind, n.channelId)}
         >
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#5865f2]/20 text-[#8b95ff]">
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--nx-accent)]/20 text-[#8b95ff]">
             {n.kind === 'friend_request' ? (
               <UserPlus className="h-4 w-4" />
             ) : n.kind === 'mention' ? (
@@ -48,12 +48,12 @@ export function NotificationToasts() {
           </span>
           <div className="min-w-0 flex-1">
             <div className="truncate text-sm font-semibold text-white">{n.title}</div>
-            {n.body && <div className="truncate text-xs text-[#b5bac1]">{n.body}</div>}
+            {n.body && <div className="truncate text-xs text-[var(--nx-text-muted)]">{n.body}</div>}
           </div>
           <button
             type="button"
             title="Dismiss"
-            className="shrink-0 rounded p-0.5 text-[#949ba4] hover:text-white cursor-pointer"
+            className="shrink-0 rounded p-0.5 text-[var(--nx-text-faint)] hover:text-white cursor-pointer"
             onClick={(e) => {
               e.stopPropagation();
               dismissNotification(n.id);

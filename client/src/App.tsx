@@ -89,7 +89,7 @@ export function App() {
 
   if (initializing) {
     return (
-      <div className="flex h-full w-full items-center justify-center bg-[#1e1f22] text-sm text-[#949ba4]">
+      <div className="flex h-full w-full items-center justify-center bg-[var(--nx-bg-rail)] text-sm text-[var(--nx-text-faint)]">
         Connecting to Unicorn...
       </div>
     );
@@ -100,17 +100,17 @@ export function App() {
   }
 
   return (
-    <div className="flex h-full w-full flex-col bg-[#1e1f22] text-[#dbdee1]">
+    <div className="flex h-full w-full flex-col bg-[var(--nx-bg-rail)] text-[var(--nx-text-body)]">
       {isElectron && (
-        <div className="app-drag-region flex h-8 shrink-0 items-center justify-between border-b border-black/30 bg-[#1e1f22] px-4 text-xs font-medium text-[#949ba4]">
+        <div className="app-drag-region flex h-8 shrink-0 items-center justify-between border-b border-black/30 bg-[var(--nx-bg-rail)] px-4 text-xs font-medium text-[var(--nx-text-faint)]">
           <div className="flex items-center gap-2">
             <span className="font-bold text-white">Unicorn</span>
             <span
-              className={`h-2 w-2 rounded-full ${connected ? 'bg-[#23a55a]' : 'bg-[#f0b232]'}`}
+              className={`h-2 w-2 rounded-full ${connected ? 'bg-[var(--nx-green)]' : 'bg-[var(--nx-amber)]'}`}
               title={connected ? 'Connected' : 'Reconnecting...'}
             />
           </div>
-          <span className="pr-32 text-[11px] text-[#80848e]">
+          <span className="pr-32 text-[11px] text-[var(--nx-text-placeholder)]">
             Free Local GPU Streaming • Source 60 FPS
           </span>
         </div>
@@ -144,7 +144,7 @@ export function App() {
       {toast && (
         <div
           className={`fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-xl px-4 py-2 text-xs font-semibold text-white shadow-xl ${
-            toast.kind === 'error' ? 'bg-[#f23f43]' : 'bg-[#232428] border border-white/10'
+            toast.kind === 'error' ? 'bg-[var(--nx-red)]' : 'bg-[var(--nx-bg-elevated)] border border-white/10'
           }`}
         >
           {toast.message}

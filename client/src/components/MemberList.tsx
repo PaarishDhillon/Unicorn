@@ -37,15 +37,15 @@ export function MemberList() {
   }
 
   return (
-    <aside className="hidden h-full w-60 shrink-0 flex-col border-l border-[#1f2023] bg-[#2b2d31] p-3 overflow-y-auto lg:flex select-none">
-      <div className="mb-2 px-1 text-[11px] font-bold uppercase tracking-wider text-[#949ba4]">
+    <aside className="hidden h-full w-60 shrink-0 flex-col border-l border-[var(--nx-bg-deep)] bg-[var(--nx-bg-sidebar)] p-3 overflow-y-auto lg:flex select-none">
+      <div className="mb-2 px-1 text-[11px] font-bold uppercase tracking-wider text-[var(--nx-text-faint)]">
         Online — {online.length}
       </div>
       <div className="space-y-1 mb-5">
         {online.map((m) => (
           <div
             key={m.id}
-            className="group flex items-center justify-between rounded-md px-2 py-1.5 hover:bg-[#35373c]"
+            className="group flex items-center justify-between rounded-md px-2 py-1.5 hover:bg-[var(--nx-bg-hover)]"
             onContextMenu={(e) => {
               e.preventDefault();
               openUserContextMenu(m.id, e.clientX, e.clientY);
@@ -58,16 +58,16 @@ export function MemberList() {
             >
               <Avatar user={m} size="sm" />
               <div className="min-w-0">
-                <div className="truncate text-sm font-medium text-[#dbdee1]">
+                <div className="truncate text-sm font-medium text-[var(--nx-text-body)]">
                   {m.displayName}
                   {m.id === currentServer.server.ownerId && (
-                    <span className="ml-1 text-[10px] text-[#f0b232]" title="Server Host">
+                    <span className="ml-1 text-[10px] text-[var(--nx-amber)]" title="Server Host">
                       ★
                     </span>
                   )}
                 </div>
                 {m.statusText && (
-                  <div className="truncate text-[11px] text-[#949ba4]">{m.statusText}</div>
+                  <div className="truncate text-[11px] text-[var(--nx-text-faint)]">{m.statusText}</div>
                 )}
               </div>
             </div>
@@ -78,7 +78,7 @@ export function MemberList() {
                   type="button"
                   onClick={() => void openDmWith(m.id, false)}
                   title="Message"
-                  className="rounded p-1 text-[#b5bac1] hover:bg-white/10 hover:text-white cursor-pointer"
+                  className="rounded p-1 text-[var(--nx-text-muted)] hover:bg-white/10 hover:text-white cursor-pointer"
                 >
                   <MessageSquare className="h-3.5 w-3.5" />
                 </button>
@@ -86,7 +86,7 @@ export function MemberList() {
                   type="button"
                   onClick={() => void openDmWith(m.id, true)}
                   title="Direct Call"
-                  className="rounded p-1 text-[#23a55a] hover:bg-[#23a55a]/20 cursor-pointer"
+                  className="rounded p-1 text-[var(--nx-green)] hover:bg-[var(--nx-green)]/20 cursor-pointer"
                 >
                   <PhoneCall className="h-3.5 w-3.5" />
                 </button>
@@ -98,7 +98,7 @@ export function MemberList() {
 
       {offline.length > 0 && (
         <>
-          <div className="mb-2 px-1 text-[11px] font-bold uppercase tracking-wider text-[#949ba4]">
+          <div className="mb-2 px-1 text-[11px] font-bold uppercase tracking-wider text-[var(--nx-text-faint)]">
             Offline — {offline.length}
           </div>
           <div className="space-y-1 opacity-60">
@@ -111,11 +111,11 @@ export function MemberList() {
                   openUserContextMenu(m.id, e.clientX, e.clientY);
                 }}
                 title="View Profile"
-                className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 hover:bg-[#35373c]"
+                className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 hover:bg-[var(--nx-bg-hover)]"
               >
                 <Avatar user={m} size="sm" />
                 <div className="min-w-0">
-                  <div className="truncate text-sm font-medium text-[#949ba4]">
+                  <div className="truncate text-sm font-medium text-[var(--nx-text-faint)]">
                     {m.displayName}
                   </div>
                 </div>
