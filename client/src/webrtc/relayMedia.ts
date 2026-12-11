@@ -878,9 +878,15 @@ export class RelayScreenSender {
     const rawW = srcFrame.displayWidth || srcFrame.codedWidth || 1920;
     const rawH = srcFrame.displayHeight || srcFrame.codedHeight || 1080;
     const target = getTargetDimensions(rawW, rawH, this.config.resolution);
-    // Relay is the NAT fallback path: cap encode size at 1080p so software
-    // encoders can keep up (a 1600p source otherwise collapses to ~1 FPS).
-    const relayScale = Math.min(1, 1920 / target.width, 1080 / target.height);
+    // Relay is the NAT fallback path: cap encode size at 1080p unless a
+    // hardware H264 encoder was selected (those keep up at native res;
+    // software VP9/AV1 at 1600p otherwise collapses to ~1 FPS). Once the
+    // encoder is configured with H264, dims grow to the config resolution
+    // and the configKey change reconfigures the encoder automatically.
+    const isHwH264 =
+      this.selectedCodec.label === 'H264' &&
+      this.selectedCodec.hardwareAcceleration === 'prefer-hardware';
+    const relayScale = isHwH264 ? 1 : Math.min(1, 1920 / target.width, 1080 / target.height);
     const width = Math.max(2, Math.floor((target.width * relayScale) / 2) * 2);
     const height = Math.max(2, Math.floor((target.height * relayScale) / 2) * 2);
     const scaled = target.scaled || relayScale < 0.995;
