@@ -20,7 +20,7 @@ use windows_capture::settings::{
 };
 
 /// Append a diagnostic line to %APPDATA%\Unicorn\screen.log (best-effort).
-pub(crate) fn screen_log(message: &str) {
+pub fn screen_log(message: &str) {
     let Some(appdata) = std::env::var_os("APPDATA") else {
         return;
     };
@@ -700,6 +700,14 @@ impl H264Encoder {
             }
             return Err(format!("no usable H.264 encoder MFT ({last_err})"));
         }
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
     }
 
     /// Encode one NV12 frame; returns any completed access units

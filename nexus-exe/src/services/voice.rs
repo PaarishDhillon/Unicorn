@@ -731,6 +731,7 @@ struct VoiceService {
     camera_sharing: bool,
     camera_stop: Arc<AtomicBool>,
     recorder_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<crate::services::recorder::RecorderCmd>>>>,
+    media_client: Option<crate::services::media_client::MediaClient>,
     camera_writers: Arc<Mutex<HashMap<String, TrackWriter>>>,
 }
 
@@ -942,6 +943,7 @@ impl VoiceService {
             camera_sharing: false,
             camera_stop: Arc::new(AtomicBool::new(false)),
             recorder_tx: Arc::new(Mutex::new(None)),
+            media_client: None,
             camera_writers: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -1335,8 +1337,6 @@ impl VoiceService {
         self.screen_force_keyframe.store(false, Ordering::Relaxed);
         let stop = self.screen_stop.clone();
         let force_keyframe = self.screen_force_keyframe.clone();
-        let frame_rx =
-            crate::services::screen::start_capture_stream(stop.clone(), source);
         let encoder_preference = self.encoder_preference.lock().unwrap().clone();
         let (enc_tx, mut enc_rx) = mpsc::unbounded_channel::<(u32, u32, Vec<u8>)>();
         let (mut out_w, mut out_h) = (self.stream_width, self.stream_height);
@@ -1344,6 +1344,39 @@ impl VoiceService {
         let bitrate_kbps = self.stream_bitrate_kbps;
         let source_native = self.stream_source;
         let preview_out = self.out.clone();
+        // Out-of-process media helper first (Phoenix §3.9); any failure
+        // falls back to the in-process capture+encode thread below.
+        let source_json = match &source {
+            Some(crate::services::screen::CaptureSource::Display(i)) => {
+                json!({ "kind": "display", "index": i })
+            }
+            Some(crate::services::screen::CaptureSource::Window(t)) => {
+                json!({ "kind": "window", "title": t })
+            }
+            None => Value::Null,
+        };
+        match crate::services::media_client::MediaClient::start(
+            enc_tx.clone(),
+            source_json,
+            self.stream_width,
+            self.stream_height,
+            fps,
+            bitrate_kbps,
+            &encoder_preference,
+        ) {
+            Ok(client) => {
+                crate::services::screen::screen_log("using out-of-process media helper");
+                self.media_client = Some(client);
+            }
+            Err(e) => {
+                crate::services::screen::screen_log(&format!(
+                    "media helper unavailable ({e}); in-process capture"
+                ));
+            }
+        }
+        if self.media_client.is_none() {
+            let frame_rx =
+                crate::services::screen::start_capture_stream(stop.clone(), source);
         // Capture -> NV12 -> MediaFoundation H.264 on a blocking thread.
         std::thread::spawn(move || {
             let mut encoder: Option<crate::services::screen::H264Encoder> = None;
@@ -1502,6 +1535,7 @@ impl VoiceService {
             }
             crate::services::screen::screen_log("screen encode pump stopped");
         });
+        }
         // Encoded samples -> every P2P watcher's video track + relay watchers.
         let screen_writers = self.screen_writers.clone();
         let recorder_tx = self.recorder_tx.clone();
@@ -1913,6 +1947,9 @@ impl VoiceService {
     }
 
     async fn stop_screen_share(&mut self) {
+        if let Some(mut client) = self.media_client.take() {
+            client.stop();
+        }
         self.stop_recording();
         self.relay_watchers.lock().unwrap().clear();
         if !self.screen_sharing && self.screen_writers.lock().unwrap().is_empty() {

@@ -2,6 +2,7 @@ pub mod api;
 pub mod audiofx;
 pub mod camera;
 pub mod encoder_probe;
+pub mod media_client;
 pub mod notify;
 pub mod recorder;
 pub mod screen;
