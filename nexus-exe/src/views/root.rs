@@ -10771,6 +10771,9 @@ impl RootView {
                                                     .py_1()
                                                     .text_sm()
                                                     .cursor_pointer()
+                                                    .when(!is_active, |d| {
+                                                        d.hover(|s| s.bg(rgb(theme::bg_hover())))
+                                                    })
                                                     .when(is_active, |d| {
                                                         d.bg(rgb(theme::bg_active()))
                                                             .text_color(rgb(theme::text_primary()))
