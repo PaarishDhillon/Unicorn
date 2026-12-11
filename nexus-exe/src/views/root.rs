@@ -10189,50 +10189,35 @@ impl RootView {
                         div()
                             .id("nav-logo")
                             .size(px(48.0))
-                            .rounded_xl()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .bg(rgb(theme::accent()))
-                            .border_2()
-                            .border_color(rgb(theme::horn_gold()))
-                            .text_base()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.status = "Unicorn — GPUI desktop".into();
-                                cx.notify();
-                            }))
-                            .child("🦄"),
-                    )
-                    .child(
-                        div()
-                            .id("nav-friends")
-                            .size(px(48.0))
                             .relative()
                             .rounded_xl()
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .bg(if self.show_friends {
+                            .bg(if self.show_friends && self.active_dm.is_none() {
                                 rgb(theme::accent())
                             } else {
                                 rgb(theme::bg_elevated())
                             })
-                            .text_sm()
+                            .border_2()
+                            .border_color(rgb(theme::horn_gold()))
+                            .text_base()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_friends_view(cx);
                             }))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::BOLD)
-                                    .when(self.show_friends, |d| d.text_color(gpui::white()))
-                                    .when(!self.show_friends, |d| {
-                                        d.text_color(rgb(theme::text_muted()))
-                                    })
-                                    .child("DM"),
-                            )
+                            .when(self.show_friends && self.active_dm.is_none(), |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(-13.0))
+                                        .top(px(14.0))
+                                        .w(px(4.0))
+                                        .h(px(20.0))
+                                        .rounded_2xl()
+                                        .bg(rgb(theme::horn_gold())),
+                                )
+                            })
                             .when(dm_unread_total > 0, |d| {
                                 d.child(
                                     div()
@@ -10250,7 +10235,16 @@ impl RootView {
                                         .font_weight(FontWeight::BOLD)
                                         .child(format!("{dm_unread_total}")),
                                 )
-                            }),
+                            })
+                            .child("🦄"),
+                    )
+                    .child(
+                        div()
+                            .w(px(32.0))
+                            .h(px(2.0))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(rgb(theme::bg_active())),
                     )
                     .children(self.servers.iter().enumerate().map(|(ix, s)| {
                         let initials: String = s
