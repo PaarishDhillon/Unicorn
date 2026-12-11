@@ -20,6 +20,7 @@ cpal = "0.18"
 webrtc = "0.21"
 opus = "0.4"
 nnnoiseless = { version = "0.5.2", default-features = false }
+nokhwa = { version = "0.10", default-features = false, features = ["input-msmf", "decoding"] }
 ringbuf = "0.6"
 windows-capture = "1.5"
 image = "0.25"

@@ -183,6 +183,7 @@ pub struct RootView {
     watching_name: String,
     watched_users: Vec<String>,
     screen_images: HashMap<String, Arc<gpui::RenderImage>>,
+    camera_images: HashMap<String, Arc<gpui::RenderImage>>,
     self_preview_image: Option<Arc<gpui::RenderImage>>,
     peer_transports: HashMap<String, String>,
     arena_open: bool,
@@ -231,6 +232,8 @@ pub struct RootView {
     /// (title, body, expires_at_ms, open_channel_id) toast notifications.
     notifications: Vec<(String, String, i64, Option<String>)>,
     sharing_screen: bool,
+    sharing_camera: bool,
+    camera_devices: Vec<String>,
     golive_windows: Vec<String>,
     golive_monitors: Vec<(usize, String, u32, u32)>,
     golive_source: Option<crate::services::screen::CaptureSource>,
@@ -382,6 +385,10 @@ struct LocalSettings {
     encoder_preference: String,
     /// Last encoder-probe one-line summary (Settings → Stream).
     encoder_probe_summary: String,
+    /// Selected webcam by display name (empty = first camera).
+    camera_device: String,
+    /// Mirror the camera preview horizontally.
+    camera_mirror: bool,
     /// Last server URL used for login (keychain credential key); see
     /// services::api::normalize_server_url. Session restore reads with
     /// exactly this normalised key.
@@ -415,6 +422,8 @@ impl Default for LocalSettings {
             theme: "unicorn".to_string(),
             encoder_preference: "auto".to_string(),
             encoder_probe_summary: String::new(),
+            camera_device: String::new(),
+            camera_mirror: true,
             server_url: "http://127.0.0.1:3001".to_string(),
         }
     }
@@ -512,6 +521,8 @@ fn load_settings() -> LocalSettings {
         s.encoder_preference = enc_pref;
     }
     s.encoder_probe_summary = get_str("encoderProbeSummary");
+    s.camera_device = get_str("cameraDevice");
+    s.camera_mirror = get_bool("cameraMirror", true);
     // One-time quality upgrade: installs saved before the native/highest
     // defaults existed get bumped from the old 720p30/2.5Mbps defaults.
     if map.get("qualityV2").and_then(|v| v.as_bool()) != Some(true) {
@@ -557,6 +568,8 @@ fn save_settings(s: &LocalSettings) {
         "theme": s.theme,
         "encoderPreference": s.encoder_preference,
         "encoderProbeSummary": s.encoder_probe_summary,
+        "cameraDevice": s.camera_device,
+        "cameraMirror": s.camera_mirror,
         "serverUrl": s.server_url,
         "qualityV2": true,
     });
@@ -1159,6 +1172,7 @@ impl RootView {
             watching_name: String::new(),
             watched_users: Vec::new(),
             screen_images: HashMap::new(),
+            camera_images: HashMap::new(),
             self_preview_image: None,
             peer_transports: HashMap::new(),
             arena_open: false,
@@ -1206,6 +1220,8 @@ impl RootView {
             user_volumes: load_volumes(),
             notifications: Vec::new(),
             sharing_screen: false,
+            sharing_camera: false,
+            camera_devices: Vec::new(),
             golive_windows: Vec::new(),
             golive_monitors: Vec::new(),
             golive_source: None,
@@ -2707,10 +2723,18 @@ impl RootView {
             }
             VoiceEvent::ScreenFrame {
                 user_id,
+                kind,
                 image,
                 bytes,
             } => {
-                if user_id == "__self__" {
+                if kind == "camera" {
+                    self.camera_images.insert(user_id.clone(), image);
+                    let now = now_ms();
+                    if now - self.last_frame_notify_ms < 33 {
+                        return;
+                    }
+                    self.last_frame_notify_ms = now;
+                } else if user_id == "__self__" {
                     self.self_preview_image = Some(image);
                 } else {
                     self.note_stream_bytes(&user_id, bytes);
@@ -3587,6 +3611,12 @@ impl RootView {
                 this.settings_tab = key.to_string();
                 if key == "stream" {
                     this.run_encoder_probe(cx);
+                }
+                if key == "voice" {
+                    this.camera_devices = crate::services::camera::list_cameras()
+                        .into_iter()
+                        .map(|(_, n)| n)
+                        .collect();
                 }
                 cx.notify();
             }))
@@ -4732,6 +4762,49 @@ impl RootView {
             }
             None => "Sharing your screen".into(),
         };
+        cx.notify();
+    }
+
+    /// Toggle webcam publishing (720p30 H.264 direct peers; see
+    /// services::camera + voice StartCamera). Server holds one
+    /// streamMeta per user, so this replaces the screen meta.
+    fn toggle_camera(&mut self, cx: &mut Context<Self>) {
+        if self.sharing_camera {
+            self.send_ws("stream:stop", Value::Null, None);
+            if let Some(tx) = &self.voice_tx {
+                let _ = tx.send(VoiceCommand::StopCamera);
+            }
+            self.sharing_camera = false;
+            self.status = "Camera stopped".into();
+        } else if self.voice_channel_id.is_none() {
+            self.status = "Join a voice channel before using the camera".into();
+        } else if self.is_stage_audience() {
+            self.status = "Audience members can't use camera — ask the host to promote you".into();
+        } else {
+            self.apply_voice_settings();
+            self.send_ws(
+                "stream:start",
+                json!({
+                    "kind": "camera",
+                    "resolution": "720p",
+                    "fps": 30,
+                    "maxBitrateKbps": 2500,
+                    "codec": "H264",
+                    "degradationPreference": "maintain-framerate",
+                    "includeSystemAudio": false,
+                    "sourceName": "Camera"
+                }),
+                None,
+            );
+            if let Some(tx) = &self.voice_tx {
+                let _ = tx.send(VoiceCommand::StartCamera {
+                    device: self.local_settings.camera_device.clone(),
+                    mirror: self.local_settings.camera_mirror,
+                });
+            }
+            self.sharing_camera = true;
+            self.status = "Camera on".into();
+        }
         cx.notify();
     }
 
@@ -6360,6 +6433,70 @@ impl RootView {
                                 &self.audio_outputs.clone(),
                                 &self.local_settings.output_device.clone(),
                             ))
+                            .child(label("CAMERA"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .child(self.settings_chip(
+                                        cx,
+                                        "camera-device-default".to_string(),
+                                        "Default camera".to_string(),
+                                        self.local_settings.camera_device.is_empty(),
+                                        |this, cx| {
+                                            this.local_settings.camera_device.clear();
+                                            this.persist_local_settings();
+                                            cx.notify();
+                                        },
+                                    ))
+                                    .children(self.camera_devices.iter().map(|name| {
+                                        let name = name.clone();
+                                        self.settings_chip(
+                                            cx,
+                                            format!("camera-device-{name}"),
+                                            name.clone(),
+                                            self.local_settings.camera_device == name,
+                                            move |this, cx| {
+                                                this.local_settings.camera_device =
+                                                    name.clone();
+                                                this.persist_local_settings();
+                                                cx.notify();
+                                            },
+                                        )
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().text_sm().text_color(rgb(theme::text_body())).child("Mirror camera preview"))
+                                    .child(self.settings_chip(
+                                        cx,
+                                        "camera-mirror-on".to_string(),
+                                        "On".to_string(),
+                                        self.local_settings.camera_mirror,
+                                        |this, cx| {
+                                            this.local_settings.camera_mirror = true;
+                                            this.persist_local_settings();
+                                            cx.notify();
+                                        },
+                                    ))
+                                    .child(self.settings_chip(
+                                        cx,
+                                        "camera-mirror-off".to_string(),
+                                        "Off".to_string(),
+                                        !self.local_settings.camera_mirror,
+                                        |this, cx| {
+                                            this.local_settings.camera_mirror = false;
+                                            this.persist_local_settings();
+                                            cx.notify();
+                                        },
+                                    )),
+                            )
                             .child(
                                 div()
                                     .flex()
@@ -9754,6 +9891,10 @@ impl RootView {
                                         div()
                                             .id(format!("arena-avatar-{}", p.user_id))
                                             .size(px(56.0))
+                                            .when(
+                                                self.camera_images.contains_key(&p.user_id),
+                                                |d| d.w(px(112.0)).h(px(63.0)),
+                                            )
                                             .rounded_2xl()
                                             .overflow_hidden()
                                             .border_3()
@@ -9779,7 +9920,15 @@ impl RootView {
                                                     })
                                                 })
                                             .child(
-                                                if let Some(url) = p
+                                                if let Some(cam) =
+                                                    self.camera_images.get(&p.user_id)
+                                                {
+                                                    gpui::img(gpui::ImageSource::Render(
+                                                        cam.clone(),
+                                                    ))
+                                                    .size_full()
+                                                    .into_any()
+                                                } else if let Some(url) = p
                                                     .user
                                                     .avatar_url
                                                     .as_ref()
@@ -11661,6 +11810,30 @@ impl RootView {
                                         } else {
                                             "Share"
                                         }),
+                                )
+                                .child(
+                                    div()
+                                        .id("voice-camera")
+                                        .flex_1()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_md()
+                                        .px_1()
+                                        .py_1()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .cursor_pointer()
+                                        .when(self.sharing_camera, |b| {
+                                            b.bg(rgb(theme::green())).text_color(gpui::white())
+                                        })
+                                        .when(!self.sharing_camera, |b| {
+                                            b.bg(rgb(theme::bg_main())).text_color(rgb(theme::text_body()))
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_camera(cx);
+                                        }))
+                                        .child("📷"),
                                 )
                                 .child(
                                     div()
