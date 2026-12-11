@@ -2472,7 +2472,11 @@ impl RootView {
                 }
             }
             "__closed" => {
-                if self.screen != Screen::Connect
+                if payload.get("reason").and_then(|v| v.as_str()) == Some("auth") {
+                    // Stored token rejected: drop to login (logout clears
+                    // credentials) instead of reconnect-looping forever.
+                    self.logout(cx);
+                } else if self.screen != Screen::Connect
                     && self.token.is_some()
                     && !self.ws_reconnecting
                 {
@@ -2502,31 +2506,25 @@ impl RootView {
                         self.relay_requested.clear();
                         self.watch_started_ms.clear();
                     }
+                    // Reconnect loop lives in services::ws (backoff +
+                    // `__reconnected`); root only tears down + resyncs.
                     self.ws_reconnecting = true;
-                    let attempt = self.ws_reconnect_attempt;
                     self.ws_reconnect_attempt = self.ws_reconnect_attempt.saturating_add(1);
-                    let delay_secs = [1u64, 2, 5, 10, 15, 30]
-                        [(attempt as usize).min(5)];
                     self.status = "Connection lost — reconnecting…".into();
-                    cx.spawn(async move |this, cx| {
-                        cx.background_executor()
-                            .timer(std::time::Duration::from_secs(delay_secs))
-                            .await;
-                        let _ = this.update(cx, |view, cx| {
-                            view.ws_reconnecting = false;
-                            if view.token.is_some() && view.screen != Screen::Connect {
-                                view.start_ws(cx);
-                                view.load_servers(cx);
-                                if view.active_channel.is_some() {
-                                    view.load_messages(cx);
-                                }
-                                if let Some(vcid) = view.ws_voice_channel_restore.take() {
-                                    view.join_voice(vcid, cx);
-                                }
-                            }
-                        });
-                    })
-                    .detach();
+                }
+            }
+            "__reconnected" => {
+                self.ws_reconnecting = false;
+                self.ws_reconnect_attempt = 0;
+                if self.token.is_some() && self.screen != Screen::Connect {
+                    self.load_servers(cx);
+                    if self.active_channel.is_some() {
+                        self.load_messages(cx);
+                    }
+                    if let Some(vcid) = self.ws_voice_channel_restore.take() {
+                        self.join_voice(vcid, cx);
+                    }
+                    self.status = "Reconnected".into();
                 }
             }
             _ => {}
