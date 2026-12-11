@@ -90,7 +90,7 @@ export const DEFAULT_STREAM_QUALITY: StreamQualityConfig = {
   fps: 60,
   maxBitrateKbps: 25000,
   codec: 'auto',
-  degradationPreference: 'maintain-framerate',
+  degradationPreference: 'maintain-resolution',
   includeSystemAudio: true,
   sourceName: 'Primary Display'
 };

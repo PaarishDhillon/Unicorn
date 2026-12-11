@@ -214,9 +214,25 @@ export const useAppStore = create<AppState>((set, get) => {
     DEFAULT_STREAM_QUALITY,
     'nexus_stream_defaults'
   );
+  // One-time migration: quality-first degradation. Chrome's ladder drops
+  // resolution aggressively under 'maintain-framerate' (720p-looking
+  // streams); 'maintain-resolution' holds pixels and floats fps instead.
+  let streamDefaultsMigrated = true;
+  try {
+    streamDefaultsMigrated = localStorage.getItem('unicorn_stream_defaults_v2') === '1';
+    if (!streamDefaultsMigrated) {
+      localStorage.setItem('unicorn_stream_defaults_v2', '1');
+    }
+  } catch {
+    // storage unavailable — migration state unknown, treat as done
+  }
   const initialStreamDefaults: StreamQualityConfig = {
     ...rawStreamDefaults,
     fps: rawStreamDefaults.fps === 30 ? 30 : 60,
+    degradationPreference:
+      !streamDefaultsMigrated && rawStreamDefaults.degradationPreference === 'maintain-framerate'
+        ? 'maintain-resolution'
+        : rawStreamDefaults.degradationPreference,
     maxBitrateKbps: Math.min(50000, Math.max(8000, rawStreamDefaults.maxBitrateKbps || 25000))
   };
   const initialIceSettings = loadJsonPref('unicorn_ice_settings', DEFAULT_ICE_SETTINGS, 'nexus_ice_settings');
