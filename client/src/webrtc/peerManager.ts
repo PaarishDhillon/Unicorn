@@ -345,6 +345,11 @@ export class UnicornPeerManager {
 
   async updateLiveStreamConfig(patch: Partial<StreamQualityConfig>): Promise<void> {
     this.activeStreamConfig = { ...this.activeStreamConfig, ...patch };
+    if (patch.includeSystemAudio !== undefined) {
+      for (const track of this.localScreenStream?.getAudioTracks() ?? []) {
+        track.enabled = patch.includeSystemAudio;
+      }
+    }
     const videoTrack = this.localScreenStream?.getVideoTracks()[0];
     if (videoTrack) {
       if (patch.degradationPreference) {
@@ -1149,11 +1154,26 @@ export class UnicornPeerManager {
         params.encodings = [{}];
       }
       params.degradationPreference = config.degradationPreference;
+      // Mid-stream resolution: scale the sender down from the captured
+      // track height to the configured target (relay path resamples frames).
+      const targetHeight =
+        config.resolution === '2160p'
+          ? 2160
+          : config.resolution === '1440p'
+            ? 1440
+            : config.resolution === '1080p'
+              ? 1080
+              : config.resolution === '720p'
+                ? 720
+                : undefined;
+      const trackHeight = sender.track?.getSettings().height ?? 0;
+      const scaleResolutionDownBy =
+        targetHeight && trackHeight > targetHeight ? trackHeight / targetHeight : 1.0;
       params.encodings[0] = {
         ...params.encodings[0],
         maxBitrate: config.maxBitrateKbps * 1000,
         maxFramerate: Math.min(60, config.fps),
-        scaleResolutionDownBy: 1.0,
+        scaleResolutionDownBy,
         priority: 'high',
         networkPriority: 'high'
       };

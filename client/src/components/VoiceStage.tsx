@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { BITRATE_PRESETS_KBPS, FPS_OPTIONS, type StreamFps } from '@unicorn/shared';
+import {
+  BITRATE_PRESETS_KBPS,
+  FPS_OPTIONS,
+  RESOLUTION_OPTIONS,
+  type StreamFps,
+  type StreamResolution
+} from '@unicorn/shared';
 import {
   Activity,
   Eye,
@@ -605,6 +611,42 @@ export function VoiceStage() {
                         </option>
                       ))}
                     </select>
+                    <span className="ml-2 font-semibold text-[var(--nx-text-faint)]">Quality:</span>
+                    <select
+                      value={localStreamMeta?.resolution ?? 'source'}
+                      onChange={(e) =>
+                        void updateScreenShare({ resolution: e.target.value as StreamResolution })
+                      }
+                      className="rounded bg-[var(--nx-bg-sidebar)] px-2 py-1 text-xs text-white outline-none"
+                      title="Stream resolution (applies live)"
+                    >
+                      {RESOLUTION_OPTIONS.map((r) => (
+                        <option key={r.value} value={r.value}>
+                          {r.label}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void updateScreenShare({
+                          includeSystemAudio: !(localStreamMeta?.includeSystemAudio ?? false)
+                        })
+                      }
+                      title="Toggle system audio sharing (applies live)"
+                      className={`ml-2 inline-flex items-center gap-1 rounded px-2 py-1 font-semibold cursor-pointer ${
+                        localStreamMeta?.includeSystemAudio
+                          ? 'bg-[var(--nx-accent)] text-white'
+                          : 'bg-[var(--nx-bg-sidebar)] text-[var(--nx-text-muted)] hover:text-white'
+                      }`}
+                    >
+                      {localStreamMeta?.includeSystemAudio ? (
+                        <Volume2 className="h-3.5 w-3.5" />
+                      ) : (
+                        <VolumeX className="h-3.5 w-3.5" />
+                      )}
+                      Sound
+                    </button>
                   </div>
                 )}
               </div>
@@ -626,7 +668,11 @@ export function VoiceStage() {
                         : 'bg-[var(--nx-bg-sidebar)] text-[var(--nx-text-muted)] hover:text-white'
                     }`}
                   >
-                    {s.user.displayName} ({s.streamMeta?.fps} FPS)
+                    {s.user.displayName} (
+                    {s.streamMeta?.kind === 'camera'
+                      ? 'Camera • 30 FPS'
+                      : `${s.streamMeta?.fps} FPS`}
+                    )
                   </button>
                 ))}
                 <button
@@ -687,12 +733,18 @@ export function VoiceStage() {
                         </span>
                       </div>
                       <div className="truncate text-xs text-[var(--nx-text-faint)]">
-                        {meta.resolution === 'source'
-                          ? meta.actualWidth && meta.actualHeight
-                            ? `${meta.actualWidth}×${meta.actualHeight}`
-                            : 'Source'
-                          : meta.resolution}{' '}
-                        • {meta.fps} FPS • {meta.maxBitrateKbps / 1000} Mbps
+                        {meta.kind === 'camera' ? (
+                          <>Camera • 30 FPS • {meta.maxBitrateKbps / 1000} Mbps</>
+                        ) : (
+                          <>
+                            {meta.resolution === 'source'
+                              ? meta.actualWidth && meta.actualHeight
+                                ? `${meta.actualWidth}×${meta.actualHeight}`
+                                : 'Source'
+                              : meta.resolution}{' '}
+                            • {meta.fps} FPS • {meta.maxBitrateKbps / 1000} Mbps
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>

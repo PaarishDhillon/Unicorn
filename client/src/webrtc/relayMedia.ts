@@ -788,7 +788,7 @@ export class RelayScreenSender {
         bitrate: 96000,
         isVoice: false,
         preRollFrames: 0,
-        shouldSend: () => !this.stopped,
+        shouldSend: () => !this.stopped && this.config.includeSystemAudio,
         onChunk: this.onAudio
       });
       this.audioSender.start();
