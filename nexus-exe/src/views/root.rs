@@ -2930,8 +2930,8 @@ impl RootView {
 
         // GPUI flex centering misplaces fixed panels in this layout, so
         // position the panel explicitly from the viewport size.
-        let vw = window.viewport_size().width / window.scale_factor();
-        let vh = window.viewport_size().height / window.scale_factor();
+        let vw = window.viewport_size().width;
+        let vh = window.viewport_size().height;
         let est_h = match self.modal {
             Modal::Settings => 560.0,
             Modal::Profile => 340.0,
@@ -2973,7 +2973,7 @@ impl RootView {
     }
 
     fn render_toasts(&mut self, cx: &mut Context<Self>, window: &Window) -> impl IntoElement {
-        let vw = window.viewport_size().width / window.scale_factor();
+        let vw = window.viewport_size().width;
         div()
             .id("toasts")
             .absolute()
@@ -3148,8 +3148,12 @@ impl RootView {
             active_channel.map(|c| c.topic.clone()).unwrap_or_default()
         };
         // GPUI flex_1 scroll areas size to content and overflow the window,
-        // so budget explicit heights from the viewport (minus titlebar).
-        let viewport_h = window.viewport_size().height / window.scale_factor() - px(32.0);
+        // so budget explicit heights from the viewport. NOTE: GPUI's
+        // viewport_size() is already in logical pixels (Windows
+        // content_size() returns logical_size), so do NOT divide by
+        // scale_factor() — that shrank every budgeted size to 80% at 125%
+        // scaling and the layout never filled the window when maximized.
+        let viewport_h = window.viewport_size().height;
         let right_w: f32 = if self.show_members && !self.show_friends {
             232.0
         } else {
@@ -3174,9 +3178,7 @@ impl RootView {
         // Main column laid out wider than the window (right-side buttons
         // pushed off-screen); pin its width from the viewport instead of
         // flex_1 basis sizing.
-        let main_w =
-            (window.viewport_size().width / window.scale_factor() - px(312.0 + right_w))
-                .max(px(320.0));
+        let main_w = (window.viewport_size().width - px(312.0 + right_w)).max(px(320.0));
 
         let has_incoming = self.friends.iter().any(|f| f.status == "pending_incoming");
         let has_outgoing = self.friends.iter().any(|f| f.status == "pending_outgoing");
@@ -3426,6 +3428,8 @@ impl RootView {
             .size_full()
             .flex()
             .flex_row()
+            .flex_nowrap()
+            .overflow_hidden()
             .bg(rgb(theme::BG_MAIN))
             // Server rail
             .child(
@@ -6062,6 +6066,8 @@ impl gpui::Render for RootView {
         div()
             .id("app")
             .size_full()
+            .overflow_hidden()
+            .bg(rgb(theme::BG_MAIN))
             .font_family(theme::FONT_FAMILY)
             .on_key_down(cx.listener(|_this, event: &gpui::KeyDownEvent, window, _cx| {
                 if event.keystroke.key == "f11" {

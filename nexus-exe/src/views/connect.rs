@@ -127,15 +127,24 @@ impl EventEmitter<LoginSuccess> for ConnectView {}
 impl gpui::Render for ConnectView {
     fn render(
         &mut self,
-        _window: &mut gpui::Window,
+        window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) -> impl IntoElement {
         let is_login = self.mode == Mode::Login;
+        // Cap the form column at a readable width and center it in the
+        // remaining space, so maximizing/fullscreen rearranges cleanly
+        // instead of stretching the fields off-screen. (viewport_size()
+        // is already logical pixels — no scale_factor division.)
+        let form_w = (window.viewport_size().width - px(360.0 + 64.0))
+            .min(px(560.0))
+            .max(px(240.0));
         div()
             .id("app")
             .size_full()
+            .overflow_hidden()
             .flex()
             .flex_row()
+            .flex_nowrap()
             .bg(rgb(theme::BG_MAIN))
             .text_color(rgb(theme::TEXT_BODY))
             .font_family(theme::FONT_FAMILY)
@@ -179,11 +188,18 @@ impl gpui::Render for ConnectView {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap_4()
+                    .items_center()
                     .p_8()
                     .child(
+                        div()
+                            .w(form_w)
+                            .flex()
+                            .flex_col()
+                            .gap_4()
+                            .child(
                         div()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
@@ -268,6 +284,7 @@ impl gpui::Render for ConnectView {
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| this.connect(cx)))
                             .child(if is_login { "Sign In" } else { "Create Account & Join" }),
+                        ),
                     ),
             )
     }
