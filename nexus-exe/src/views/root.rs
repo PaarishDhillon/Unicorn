@@ -8383,6 +8383,7 @@ impl RootView {
                             .text_color(rgb(theme::text_body()))
                             .hover(|s| s.bg(rgb(theme::bg_hover())))
                             .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
                                 this.arena_open = false;
                                 cx.notify();
                             }))
@@ -8606,7 +8607,8 @@ impl RootView {
                             .cursor_pointer()
                             .bg(rgb(theme::bg_elevated()))
                             .text_color(gpui::white())
-                            .on_click(cx.listener(|_, _, window, _| {
+                            .on_click(cx.listener(|_, _, window, cx| {
+                                cx.stop_propagation();
                                 window.toggle_fullscreen();
                             }))
                             .child("⛶ Fullscreen"),
@@ -8624,6 +8626,7 @@ impl RootView {
                                 .bg(rgb(theme::red()))
                                 .text_color(gpui::white())
                                 .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
                                     this.stop_watching(cx);
                                 }))
                                 .child("Leave Stream"),
