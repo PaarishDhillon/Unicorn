@@ -86,6 +86,7 @@ pub struct RootView {
     settings_name_input: Entity<TextField>,
     settings_status_input: Entity<TextField>,
     settings_banner_input: Entity<TextField>,
+    settings_avatar_input: Entity<TextField>,
     settings_presence: String,
     settings_avatar_color: String,
     replying_to: Option<(String, String, String)>,
@@ -100,8 +101,8 @@ pub struct RootView {
     confirm_delete_channel: Option<String>,
     new_channel_kind: String,
     user_volumes: HashMap<String, f32>,
-    /// (title, body, expires_at_ms) toast notifications.
-    notifications: Vec<(String, String, i64)>,
+    /// (title, body, expires_at_ms, open_channel_id) toast notifications.
+    notifications: Vec<(String, String, i64, Option<String>)>,
     sharing_screen: bool,
     unread_counts: HashMap<String, u32>,
     last_read_ids: HashMap<String, String>,
@@ -279,6 +280,8 @@ impl RootView {
             cx.new(|cx| TextField::new(cx, "settings-status", "", "Status text", false));
         let settings_banner_input =
             cx.new(|cx| TextField::new(cx, "settings-banner", "", "Banner URL (leave empty to clear)", false));
+        let settings_avatar_input =
+            cx.new(|cx| TextField::new(cx, "settings-avatar", "", "Avatar URL (leave empty for initial)", false));
         let search_input =
             cx.new(|cx| TextField::new(cx, "search-query", "", "Search messages…", false));
         let search_subscription = cx.subscribe(
@@ -330,6 +333,7 @@ impl RootView {
             settings_name_input,
             settings_status_input,
             settings_banner_input,
+            settings_avatar_input,
             settings_presence: "online".to_string(),
             settings_avatar_color: "#5865F2".to_string(),
             replying_to: None,
@@ -555,7 +559,11 @@ impl RootView {
                         .map(|u| u.id == message.author.id)
                         .unwrap_or(false);
                     if !is_self && !is_active {
-                        self.push_notification(&message.author.display_name, &message.content);
+                        self.push_notification(
+                            &message.author.display_name,
+                            &message.content,
+                            Some(message.channel_id.clone()),
+                        );
                         *self
                             .unread_counts
                             .entry(message.channel_id.clone())
@@ -757,7 +765,7 @@ impl RootView {
             }
             "friend:updated" => {
                 self.load_social(cx);
-                self.push_notification("Friends", "Your friends list changed");
+                self.push_notification("Friends", "Your friends list changed", None);
             }
             "stream:watcher-joined" => {
                 if payload.get("streamerUserId").and_then(|v| v.as_str())
@@ -789,7 +797,14 @@ impl RootView {
                 let is_self = payload.get("userId").and_then(|v| v.as_str())
                     == self.user.as_ref().map(|u| u.id.as_str());
                 if !is_self {
-                    self.push_notification("Screen share", "Someone started sharing their screen");
+                    self.push_notification(
+                        "Screen share",
+                        "Someone started sharing their screen",
+                        payload
+                            .get("channelId")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string()),
+                    );
                 }
             }
             "stream:stopped" => {
@@ -800,7 +815,7 @@ impl RootView {
                     if let Some(tx) = &self.voice_tx {
                         let _ = tx.send(VoiceCommand::StopScreenShare);
                     }
-                    self.push_notification("Screen share", "Your screen share ended");
+                    self.push_notification("Screen share", "Your screen share ended", None);
                 }
             }
             "server:updated" => {
@@ -1156,15 +1171,20 @@ impl RootView {
         cx.notify();
     }
 
-    fn push_notification(&mut self, title: &str, body: &str) {
+    fn push_notification(
+        &mut self,
+        title: &str,
+        body: &str,
+        channel_id: Option<String>,
+    ) {
         if !self.notifications_enabled {
             return;
         }
         let now = now_ms();
-        self.notifications.retain(|(_, _, expires)| *expires > now);
+        self.notifications.retain(|(_, _, expires, _)| *expires > now);
         let body: String = body.chars().take(90).collect();
         self.notifications
-            .push((title.to_string(), body, now + 6_000));
+            .push((title.to_string(), body, now + 6_000, channel_id));
         while self.notifications.len() > 4 {
             self.notifications.remove(0);
         }
@@ -1195,7 +1215,7 @@ impl RootView {
     }
 
     fn open_settings(&mut self, cx: &mut Context<Self>) {
-        let (name, status, presence, color, banner) = self
+        let (name, status, presence, color, banner, avatar) = self
             .user
             .as_ref()
             .map(|u| {
@@ -1209,6 +1229,7 @@ impl RootView {
                     },
                     u.avatar_color.clone(),
                     u.banner_url.clone().unwrap_or_default(),
+                    u.avatar_url.clone().unwrap_or_default(),
                 )
             })
             .unwrap_or_default();
@@ -1224,6 +1245,8 @@ impl RootView {
             cx.new(|cx| TextField::new(cx, "settings-status", &status, "Status text", false));
         self.settings_banner_input = cx
             .new(|cx| TextField::new(cx, "settings-banner", &banner, "Banner URL (leave empty to clear)", false));
+        self.settings_avatar_input = cx
+            .new(|cx| TextField::new(cx, "settings-avatar", &avatar, "Avatar URL (leave empty for initial)", false));
         self.modal = Modal::Settings;
         cx.notify();
     }
@@ -1327,6 +1350,12 @@ impl RootView {
         } else {
             Some(banner_raw)
         };
+        let avatar_raw = self.settings_avatar_input.read(cx).text().trim().to_string();
+        let avatar_url: Option<String> = if avatar_raw.is_empty() {
+            None
+        } else {
+            Some(avatar_raw)
+        };
         if display.is_empty() {
             self.status = "Display name cannot be empty".into();
             cx.notify();
@@ -1342,6 +1371,7 @@ impl RootView {
                 &status_text,
                 &presence,
                 &avatar_color,
+                avatar_url.as_deref(),
                 banner_url.as_deref(),
             )
         });
@@ -1465,9 +1495,7 @@ impl RootView {
         .detach();
     }
 
-    fn open_search_result(&mut self, message: MessageDto, cx: &mut Context<Self>) {
-        self.modal = Modal::None;
-        let channel_id = message.channel_id.clone();
+    fn navigate_to_channel(&mut self, channel_id: &str, cx: &mut Context<Self>) {
         // DM channel?
         if let Some(thread) = self
             .dm_threads
@@ -1492,11 +1520,16 @@ impl RootView {
             self.show_friends = false;
             self.active_dm = None;
             self.active_server = Some(idx);
-            self.select_channel(channel_id, cx);
+            self.select_channel(channel_id.to_string(), cx);
         } else {
             self.status = "That channel is no longer available".into();
             cx.notify();
         }
+    }
+
+    fn open_search_result(&mut self, message: MessageDto, cx: &mut Context<Self>) {
+        self.modal = Modal::None;
+        self.navigate_to_channel(&message.channel_id.clone(), cx);
     }
 
     fn load_servers(&mut self, cx: &mut Context<Self>) {
@@ -1861,6 +1894,8 @@ impl RootView {
                     )
                     .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT_FAINT)).child("BANNER URL"))
                     .child(self.settings_banner_input.clone())
+                    .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT_FAINT)).child("AVATAR URL"))
+                    .child(self.settings_avatar_input.clone())
                     .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT_FAINT)).child("IN-APP NOTIFICATIONS"))
                     .child(
                         div()
@@ -2282,8 +2317,9 @@ impl RootView {
             .flex()
             .flex_col()
             .gap_2()
-            .children(self.notifications.iter().map(|(title, body, expires)| {
+            .children(self.notifications.iter().map(|(title, body, expires, channel)| {
                 let expires = *expires;
+                let target = channel.clone();
                 div()
                     .id(format!("notif-{expires}"))
                     .flex()
@@ -2295,6 +2331,15 @@ impl RootView {
                     .bg(rgb(theme::BG_ELEVATED))
                     .border_1()
                     .border_color(rgb(theme::ACCENT))
+                    .when(target.is_some(), |d| {
+                        d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                            this.notifications
+                                .retain(|(_, _, e, _)| *e != expires);
+                            if let Some(cid) = target.clone() {
+                                this.navigate_to_channel(&cid, cx);
+                            }
+                        }))
+                    })
                     .child(
                         div()
                             .flex()
@@ -2326,7 +2371,7 @@ impl RootView {
                             .text_color(rgb(theme::TEXT_MUTED))
                             .hover(|s| s.text_color(gpui::white()))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.notifications.retain(|(_, _, e)| *e != expires);
+                                this.notifications.retain(|(_, _, e, _)| *e != expires);
                                 cx.notify();
                             }))
                             .child("✕"),
@@ -4977,7 +5022,7 @@ impl gpui::Render for RootView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let now = now_ms();
-        self.notifications.retain(|(_, _, expires)| *expires > now);
+        self.notifications.retain(|(_, _, expires, _)| *expires > now);
         let desired_title = if self.screen == Screen::Connect {
             "Unicorn".to_string()
         } else if self.show_friends {

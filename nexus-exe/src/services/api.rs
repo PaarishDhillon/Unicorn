@@ -422,6 +422,7 @@ impl ApiClient {
         status_text: &str,
         presence: &str,
         avatar_color: &str,
+        avatar_url: Option<&str>,
         banner_url: Option<&str>,
     ) -> Result<UserDto, String> {
         let v = self.request(
@@ -432,6 +433,7 @@ impl ApiClient {
                 "statusText": status_text,
                 "presence": presence,
                 "avatarColor": avatar_color,
+                "avatarUrl": avatar_url,
                 "bannerUrl": banner_url
             })),
         )?;
