@@ -12026,6 +12026,20 @@ impl RootView {
                                     .gap_3()
                                     .when(!grouped && ix > 0, |d| d.mt_4())
                                     .hover(|s| s.bg(rgb(0x2E3035)))
+                                    .when(is_own, |d| {
+                                        d.on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener({
+                                                let mid_edit = mid_edit.clone();
+                                                let mcontent = mcontent.clone();
+                                                move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                    if event.click_count >= 2 {
+                                                        this.start_edit_message(mid_edit.clone(), mcontent.clone(), cx);
+                                                    }
+                                                }
+                                            }),
+                                        )
+                                    })
                                     .when(
                                         self.highlight_message
                                             .as_ref()

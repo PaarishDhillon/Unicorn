@@ -600,6 +600,12 @@ export function ChatArea() {
               )}
             <div
               id={`msg-${msg.id}`}
+              onDoubleClick={() => {
+                if (isOwn) {
+                  setEditingId(msg.id);
+                  setEditDraft(msg.content);
+                }
+              }}
               className={`group relative rounded-md px-2 py-1 hover:bg-[#2e3035] ${
                 highlightId === msg.id ? 'bg-[var(--nx-accent)]/25' : ''
               } ${
