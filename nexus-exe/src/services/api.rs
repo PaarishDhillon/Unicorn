@@ -77,6 +77,10 @@ pub struct RoleDto {
     pub color: String,
     #[serde(default)]
     pub position: i64,
+    #[serde(default)]
+    pub permissions: i64,
+    #[serde(default)]
+    pub is_default: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -407,11 +411,19 @@ impl ApiClient {
         name: &str,
         kind: &str,
         slowmode_seconds: i64,
+        is_stage: bool,
+        is_locked: bool,
     ) -> Result<ChannelDto, String> {
         let v = self.request(
             reqwest::Method::POST,
             &format!("/api/servers/{server_id}/channels"),
-            Some(serde_json::json!({ "name": name, "type": kind, "slowmodeSeconds": slowmode_seconds })),
+            Some(serde_json::json!({
+                "name": name,
+                "type": kind,
+                "slowmodeSeconds": slowmode_seconds,
+                "isStage": is_stage,
+                "isLocked": is_locked
+            })),
         )?;
         serde_json::from_value(v.get("channel").cloned().unwrap_or(Value::Null))
             .map_err(|e| format!("Invalid create-channel response: {e}"))
@@ -462,6 +474,49 @@ impl ApiClient {
             reqwest::Method::PATCH,
             &format!("/api/channels/{channel_id}"),
             Some(Value::Object(body)),
+        )?;
+        Ok(())
+    }
+
+    pub fn create_role(
+        &self,
+        server_id: &str,
+        name: &str,
+        color: &str,
+        permissions: i64,
+    ) -> Result<RoleDto, String> {
+        let v = self.request(
+            reqwest::Method::POST,
+            &format!("/api/servers/{server_id}/roles"),
+            Some(serde_json::json!({
+                "name": name,
+                "color": color,
+                "permissions": permissions
+            })),
+        )?;
+        serde_json::from_value(v.get("role").cloned().unwrap_or(Value::Null))
+            .map_err(|e| format!("Invalid create-role response: {e}"))
+    }
+
+    pub fn delete_role(&self, server_id: &str, role_id: &str) -> Result<(), String> {
+        self.request(
+            reqwest::Method::DELETE,
+            &format!("/api/servers/{server_id}/roles/{role_id}"),
+            None,
+        )?;
+        Ok(())
+    }
+
+    pub fn set_member_roles(
+        &self,
+        server_id: &str,
+        user_id: &str,
+        role_ids: &[String],
+    ) -> Result<(), String> {
+        self.request(
+            reqwest::Method::POST,
+            &format!("/api/servers/{server_id}/members/{user_id}/roles"),
+            Some(serde_json::json!({ "roleIds": role_ids })),
         )?;
         Ok(())
     }

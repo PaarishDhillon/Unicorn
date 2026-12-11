@@ -43,6 +43,7 @@ enum Modal {
     Profile,
     Search,
     ConfirmDelete,
+    Roles,
 }
 
 pub struct RootView {
@@ -106,6 +107,11 @@ pub struct RootView {
     create_icon_color: String,
     slowmode_input: Entity<TextField>,
     editing_channel: Option<String>,
+    create_is_stage: bool,
+    create_locked: bool,
+    role_name_input: Entity<TextField>,
+    role_color: String,
+    role_perms: i64,
     screen_image: Option<Arc<gpui::RenderImage>>,
     new_channel_kind: String,
     user_volumes: HashMap<String, f32>,
@@ -292,6 +298,8 @@ impl RootView {
             cx.new(|cx| TextField::new(cx, "settings-avatar", "", "Avatar URL (leave empty for initial)", false));
         let slowmode_input =
             cx.new(|cx| TextField::new(cx, "slowmode", "", "Slowmode seconds (0 = off)", false));
+        let role_name_input =
+            cx.new(|cx| TextField::new(cx, "role-name", "", "Role name", false));
         let search_input =
             cx.new(|cx| TextField::new(cx, "search-query", "", "Search messages…", false));
         let search_subscription = cx.subscribe(
@@ -362,6 +370,11 @@ impl RootView {
             create_icon_color: "#5865F2".to_string(),
             slowmode_input,
             editing_channel: None,
+            create_is_stage: false,
+            create_locked: false,
+            role_name_input,
+            role_color: "#5865F2".to_string(),
+            role_perms: 0,
             screen_image: None,
             new_channel_kind: "text".to_string(),
             user_volumes: load_volumes(),
@@ -1287,6 +1300,8 @@ impl RootView {
 
     fn open_create_channel(&mut self, cx: &mut Context<Self>) {
         self.editing_channel = None;
+        self.create_is_stage = false;
+        self.create_locked = false;
         self.channel_name_input.update(cx, |field, cx| field.clear(cx));
         self.slowmode_input.update(cx, |field, cx| field.set_text(cx, "0"));
         self.new_channel_kind = "text".to_string();
@@ -1450,11 +1465,13 @@ impl RootView {
             return;
         };
         let kind = self.new_channel_kind.clone();
+        let is_stage = kind == "voice" && self.create_is_stage;
+        let is_locked = self.create_locked;
         self.mutation_task(
             cx,
             move |client| {
                 client
-                    .create_channel(&server_id, &name, &kind, slowmode)
+                    .create_channel(&server_id, &name, &kind, slowmode, is_stage, is_locked)
                     .map(|_| ())
             },
             |view, cx| {
@@ -1685,6 +1702,78 @@ impl RootView {
         }
         self.screen_image = None;
         cx.notify();
+    }
+
+    fn open_roles(&mut self, cx: &mut Context<Self>) {
+        self.role_name_input.update(cx, |field, cx| field.clear(cx));
+        self.role_color = "#5865F2".to_string();
+        self.role_perms = 3;
+        self.modal = Modal::Roles;
+        cx.notify();
+    }
+
+    fn submit_create_role(&mut self, cx: &mut Context<Self>) {
+        let name = self.role_name_input.read(cx).text().trim().to_string();
+        if name.is_empty() {
+            self.status = "Role name is required".into();
+            cx.notify();
+            return;
+        }
+        let Some(server_id) = self.active_server_id() else {
+            return;
+        };
+        let color = self.role_color.clone();
+        let perms = self.role_perms;
+        self.mutation_task(
+            cx,
+            move |client| {
+                client
+                    .create_role(&server_id, &name, &color, perms)
+                    .map(|_| ())
+            },
+            |view, cx| {
+                view.role_name_input.update(cx, |field, cx| field.clear(cx));
+                view.status = "Role created".into();
+                view.load_servers(cx);
+            },
+        );
+    }
+
+    fn delete_role(&mut self, role_id: String, cx: &mut Context<Self>) {
+        let Some(server_id) = self.active_server_id() else {
+            return;
+        };
+        self.mutation_task(
+            cx,
+            move |client| client.delete_role(&server_id, &role_id),
+            |view, cx| {
+                view.status = "Role deleted".into();
+                view.load_servers(cx);
+            },
+        );
+    }
+
+    fn toggle_member_role(&mut self, user_id: String, role_id: String, cx: &mut Context<Self>) {
+        let Some(server_id) = self.active_server_id() else {
+            return;
+        };
+        let mut current: Vec<String> = self
+            .active_server
+            .and_then(|i| self.servers.get(i))
+            .and_then(|s| s.member_roles.get(&user_id).cloned())
+            .unwrap_or_default();
+        if let Some(pos) = current.iter().position(|id| *id == role_id) {
+            current.remove(pos);
+        } else {
+            current.push(role_id);
+        }
+        self.mutation_task(
+            cx,
+            move |client| client.set_member_roles(&server_id, &user_id, &current),
+            |view, cx| {
+                view.load_servers(cx);
+            },
+        );
     }
 
     fn load_servers(&mut self, cx: &mut Context<Self>) {
@@ -2045,6 +2134,52 @@ impl RootView {
                         div()
                             .flex()
                             .flex_row()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("create-stage-toggle")
+                                    .rounded_md()
+                                    .px_3()
+                                    .py_1()
+                                    .text_sm()
+                                    .cursor_pointer()
+                                    .when(self.create_is_stage, |b| {
+                                        b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                                    })
+                                    .when(!self.create_is_stage, |b| {
+                                        b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_MUTED))
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.create_is_stage = !this.create_is_stage;
+                                        cx.notify();
+                                    }))
+                                    .child("🎤 Stage (voice)"),
+                            )
+                            .child(
+                                div()
+                                    .id("create-lock-toggle")
+                                    .rounded_md()
+                                    .px_3()
+                                    .py_1()
+                                    .text_sm()
+                                    .cursor_pointer()
+                                    .when(self.create_locked, |b| {
+                                        b.bg(rgb(theme::RED)).text_color(gpui::white())
+                                    })
+                                    .when(!self.create_locked, |b| {
+                                        b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_MUTED))
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.create_locked = !this.create_locked;
+                                        cx.notify();
+                                    }))
+                                    .child("🔒 Locked"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
                             .justify_end()
                             .items_center()
                             .gap_2()
@@ -2197,6 +2332,33 @@ impl RootView {
                             .iter()
                             .find_map(|s| top_role(s, &user.id))
                             .map(|r| r.name.clone());
+                        let viewer_owner = self
+                            .active_server
+                            .and_then(|i| self.servers.get(i))
+                            .map(|s| {
+                                self.user
+                                    .as_ref()
+                                    .map(|u| s.server.owner_id == u.id)
+                                    .unwrap_or(false)
+                            })
+                            .unwrap_or(false);
+                        let profile_roles: Vec<RoleDto> = self
+                            .active_server
+                            .and_then(|i| self.servers.get(i))
+                            .map(|s| {
+                                s.roles
+                                    .iter()
+                                    .filter(|r| !r.is_default)
+                                    .cloned()
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let assigned_roles: Vec<String> = self
+                            .active_server
+                            .and_then(|i| self.servers.get(i))
+                            .and_then(|s| s.member_roles.get(&user.id).cloned())
+                            .unwrap_or_default();
+                        let profile_uid = user.id.clone();
                         let is_self = self
                             .user
                             .as_ref()
@@ -2304,6 +2466,56 @@ impl RootView {
                                     .text_color(rgb(theme::TEXT_FAINT))
                                     .child(format!("Member since {}", fmt_date(user.created_at))),
                             )
+                            .when(viewer_owner && !profile_roles.is_empty(), |b| {
+                                b.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .mt_1()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                .child("ROLES"),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .flex_wrap()
+                                                .gap_1()
+                                                .children(profile_roles.iter().map(|r| {
+                                                    let rid = r.id.clone();
+                                                    let pid = profile_uid.clone();
+                                                    let selected =
+                                                        assigned_roles.contains(&r.id);
+                                                    div()
+                                                        .id(format!("role-assign-{rid}"))
+                                                        .rounded_full()
+                                                        .px_2()
+                                                        .py_0()
+                                                        .text_xs()
+                                                        .cursor_pointer()
+                                                        .when(selected, |c| {
+                                                            c.bg(rgb(parse_hex_color(
+                                                                &r.color,
+                                                            )))
+                                                            .text_color(gpui::white())
+                                                        })
+                                                        .when(!selected, |c| {
+                                                            c.bg(rgb(theme::BG_MAIN))
+                                                                .text_color(rgb(theme::TEXT_MUTED))
+                                                        })
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.toggle_member_role(pid.clone(), rid.clone(), cx);
+                                                        }))
+                                                        .child(r.name.clone())
+                                                }))
+                                        ),
+                                )
+                            })
                             .child(
                                 div()
                                     .flex()
@@ -2470,6 +2682,182 @@ impl RootView {
                             ),
                     ),
             ),
+            Modal::Roles => (
+                "Server Roles",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(theme::TEXT_FAINT))
+                            .child("CURRENT ROLES"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .children(
+                                self.active_server
+                                    .and_then(|i| self.servers.get(i))
+                                    .map(|s| s.roles.clone())
+                                    .unwrap_or_default()
+                                    .iter()
+                                    .map(|r| {
+                                        let rid = r.id.clone();
+                                        div()
+                                            .id(format!("role-row-{}", r.id))
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .rounded_md()
+                                            .px_2()
+                                            .py_1()
+                                            .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                            .child(
+                                                div()
+                                                    .size(px(10.0))
+                                                    .flex_none()
+                                                    .rounded_full()
+                                                    .bg(rgb(parse_hex_color(&r.color))),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(theme::TEXT_BODY))
+                                                    .child(r.name.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(theme::TEXT_FAINT))
+                                                    .child(format!(
+                                                        "{} permissions{}",
+                                                        r.permissions.count_ones(),
+                                                        if r.is_default { " · default" } else { "" }
+                                                    )),
+                                            )
+                                            .child(div().flex_1())
+                                            .when(!r.is_default, |d| {
+                                                d.child(
+                                                    div()
+                                                        .id(format!("role-del-{rid}"))
+                                                        .px_1()
+                                                        .text_xs()
+                                                        .cursor_pointer()
+                                                        .text_color(rgb(theme::TEXT_FAINT))
+                                                        .hover(|s| s.text_color(rgb(theme::RED)))
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.delete_role(rid.clone(), cx);
+                                                        }))
+                                                        .child("✕"),
+                                                )
+                                            })
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(theme::TEXT_FAINT))
+                            .child("NEW ROLE"),
+                    )
+                    .child(self.role_name_input.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .children(
+                                ["#5865F2", "#EB459E", "#FEE75C", "#57F287", "#ED4245", "#FAA61A", "#9B59B6", "#1ABC9C"]
+                                    .iter()
+                                    .map(|c| {
+                                        let c = *c;
+                                        let selected = self.role_color == c;
+                                        div()
+                                            .id(format!("role-swatch-{c}"))
+                                            .size(px(24.0))
+                                            .rounded_full()
+                                            .cursor_pointer()
+                                            .bg(rgb(parse_hex_color(c)))
+                                            .when(selected, |b| {
+                                                b.border_3().border_color(gpui::white())
+                                            })
+                                            .when(!selected, |b| {
+                                                b.border_3().border_color(rgb(theme::BG_ELEVATED))
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.role_color = c.to_string();
+                                                cx.notify();
+                                            }))
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap_1()
+                            .children(
+                                [
+                                    (1i64, "View"),
+                                    (2, "Send"),
+                                    (4, "Connect"),
+                                    (8, "Stream"),
+                                    (16, "Manage Channels"),
+                                    (32, "Manage Server"),
+                                    (64, "Move Members"),
+                                ]
+                                    .iter()
+                                    .map(|(bit, label)| {
+                                        let bit = *bit;
+                                        let selected = self.role_perms & bit != 0;
+                                        div()
+                                            .id(format!("perm-{bit}"))
+                                            .rounded_full()
+                                            .px_2()
+                                            .py_0()
+                                            .text_xs()
+                                            .cursor_pointer()
+                                            .when(selected, |b| {
+                                                b.bg(rgb(theme::ACCENT))
+                                                    .text_color(gpui::white())
+                                            })
+                                            .when(!selected, |b| {
+                                                b.bg(rgb(theme::BG_MAIN))
+                                                    .text_color(rgb(theme::TEXT_MUTED))
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.role_perms ^= bit;
+                                                cx.notify();
+                                            }))
+                                            .child(*label)
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_end()
+                            .items_center()
+                            .gap_2()
+                            .child(self.modal_cancel_button(cx))
+                            .child(self.modal_primary_button(
+                                "modal-create-role",
+                                "Create Role",
+                                cx,
+                                Self::submit_create_role,
+                            )),
+                    ),
+            ),
             Modal::None => ("", div()),
         };
 
@@ -2478,9 +2866,10 @@ impl RootView {
         let vw = window.viewport_size().width / window.scale_factor();
         let vh = window.viewport_size().height / window.scale_factor();
         let est_h = match self.modal {
-            Modal::Settings => 520.0,
+            Modal::Settings => 560.0,
             Modal::Profile => 340.0,
             Modal::Search => 480.0,
+            Modal::Roles => 560.0,
             _ => 220.0,
         };
         div()
@@ -3198,6 +3587,24 @@ impl RootView {
                                 )
                             })
 
+                            .when(!self.show_friends && is_server_owner_view, |d| {
+                                d.child(
+                                    div()
+                                        .id("nav-roles")
+                                        .rounded_full()
+                                        .px_2()
+                                        .py_0()
+                                        .text_xs()
+                                        .cursor_pointer()
+                                        .bg(rgb(theme::BG_MAIN))
+                                        .text_color(rgb(theme::TEXT_FAINT))
+                                        .hover(|s| s.text_color(rgb(theme::TEXT_PRIMARY)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_roles(cx);
+                                        }))
+                                        .child("Roles"),
+                                )
+                            })
                             .when(!self.show_friends, |d| {
                                 d.child(
                                     div()
@@ -3954,11 +4361,26 @@ impl RootView {
                                         )
                                         .child(
                                             div()
+                                                .flex()
+                                                .flex_col()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .truncate()
-                                                .text_color(rgb(name_color))
-                                                .child(member.display_name.clone()),
+                                                .child(
+                                                    div()
+                                                        .truncate()
+                                                        .text_sm()
+                                                        .text_color(rgb(name_color))
+                                                        .child(member.display_name.clone()),
+                                                )
+                                                .when(!member.status_text.is_empty(), |d| {
+                                                    d.child(
+                                                        div()
+                                                            .truncate()
+                                                            .text_xs()
+                                                            .text_color(rgb(theme::TEXT_FAINT))
+                                                            .child(member.status_text.clone()),
+                                                    )
+                                                }),
                                         )
                                         .child(
                                             div()
