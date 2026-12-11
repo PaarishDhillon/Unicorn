@@ -64,7 +64,7 @@ impl gpui::Render for DragPreview {
     ) -> impl IntoElement {
         div()
             .rounded_md()
-            .bg(rgb(theme::ACCENT))
+            .bg(rgb(theme::accent()))
             .px_2()
             .py_1()
             .text_xs()
@@ -217,7 +217,7 @@ pub struct RootView {
 }
 
 fn parse_hex_color(s: &str) -> u32 {
-    u32::from_str_radix(s.trim_start_matches('#'), 16).unwrap_or(theme::ACCENT)
+    u32::from_str_radix(s.trim_start_matches('#'), 16).unwrap_or(theme::accent())
 }
 
 /// Top assigned role (name, color hex) for a member, if any.
@@ -328,6 +328,7 @@ struct LocalSettings {
     turn_credential: String,
     custom_stun: String,
     notifications_enabled: bool,
+    theme: String,
 }
 
 impl Default for LocalSettings {
@@ -351,6 +352,7 @@ impl Default for LocalSettings {
             turn_credential: String::new(),
             custom_stun: String::new(),
             notifications_enabled: true,
+            theme: "unicorn".to_string(),
         }
     }
 }
@@ -429,6 +431,10 @@ fn load_settings() -> LocalSettings {
     s.turn_credential = get_str("turnCredential");
     s.custom_stun = get_str("customStun");
     s.notifications_enabled = get_bool("notificationsEnabled", true);
+    let theme_id = get_str("theme");
+    if !theme_id.is_empty() {
+        s.theme = theme_id;
+    }
     // One-time quality upgrade: installs saved before the native/highest
     // defaults existed get bumped from the old 720p30/2.5Mbps defaults.
     if map.get("qualityV2").and_then(|v| v.as_bool()) != Some(true) {
@@ -469,6 +475,7 @@ fn save_settings(s: &LocalSettings) {
         "turnCredential": s.turn_credential,
         "customStun": s.custom_stun,
         "notificationsEnabled": s.notifications_enabled,
+        "theme": s.theme,
         "qualityV2": true,
     });
     if let Ok(text) = serde_json::to_string(&text) {
@@ -509,9 +516,9 @@ fn md_inline(src: &str) -> (String, Vec<(std::ops::Range<usize>, gpui::Highlight
                     styles.push((
                         start..out.len(),
                         gpui::HighlightStyle {
-                            color: Some(rgb(theme::ACCENT).into()),
+                            color: Some(rgb(theme::accent()).into()),
                             underline: Some(gpui::UnderlineStyle {
-                                color: Some(rgb(theme::ACCENT).into()),
+                                color: Some(rgb(theme::accent()).into()),
                                 thickness: px(1.0),
                                 wavy: false,
                             }),
@@ -532,9 +539,9 @@ fn md_inline(src: &str) -> (String, Vec<(std::ops::Range<usize>, gpui::Highlight
             styles.push((
                 start..out.len(),
                 gpui::HighlightStyle {
-                    color: Some(rgb(theme::ACCENT).into()),
+                    color: Some(rgb(theme::accent()).into()),
                     underline: Some(gpui::UnderlineStyle {
-                        color: Some(rgb(theme::ACCENT).into()),
+                        color: Some(rgb(theme::accent()).into()),
                         thickness: px(1.0),
                         wavy: false,
                     }),
@@ -573,7 +580,7 @@ fn md_inline(src: &str) -> (String, Vec<(std::ops::Range<usize>, gpui::Highlight
                     start..out.len(),
                     gpui::HighlightStyle {
                         color: Some(rgb(0xE8B4B8).into()),
-                        background_color: Some(rgb(theme::BG_RAIL).into()),
+                        background_color: Some(rgb(theme::bg_rail()).into()),
                         ..Default::default()
                     },
                 ));
@@ -667,10 +674,10 @@ fn b64_decode(input: &str) -> Option<Vec<u8>> {
 
 fn presence_color(presence: &str) -> u32 {
     match presence {
-        "online" => theme::GREEN,
-        "idle" => theme::AMBER,
-        "dnd" => theme::RED,
-        _ => theme::TEXT_FAINT,
+        "online" => theme::green(),
+        "idle" => theme::amber(),
+        "dnd" => theme::red(),
+        _ => theme::text_faint(),
     }
 }
 
@@ -823,6 +830,7 @@ impl RootView {
             },
         );
         let local_settings = load_settings();
+        theme::set_theme(&local_settings.theme);
         let mut view = Self {
             connect,
             screen: Screen::Connect,
@@ -2389,7 +2397,7 @@ impl RootView {
             .items_center()
             .gap_3()
             .rounded_lg()
-            .bg(rgb(theme::BG_SIDEBAR))
+            .bg(rgb(theme::bg_sidebar()))
             .px_3()
             .py_2()
             .child(
@@ -2402,13 +2410,13 @@ impl RootView {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(theme::TEXT_BODY))
+                            .text_color(rgb(theme::text_body()))
                             .child(title.to_string()),
                     )
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(theme::TEXT_FAINT))
+                            .text_color(rgb(theme::text_faint()))
                             .child(desc.to_string()),
                     ),
             )
@@ -2421,9 +2429,9 @@ impl RootView {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .cursor_pointer()
-                    .when(on, |b| b.bg(rgb(theme::ACCENT)).text_color(gpui::white()))
+                    .when(on, |b| b.bg(rgb(theme::accent())).text_color(gpui::white()))
                     .when(!on, |b| {
-                        b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_MUTED))
+                        b.bg(rgb(theme::bg_main())).text_color(rgb(theme::text_muted()))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         match kind {
@@ -2495,10 +2503,10 @@ impl RootView {
                     .truncate()
                     .cursor_pointer()
                     .when(is_selected, |b| {
-                        b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                        b.bg(rgb(theme::accent())).text_color(gpui::white())
                     })
                     .when(!is_selected, |b| {
-                        b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_MUTED))
+                        b.bg(rgb(theme::bg_main())).text_color(rgb(theme::text_muted()))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if input {
@@ -2652,11 +2660,11 @@ impl RootView {
             .text_sm()
             .cursor_pointer()
             .when(selected, |b| {
-                b.bg(rgb(theme::BG_ACTIVE)).text_color(gpui::white())
+                b.bg(rgb(theme::bg_active())).text_color(gpui::white())
             })
             .when(!selected, |b| {
-                b.text_color(rgb(theme::TEXT_MUTED))
-                    .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                b.text_color(rgb(theme::text_muted()))
+                    .hover(|s| s.bg(rgb(theme::bg_hover())))
             })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.settings_tab = key.to_string();
@@ -2685,10 +2693,10 @@ impl RootView {
             .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
             .when(primary, |b| {
-                b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                b.bg(rgb(theme::accent())).text_color(gpui::white())
             })
             .when(!primary, |b| {
-                b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_MUTED))
+                b.bg(rgb(theme::bg_main())).text_color(rgb(theme::text_muted()))
             })
             .on_click(cx.listener(move |this, _, _, cx| act(this, cx)))
             .child(text.to_string())
@@ -2713,12 +2721,12 @@ impl RootView {
             .text_sm()
             .cursor_pointer()
             .when(selected, |b| {
-                b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                b.bg(rgb(theme::accent())).text_color(gpui::white())
             })
             .when(!selected, |b| {
-                b.bg(rgb(theme::BG_MAIN))
-                    .text_color(rgb(theme::TEXT_MUTED))
-                    .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                b.bg(rgb(theme::bg_main()))
+                    .text_color(rgb(theme::text_muted()))
+                    .hover(|s| s.bg(rgb(theme::bg_hover())))
             })
             .on_click(cx.listener(move |this, _, _, cx| act(this, cx)))
             .child(text)
@@ -2754,9 +2762,9 @@ impl RootView {
             .py_1()
             .text_sm()
             .cursor_pointer()
-            .text_color(rgb(if danger { theme::RED } else { theme::TEXT_BODY }))
+            .text_color(rgb(if danger { theme::red() } else { theme::text_body() }))
             .hover(move |s| {
-                s.bg(rgb(if danger { theme::RED } else { theme::ACCENT }))
+                s.bg(rgb(if danger { theme::red() } else { theme::accent() }))
                     .text_color(gpui::white())
             })
             .on_click(cx.listener(move |this, _, _, cx| act(this, cx)))
@@ -2897,7 +2905,7 @@ impl RootView {
                         div()
                             .truncate()
                             .text_xs()
-                            .text_color(rgb(theme::TEXT_FAINT))
+                            .text_color(rgb(theme::text_faint()))
                             .child(format!("@{}", user.username)),
                     ),
             )
@@ -2940,7 +2948,7 @@ impl RootView {
                             .py_1()
                             .pl_6()
                             .text_xs()
-                            .text_color(rgb(theme::TEXT_FAINT))
+                            .text_color(rgb(theme::text_faint()))
                             .child("No servers you manage where they aren't already a member"),
                     );
                 }
@@ -2994,7 +3002,7 @@ impl RootView {
                                 .flex_1()
                                 .min_w_0()
                                 .text_xs()
-                                .text_color(rgb(theme::TEXT_MUTED))
+                                .text_color(rgb(theme::text_muted()))
                                 .child("User Volume"),
                         )
                         .child(
@@ -3005,9 +3013,9 @@ impl RootView {
                                 .py_0()
                                 .text_xs()
                                 .cursor_pointer()
-                                .bg(rgb(theme::BG_MAIN))
-                                .text_color(rgb(theme::TEXT_MUTED))
-                                .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                .bg(rgb(theme::bg_main()))
+                                .text_color(rgb(theme::text_muted()))
+                                .hover(|s| s.bg(rgb(theme::bg_hover())))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.adjust_user_volume(minus_id.clone(), -0.25, cx);
                                 }))
@@ -3016,7 +3024,7 @@ impl RootView {
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(theme::TEXT_BODY))
+                                .text_color(rgb(theme::text_body()))
                                 .child(format!("{vol_pct}%")),
                         )
                         .child(
@@ -3027,9 +3035,9 @@ impl RootView {
                                 .py_0()
                                 .text_xs()
                                 .cursor_pointer()
-                                .bg(rgb(theme::BG_MAIN))
-                                .text_color(rgb(theme::TEXT_MUTED))
-                                .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                .bg(rgb(theme::bg_main()))
+                                .text_color(rgb(theme::text_muted()))
+                                .hover(|s| s.bg(rgb(theme::bg_hover())))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.adjust_user_volume(plus_id.clone(), 0.25, cx);
                                 }))
@@ -3058,7 +3066,7 @@ impl RootView {
                         .px_2()
                         .py_1()
                         .text_sm()
-                        .text_color(rgb(theme::TEXT_FAINT))
+                        .text_color(rgb(theme::text_faint()))
                         .child("Friend Request Sent"),
                 );
             }
@@ -3197,8 +3205,8 @@ impl RootView {
                 .w(px(320.0))
                 .rounded_2xl()
                 .border_1()
-                .border_color(rgb(theme::GREEN))
-                .bg(rgb(theme::BG_RAIL))
+                .border_color(rgb(theme::green()))
+                .bg(rgb(theme::bg_rail()))
                 .p_4()
                 .flex()
                 .flex_col()
@@ -3216,7 +3224,7 @@ impl RootView {
                                 .rounded_2xl()
                                 .overflow_hidden()
                                 .border_2()
-                                .border_color(rgb(theme::GREEN))
+                                .border_color(rgb(theme::green()))
                                 .bg(rgb(parse_hex_color(&caller.avatar_color)))
                                 .flex()
                                 .items_center()
@@ -3257,7 +3265,7 @@ impl RootView {
                                     div()
                                         .text_xs()
                                         .font_weight(FontWeight::BOLD)
-                                        .text_color(rgb(theme::GREEN))
+                                        .text_color(rgb(theme::green()))
                                         .child("INCOMING CALL"),
                                 )
                                 .child(
@@ -3265,13 +3273,13 @@ impl RootView {
                                         .truncate()
                                         .text_base()
                                         .font_weight(FontWeight::BOLD)
-                                        .text_color(rgb(theme::TEXT_PRIMARY))
+                                        .text_color(rgb(theme::text_primary()))
                                         .child(display.clone()),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(rgb(theme::TEXT_FAINT))
+                                        .text_color(rgb(theme::text_faint()))
                                         .child("Direct Voice & Stream Call"),
                                 ),
                         ),
@@ -3293,9 +3301,9 @@ impl RootView {
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .cursor_pointer()
-                                .bg(rgb(theme::RED))
+                                .bg(rgb(theme::red()))
                                 .text_color(gpui::white())
-                                .hover(|s| s.bg(rgb(theme::RED_HOVER)))
+                                .hover(|s| s.bg(rgb(theme::red_hover())))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.decline_incoming_call(cx);
                                 }))
@@ -3313,9 +3321,9 @@ impl RootView {
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .cursor_pointer()
-                                .bg(rgb(theme::GREEN))
+                                .bg(rgb(theme::green()))
                                 .text_color(gpui::white())
-                                .hover(|s| s.bg(rgb(theme::GREEN_HOVER)))
+                                .hover(|s| s.bg(rgb(theme::green_hover())))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.accept_incoming_call(cx);
                                 }))
@@ -3335,7 +3343,7 @@ impl RootView {
                     .rounded_2xl()
                     .border_1()
                     .border_color(rgb(0x46337E))
-                    .bg(rgb(theme::BG_RAIL))
+                    .bg(rgb(theme::bg_rail()))
                     .px_4()
                     .py_3()
                     .flex()
@@ -3352,13 +3360,13 @@ impl RootView {
                                 div()
                                     .text_xs()
                                     .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(theme::ACCENT))
+                                    .text_color(rgb(theme::accent()))
                                     .child("Calling Friend..."),
                             )
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(theme::TEXT_FAINT))
+                                    .text_color(rgb(theme::text_faint()))
                                     .child("Waiting for answer"),
                             ),
                     )
@@ -3368,13 +3376,13 @@ impl RootView {
                             .size(px(36.0))
                             .flex_none()
                             .rounded_2xl()
-                            .bg(rgb(theme::RED))
+                            .bg(rgb(theme::red()))
                             .text_color(gpui::white())
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(theme::RED_HOVER)))
+                            .hover(|s| s.bg(rgb(theme::red_hover())))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.hangup_call(cx);
                             }))
@@ -4224,9 +4232,9 @@ impl RootView {
             .text_sm()
             .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
-            .bg(rgb(theme::ACCENT))
+            .bg(rgb(theme::accent()))
             .text_color(gpui::white())
-            .hover(|s| s.bg(rgb(theme::ACCENT_HOVER)))
+            .hover(|s| s.bg(rgb(theme::accent_hover())))
             .on_click(cx.listener(move |this, _, _, cx| handler(this, cx)))
             .child(label)
     }
@@ -4240,8 +4248,8 @@ impl RootView {
             .text_sm()
             .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
-            .text_color(rgb(theme::TEXT_MUTED))
-            .hover(|s| s.bg(rgb(theme::BG_HOVER)).text_color(rgb(theme::TEXT_BODY)))
+            .text_color(rgb(theme::text_muted()))
+            .hover(|s| s.bg(rgb(theme::bg_hover())).text_color(rgb(theme::text_body())))
             .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
             .child("Cancel")
     }
@@ -4259,7 +4267,7 @@ impl RootView {
                         div()
                             .text_xs()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(theme::TEXT_FAINT))
+                            .text_color(rgb(theme::text_faint()))
                             .child("ICON COLOR"),
                     )
                     .child(
@@ -4283,7 +4291,7 @@ impl RootView {
                                                 b.border_3().border_color(gpui::white())
                                             })
                                             .when(!selected, |b| {
-                                                b.border_3().border_color(rgb(theme::BG_ELEVATED))
+                                                b.border_3().border_color(rgb(theme::bg_elevated()))
                                             })
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.create_icon_color = c.to_string();
@@ -4357,10 +4365,10 @@ impl RootView {
                                     .text_sm()
                                     .cursor_pointer()
                                     .when(self.new_channel_kind == "text", |b| {
-                                        b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                                        b.bg(rgb(theme::accent())).text_color(gpui::white())
                                     })
                                     .when(self.new_channel_kind != "text", |b| {
-                                        b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_MUTED))
+                                        b.bg(rgb(theme::bg_main())).text_color(rgb(theme::text_muted()))
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.new_channel_kind = "text".to_string();
@@ -4377,10 +4385,10 @@ impl RootView {
                                     .text_sm()
                                     .cursor_pointer()
                                     .when(self.new_channel_kind == "voice", |b| {
-                                        b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                                        b.bg(rgb(theme::accent())).text_color(gpui::white())
                                     })
                                     .when(self.new_channel_kind != "voice", |b| {
-                                        b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_MUTED))
+                                        b.bg(rgb(theme::bg_main())).text_color(rgb(theme::text_muted()))
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.new_channel_kind = "voice".to_string();
@@ -4394,7 +4402,7 @@ impl RootView {
                         div()
                             .text_xs()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(theme::TEXT_FAINT))
+                            .text_color(rgb(theme::text_faint()))
                             .child("SLOWMODE"),
                     )
                     .child(self.slowmode_input.clone())
@@ -4405,7 +4413,7 @@ impl RootView {
                                 div()
                                     .text_xs()
                                     .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(theme::TEXT_FAINT))
+                                    .text_color(rgb(theme::text_faint()))
                                     .child("TOPIC"),
                             )
                             .child(self.channel_topic_input.clone())
@@ -4415,7 +4423,7 @@ impl RootView {
                         div()
                             .text_xs()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(theme::TEXT_FAINT))
+                            .text_color(rgb(theme::text_faint()))
                             .child("CATEGORY"),
                     )
                     .child(
@@ -4435,12 +4443,12 @@ impl RootView {
                                         .text_sm()
                                         .cursor_pointer()
                                         .when(selected_none, |b| {
-                                            b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                                            b.bg(rgb(theme::accent())).text_color(gpui::white())
                                         })
                                         .when(!selected_none, |b| {
-                                            b.bg(rgb(theme::BG_MAIN))
-                                                .text_color(rgb(theme::TEXT_MUTED))
-                                                .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                            b.bg(rgb(theme::bg_main()))
+                                                .text_color(rgb(theme::text_muted()))
+                                                .hover(|s| s.bg(rgb(theme::bg_hover())))
                                         })
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.create_category_id = None;
@@ -4467,13 +4475,13 @@ impl RootView {
                                                 .text_sm()
                                                 .cursor_pointer()
                                                 .when(selected, |b| {
-                                                    b.bg(rgb(theme::ACCENT))
+                                                    b.bg(rgb(theme::accent()))
                                                         .text_color(gpui::white())
                                                 })
                                                 .when(!selected, |b| {
-                                                    b.bg(rgb(theme::BG_MAIN))
-                                                        .text_color(rgb(theme::TEXT_MUTED))
-                                                        .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                                    b.bg(rgb(theme::bg_main()))
+                                                        .text_color(rgb(theme::text_muted()))
+                                                        .hover(|s| s.bg(rgb(theme::bg_hover())))
                                                 })
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.create_category_id = Some(cid.clone());
@@ -4498,10 +4506,10 @@ impl RootView {
                                     .text_sm()
                                     .cursor_pointer()
                                     .when(self.create_is_stage, |b| {
-                                        b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                                        b.bg(rgb(theme::accent())).text_color(gpui::white())
                                     })
                                     .when(!self.create_is_stage, |b| {
-                                        b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_MUTED))
+                                        b.bg(rgb(theme::bg_main())).text_color(rgb(theme::text_muted()))
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.create_is_stage = !this.create_is_stage;
@@ -4518,10 +4526,10 @@ impl RootView {
                                     .text_sm()
                                     .cursor_pointer()
                                     .when(self.create_locked, |b| {
-                                        b.bg(rgb(theme::RED)).text_color(gpui::white())
+                                        b.bg(rgb(theme::red())).text_color(gpui::white())
                                     })
                                     .when(!self.create_locked, |b| {
-                                        b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_MUTED))
+                                        b.bg(rgb(theme::bg_main())).text_color(rgb(theme::text_muted()))
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.create_locked = !this.create_locked;
@@ -4550,7 +4558,7 @@ impl RootView {
                             div()
                                 .text_xs()
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(theme::TEXT_FAINT))
+                                .text_color(rgb(theme::text_faint()))
                                 .child("PERMISSIONS BY ROLE — click a cell: inherit → allow → deny"),
                         )
                         .child(
@@ -4566,7 +4574,7 @@ impl RootView {
                                         .flex_none()
                                         .text_center()
                                         .text_xs()
-                                        .text_color(rgb(theme::TEXT_FAINT))
+                                        .text_color(rgb(theme::text_faint()))
                                         .child(*label)
                                 })),
                         )
@@ -4583,7 +4591,7 @@ impl RootView {
                                         .flex_none()
                                         .truncate()
                                         .text_sm()
-                                        .text_color(rgb(theme::TEXT_BODY))
+                                        .text_color(rgb(theme::text_body()))
                                         .child(role.name.clone()),
                                 )
                                 .children(bits.iter().map(|(bit, _)| {
@@ -4597,9 +4605,9 @@ impl RootView {
                                         })
                                         .map(|o| o.allowed);
                                     let (bg, fg, sym) = match current {
-                                        None => (theme::BG_MAIN, theme::TEXT_FAINT, "—"),
-                                        Some(true) => (theme::GREEN, 0xFFFFFF, "✓"),
-                                        Some(false) => (theme::RED, 0xFFFFFF, "✕"),
+                                        None => (theme::bg_main(), theme::text_faint(), "—"),
+                                        Some(true) => (theme::green(), 0xFFFFFF, "✓"),
+                                        Some(false) => (theme::red(), 0xFFFFFF, "✕"),
                                     };
                                     let cid_cell = channel_id.clone();
                                     let rid_cell = rid.clone();
@@ -4662,6 +4670,7 @@ impl RootView {
             ),
             Modal::Settings => (
                 match self.settings_tab.as_str() {
+                    "appearance" => "Appearance",
                     "voice" => "Voice & Audio",
                     "stream" => "Streaming Defaults (Free & Unlocked)",
                     "network" => "Local Host & P2P Network",
@@ -4672,7 +4681,7 @@ impl RootView {
                         div()
                             .text_xs()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(theme::TEXT_FAINT))
+                            .text_color(rgb(theme::text_faint()))
                             .child(text.to_string())
                     };
                     let banner_text = self
@@ -4701,12 +4710,12 @@ impl RootView {
                             .w_full()
                             .rounded_lg()
                             .overflow_hidden()
-                            .bg(rgb(theme::BG_MAIN))
+                            .bg(rgb(theme::bg_main()))
                             .flex()
                             .items_center()
                             .justify_center()
                             .text_xs()
-                            .text_color(rgb(theme::TEXT_FAINT))
+                            .text_color(rgb(theme::text_faint()))
                             .child("No banner set")
                             .into_any()
                     } else {
@@ -4716,7 +4725,7 @@ impl RootView {
                             .w_full()
                             .rounded_lg()
                             .overflow_hidden()
-                            .bg(rgb(theme::BG_MAIN))
+                            .bg(rgb(theme::bg_main()))
                             .child(gpui::img(media_url(&banner_text)).size_full())
                             .into_any()
                     };
@@ -4845,7 +4854,7 @@ impl RootView {
                                                         b.border_3().border_color(gpui::white())
                                                     })
                                                     .when(!selected, |b| {
-                                                        b.border_3().border_color(rgb(theme::BG_ELEVATED))
+                                                        b.border_3().border_color(rgb(theme::bg_elevated()))
                                                     })
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.settings_avatar_color = c.to_string();
@@ -4888,10 +4897,10 @@ impl RootView {
                                             .text_sm()
                                             .cursor_pointer()
                                             .when(selected, |b| {
-                                                b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                                                b.bg(rgb(theme::accent())).text_color(gpui::white())
                                             })
                                             .when(!selected, |b| {
-                                                b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_MUTED))
+                                                b.bg(rgb(theme::bg_main())).text_color(rgb(theme::text_muted()))
                                             })
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.settings_presence = value.clone();
@@ -4953,7 +4962,7 @@ impl RootView {
                                     .rounded_lg()
                                     .border_1()
                                     .border_color(rgb(0x46337E))
-                                    .bg(rgb(theme::BG_SIDEBAR))
+                                    .bg(rgb(theme::bg_sidebar()))
                                     .p_3()
                                     .child(
                                         div()
@@ -4967,7 +4976,7 @@ impl RootView {
                                                     .min_w_0()
                                                     .text_sm()
                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(rgb(theme::TEXT_BODY))
+                                                    .text_color(rgb(theme::text_body()))
                                                     .child("Voice Activity Mode"),
                                             )
                                             .child(
@@ -4980,10 +4989,10 @@ impl RootView {
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .cursor_pointer()
                                                     .when(ptt_on, |b| {
-                                                        b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                                                        b.bg(rgb(theme::accent())).text_color(gpui::white())
                                                     })
                                                     .when(!ptt_on, |b| {
-                                                        b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_MUTED))
+                                                        b.bg(rgb(theme::bg_main())).text_color(rgb(theme::text_muted()))
                                                     })
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.local_settings.ptt_enabled =
@@ -5011,7 +5020,7 @@ impl RootView {
                                         .items_center()
                                         .gap_3()
                                         .rounded_md()
-                                        .bg(rgb(theme::BG_MAIN))
+                                        .bg(rgb(theme::bg_main()))
                                         .px_3()
                                         .py_2()
                                         .child(
@@ -5019,7 +5028,7 @@ impl RootView {
                                                 .flex_1()
                                                 .min_w_0()
                                                 .text_xs()
-                                                .text_color(rgb(theme::TEXT_MUTED))
+                                                .text_color(rgb(theme::text_muted()))
                                                 .child("Push-to-Talk Keybind"),
                                         )
                                         .child(
@@ -5031,7 +5040,7 @@ impl RootView {
                                                 .text_sm()
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .cursor_pointer()
-                                                .bg(rgb(theme::ACCENT))
+                                                .bg(rgb(theme::accent()))
                                                 .text_color(gpui::white())
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.ptt_capturing = true;
@@ -5061,13 +5070,13 @@ impl RootView {
                                                         .flex_1()
                                                         .min_w_0()
                                                         .text_xs()
-                                                        .text_color(rgb(theme::TEXT_MUTED))
+                                                        .text_color(rgb(theme::text_muted()))
                                                         .child("Noise Gate Threshold"),
                                                 )
                                                 .child(
                                                     div()
                                                         .text_xs()
-                                                        .text_color(rgb(theme::TEXT_BODY))
+                                                        .text_color(rgb(theme::text_body()))
                                                         .child(format!("{}%", vad_pct.round() as i64)),
                                                 ),
                                         )
@@ -5085,11 +5094,11 @@ impl RootView {
                                                         .h_full()
                                                         .rounded_sm()
                                                         .bg(rgb(if at_threshold {
-                                                            theme::AMBER
+                                                            theme::amber()
                                                         } else if lit {
-                                                            theme::GREEN
+                                                            theme::green()
                                                         } else {
-                                                            theme::BG_MAIN
+                                                            theme::bg_main()
                                                         }))
                                                 })),
                                         )
@@ -5111,7 +5120,7 @@ impl RootView {
                                                         .flex_1()
                                                         .min_w_0()
                                                         .text_xs()
-                                                        .text_color(rgb(theme::TEXT_FAINT))
+                                                        .text_color(rgb(theme::text_faint()))
                                                         .child("Lower = more sensitive. Amber segment marks the gate."),
                                                 )
                                                 .child(self.settings_small_btn(cx, "vad-plus", "+", false, |this, cx| {
@@ -5125,7 +5134,7 @@ impl RootView {
                                         .child(
                                             div()
                                                 .text_xs()
-                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                .text_color(rgb(theme::text_faint()))
                                                 .child("Join a voice channel to test your mic — the meter is live while connected."),
                                         ),
                                 )
@@ -5180,11 +5189,11 @@ impl RootView {
                                 .text_sm()
                                 .cursor_pointer()
                                 .when(selected, |b| {
-                                    b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                                    b.bg(rgb(theme::accent())).text_color(gpui::white())
                                 })
                                 .when(!selected, |b| {
-                                    b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_MUTED))
-                                        .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                    b.bg(rgb(theme::bg_main())).text_color(rgb(theme::text_muted()))
+                                        .hover(|s| s.bg(rgb(theme::bg_hover())))
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| act(this, cx)))
                                 .child(text)
@@ -5193,7 +5202,7 @@ impl RootView {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .text_color(rgb(theme::text_muted()))
                                     .child("Configure your default Go Live settings. Applied to your next screen share; all options are processed locally on your machine."),
                             )
                             .child(label("DEFAULT RESOLUTION"))
@@ -5303,10 +5312,113 @@ impl RootView {
                                             .px_3()
                                             .py_1()
                                             .text_sm()
-                                            .bg(rgb(theme::BG_MAIN))
-                                            .text_color(rgb(theme::TEXT_FAINT))
+                                            .bg(rgb(theme::bg_main()))
+                                            .text_color(rgb(theme::text_faint()))
                                             .child("AV1 / VP9 unavailable on desktop"),
                                     ),
+                            );
+                    } else if self.settings_tab == "appearance" {
+                        content = content
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::text_muted()))
+                                    .child("Pick the whole app's color identity. Every theme is free here — no Nitro required. Changes apply instantly."),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .gap_3()
+                                    .children(theme::theme_list().iter().map(|def| {
+                                        let selected = self.local_settings.theme == def.id;
+                                        let tid = def.id.to_string();
+                                        div()
+                                            .id(format!("theme-card-{tid}"))
+                                            .w(px(170.0))
+                                            .flex_none()
+                                            .rounded_xl()
+                                            .border_2()
+                                            .border_color(rgb(if selected {
+                                                theme::horn_gold()
+                                            } else {
+                                                0x46337E
+                                            }))
+                                            .bg(rgb(theme::bg_sidebar()))
+                                            .p_3()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_2()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(rgb(theme::bg_hover())))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.local_settings.theme = tid.clone();
+                                                theme::set_theme(&tid);
+                                                this.persist_local_settings();
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                div()
+                                                    .h(px(56.0))
+                                                    .rounded_lg()
+                                                    .overflow_hidden()
+                                                    .bg(rgb(def.palette.bg_main))
+                                                    .flex()
+                                                    .flex_col()
+                                                    .child(
+                                                        div()
+                                                            .h(px(10.0))
+                                                            .flex_none()
+                                                            .bg(rgb(def.palette.bg_sidebar)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .gap_2()
+                                                            .px_2()
+                                                            .pt_2()
+                                                            .child(
+                                                                div()
+                                                                    .size(px(12.0))
+                                                                    .flex_none()
+                                                                    .rounded_2xl()
+                                                                    .bg(rgb(def.palette.horn_gold)),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .h(px(8.0))
+                                                                    .flex_1()
+                                                                    .rounded_2xl()
+                                                                    .bg(rgb(def.palette.accent)),
+                                                            ),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(theme::text_body()))
+                                                    .child(def.name),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .when(selected, |d| {
+                                                        d.text_color(rgb(theme::green()))
+                                                    })
+                                                    .when(!selected, |d| {
+                                                        d.text_color(rgb(theme::text_faint()))
+                                                    })
+                                                    .child(if selected {
+                                                        "✓ Active"
+                                                    } else {
+                                                        "Tap to apply"
+                                                    }),
+                                            )
+                                    })),
                             );
                     } else {
                         content = content
@@ -5318,26 +5430,26 @@ impl RootView {
                                     .rounded_lg()
                                     .border_1()
                                     .border_color(rgb(0x46337E))
-                                    .bg(rgb(theme::BG_SIDEBAR))
+                                    .bg(rgb(theme::bg_sidebar()))
                                     .p_3()
                                     .child(
                                         div()
                                             .text_sm()
                                             .font_weight(FontWeight::BOLD)
-                                            .text_color(rgb(theme::TEXT_BODY))
+                                            .text_color(rgb(theme::text_body()))
                                             .child("Share Your Local Host With Friends"),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(rgb(theme::TEXT_MUTED))
+                                            .text_color(rgb(theme::text_muted()))
                                             .child("Friends on your Wi-Fi/LAN or Tailscale mesh can paste any address below into Chrome, Edge, or the Unicorn Desktop App to join free with P2P WebRTC media."),
                                     )
                                     .when(self.server_urls.is_empty(), |d| {
                                         d.child(
                                             div()
                                                 .text_xs()
-                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                .text_color(rgb(theme::text_faint()))
                                                 .child("Loading host addresses…"),
                                         )
                                     })
@@ -5350,7 +5462,7 @@ impl RootView {
                                             .items_center()
                                             .gap_2()
                                             .rounded_md()
-                                            .bg(rgb(theme::BG_MAIN))
+                                            .bg(rgb(theme::bg_main()))
                                             .px_3()
                                             .py_2()
                                             .child(
@@ -5364,14 +5476,14 @@ impl RootView {
                                                             .truncate()
                                                             .text_xs()
                                                             .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(rgb(theme::TEXT_BODY))
+                                                            .text_color(rgb(theme::text_body()))
                                                             .child(entry.label.clone()),
                                                     )
                                                     .child(
                                                         div()
                                                             .truncate()
                                                             .text_xs()
-                                                            .text_color(rgb(theme::ACCENT))
+                                                            .text_color(rgb(theme::accent()))
                                                             .child(entry.url.clone()),
                                                     ),
                                             )
@@ -5384,7 +5496,7 @@ impl RootView {
                                                     .text_xs()
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .cursor_pointer()
-                                                    .bg(rgb(theme::BG_ACTIVE))
+                                                    .bg(rgb(theme::bg_active()))
                                                     .text_color(gpui::white())
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         cx.write_to_clipboard(
@@ -5435,7 +5547,7 @@ impl RootView {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(theme::TEXT_FAINT))
+                                    .text_color(rgb(theme::text_faint()))
                                     .child("ICE/TURN settings apply to new voice connections. A TURN relay lets voice connect directly across strict NATs instead of the socket relay fallback."),
                             );
                     }
@@ -5452,6 +5564,7 @@ impl RootView {
                                 .gap_1()
                                 .child(label("USER SETTINGS"))
                                 .child(self.settings_tab_button(cx, "profile", "👤  My Profile"))
+                                .child(self.settings_tab_button(cx, "appearance", "🎨  Appearance"))
                                 .child(self.settings_tab_button(cx, "voice", "🎙  Voice & Audio"))
                                 .child(self.settings_tab_button(cx, "stream", "🖥  60 FPS Stream"))
                                 .child(self.settings_tab_button(cx, "network", "🌐  Host & Network"))
@@ -5465,8 +5578,8 @@ impl RootView {
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .cursor_pointer()
-                                        .text_color(rgb(theme::RED))
-                                        .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                        .text_color(rgb(theme::red()))
+                                        .hover(|s| s.bg(rgb(theme::bg_hover())))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.logout(cx);
                                         }))
@@ -5608,7 +5721,7 @@ impl RootView {
                                             .flex_none()
                                             .rounded_2xl()
                                             .border_4()
-                                            .border_color(rgb(theme::BG_ELEVATED))
+                                            .border_color(rgb(theme::bg_elevated()))
                                             .bg(rgb(parse_hex_color(&user.avatar_color)))
                                             .overflow_hidden()
                                             .flex()
@@ -5624,8 +5737,8 @@ impl RootView {
                                             .flex()
                                             .flex_col()
                                             .min_w_0()
-                                            .child(div().truncate().text_xl().font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT_PRIMARY)).child(user.display_name.clone()))
-                                            .child(div().truncate().text_sm().text_color(rgb(theme::TEXT_FAINT)).child(match &role_label {
+                                            .child(div().truncate().text_xl().font_weight(FontWeight::BOLD).text_color(rgb(theme::text_primary())).child(user.display_name.clone()))
+                                            .child(div().truncate().text_sm().text_color(rgb(theme::text_faint())).child(match &role_label {
                                                 Some(role) => format!("@{} · {}", user.username, role),
                                                 None => format!("@{}", user.username),
                                             })),
@@ -5646,7 +5759,7 @@ impl RootView {
                                     .child(
                                         div()
                                             .text_sm()
-                                            .text_color(rgb(theme::TEXT_MUTED))
+                                            .text_color(rgb(theme::text_muted()))
                                             .child(if user.presence.is_empty() {
                                                 "offline".to_string()
                                             } else {
@@ -5658,7 +5771,7 @@ impl RootView {
                                             div()
                                                 .truncate()
                                                 .text_sm()
-                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                .text_color(rgb(theme::text_faint()))
                                                 .child(format!("· {}", user.status_text)),
                                         )
                                     }),
@@ -5666,14 +5779,14 @@ impl RootView {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(theme::TEXT_FAINT))
+                                    .text_color(rgb(theme::text_faint()))
                                     .child(format!("Member since {}", fmt_date(user.created_at))),
                             )
                             .when(mutual_count > 0, |b| {
                                 b.child(
                                     div()
                                         .text_xs()
-                                        .text_color(rgb(theme::TEXT_FAINT))
+                                        .text_color(rgb(theme::text_faint()))
                                         .child(format!("{mutual_count} mutual server(s)")),
                                 )
                             })
@@ -5688,7 +5801,7 @@ impl RootView {
                                             div()
                                                 .text_xs()
                                                 .font_weight(FontWeight::BOLD)
-                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                .text_color(rgb(theme::text_faint()))
                                                 .child("ROLES"),
                                         )
                                         .child(
@@ -5716,8 +5829,8 @@ impl RootView {
                                                             .text_color(gpui::white())
                                                         })
                                                         .when(!selected, |c| {
-                                                            c.bg(rgb(theme::BG_MAIN))
-                                                                .text_color(rgb(theme::TEXT_MUTED))
+                                                            c.bg(rgb(theme::bg_main()))
+                                                                .text_color(rgb(theme::text_muted()))
                                                         })
                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                             this.toggle_member_role(pid.clone(), rid.clone(), cx);
@@ -5749,9 +5862,9 @@ impl RootView {
                                                     .text_sm()
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .cursor_pointer()
-                                                    .bg(rgb(theme::GREEN))
+                                                    .bg(rgb(theme::green()))
                                                     .text_color(gpui::white())
-                                                    .hover(|s| s.bg(rgb(theme::GREEN_HOVER)))
+                                                    .hover(|s| s.bg(rgb(theme::green_hover())))
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         let pid = pid.clone();
                                                         this.modal = Modal::None;
@@ -5769,7 +5882,7 @@ impl RootView {
                                                     .text_sm()
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .cursor_pointer()
-                                                    .bg(rgb(theme::ACCENT))
+                                                    .bg(rgb(theme::accent()))
                                                     .text_color(gpui::white())
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         let pid = pid.clone();
@@ -5787,8 +5900,8 @@ impl RootView {
                                                     .text_sm()
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .cursor_pointer()
-                                                    .bg(rgb(theme::BG_MAIN))
-                                                    .text_color(rgb(theme::TEXT_BODY))
+                                                    .bg(rgb(theme::bg_main()))
+                                                    .text_color(rgb(theme::text_body()))
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.profile_invite_open =
                                                             !this.profile_invite_open;
@@ -5809,7 +5922,7 @@ impl RootView {
                                                         .text_sm()
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .cursor_pointer()
-                                                        .bg(rgb(theme::GREEN))
+                                                        .bg(rgb(theme::green()))
                                                         .text_color(gpui::white())
                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                             let fid = fid.clone();
@@ -5828,7 +5941,7 @@ impl RootView {
                                                     .px_3()
                                                     .py_2()
                                                     .text_sm()
-                                                    .text_color(rgb(theme::TEXT_FAINT))
+                                                    .text_color(rgb(theme::text_faint()))
                                                     .child("Friend Request Sent"),
                                             );
                                         } else if !prof_blocked {
@@ -5842,8 +5955,8 @@ impl RootView {
                                                     .text_sm()
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .cursor_pointer()
-                                                    .bg(rgb(theme::BG_MAIN))
-                                                    .text_color(rgb(theme::GREEN))
+                                                    .bg(rgb(theme::bg_main()))
+                                                    .text_color(rgb(theme::green()))
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         let username = username.clone();
                                                         this.run_social_action(cx, move |client| {
@@ -5865,9 +5978,9 @@ impl RootView {
                                                 .text_sm()
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .cursor_pointer()
-                                                .bg(rgb(theme::BG_MAIN))
-                                                .text_color(rgb(theme::RED))
-                                                .hover(|s| s.bg(rgb(theme::RED_HOVER)).text_color(gpui::white()))
+                                                .bg(rgb(theme::bg_main()))
+                                                .text_color(rgb(theme::red()))
+                                                .hover(|s| s.bg(rgb(theme::red_hover())).text_color(gpui::white()))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     let pid = pid.clone();
                                                     if was_blocked {
@@ -5894,7 +6007,7 @@ impl RootView {
                                                             div()
                                                                 .text_xs()
                                                                 .font_weight(FontWeight::BOLD)
-                                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                                .text_color(rgb(theme::text_faint()))
                                                                 .child("INVITE TO SERVER"),
                                                         ),
                                                 );
@@ -5913,9 +6026,9 @@ impl RootView {
                                                         .py_2()
                                                         .text_sm()
                                                         .cursor_pointer()
-                                                        .bg(rgb(theme::BG_MAIN))
-                                                        .text_color(rgb(theme::TEXT_BODY))
-                                                        .hover(|s| s.bg(rgb(theme::ACCENT_HOVER)).text_color(gpui::white()))
+                                                        .bg(rgb(theme::bg_main()))
+                                                        .text_color(rgb(theme::text_body()))
+                                                        .hover(|s| s.bg(rgb(theme::accent_hover())).text_color(gpui::white()))
                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                             this.ctx_invite_to_server(
                                                                 sid.clone(),
@@ -5932,7 +6045,7 @@ impl RootView {
                                                 list = list.child(
                                                     div()
                                                         .text_xs()
-                                                        .text_color(rgb(theme::TEXT_FAINT))
+                                                        .text_color(rgb(theme::text_faint()))
                                                         .child("No servers you manage where they aren't already a member"),
                                                 );
                                             }
@@ -5984,7 +6097,7 @@ impl RootView {
                                     .px_2()
                                     .py_2()
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                    .hover(|s| s.bg(rgb(theme::bg_hover())))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.open_search_result(msg.clone(), cx);
                                     }))
@@ -5994,15 +6107,15 @@ impl RootView {
                                             .flex_row()
                                             .items_baseline()
                                             .gap_2()
-                                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::TEXT_BODY)).child(r.author.display_name.clone()))
-                                            .child(div().text_xs().text_color(rgb(theme::TEXT_FAINT)).child(fmt_time(r.created_at)))
-                                            .child(div().text_xs().text_color(rgb(theme::TEXT_FAINT)).child(channel_label)),
+                                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text_body())).child(r.author.display_name.clone()))
+                                            .child(div().text_xs().text_color(rgb(theme::text_faint())).child(fmt_time(r.created_at)))
+                                            .child(div().text_xs().text_color(rgb(theme::text_faint())).child(channel_label)),
                                     )
                                     .child(
                                         div()
                                             .truncate()
                                             .text_sm()
-                                            .text_color(rgb(theme::TEXT_MUTED))
+                                            .text_color(rgb(theme::text_muted()))
                                             .child(r.content.clone()),
                                     )
                             }))
@@ -6010,7 +6123,7 @@ impl RootView {
                                 d.child(
                                     div()
                                         .text_sm()
-                                        .text_color(rgb(theme::TEXT_FAINT))
+                                        .text_color(rgb(theme::text_faint()))
                                         .child("Type a query and press Enter — searches messages you can access."),
                                 )
                             }),
@@ -6025,7 +6138,7 @@ impl RootView {
                     .child(
                         div()
                             .text_sm()
-                            .text_color(rgb(theme::TEXT_MUTED))
+                            .text_color(rgb(theme::text_muted()))
                             .child(if self.confirm_delete_channel.is_some() {
                                 "This channel will be permanently deleted. This cannot be undone."
                             } else {
@@ -6049,9 +6162,9 @@ impl RootView {
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .cursor_pointer()
-                                    .bg(rgb(theme::RED))
+                                    .bg(rgb(theme::red()))
                                     .text_color(gpui::white())
-                                    .hover(|s| s.bg(rgb(theme::RED_HOVER)))
+                                    .hover(|s| s.bg(rgb(theme::red_hover())))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.confirm_delete(cx);
                                     }))
@@ -6069,7 +6182,7 @@ impl RootView {
                         div()
                             .text_xs()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(theme::TEXT_FAINT))
+                            .text_color(rgb(theme::text_faint()))
                             .child("CURRENT ROLES"),
                     )
                     .child(
@@ -6101,8 +6214,8 @@ impl RootView {
                                             .px_2()
                                             .py_1()
                                             .cursor_pointer()
-                                            .when(is_editing, |b| b.bg(rgb(theme::BG_ACTIVE)))
-                                            .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                            .when(is_editing, |b| b.bg(rgb(theme::bg_active())))
+                                            .hover(|s| s.bg(rgb(theme::bg_hover())))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.editing_role_id = Some(edit_id.clone());
                                                 this.role_name_input
@@ -6122,13 +6235,13 @@ impl RootView {
                                                 div()
                                                     .text_sm()
                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(rgb(theme::TEXT_BODY))
+                                                    .text_color(rgb(theme::text_body()))
                                                     .child(r.name.clone()),
                                             )
                                             .child(
                                                 div()
                                                     .text_xs()
-                                                    .text_color(rgb(theme::TEXT_FAINT))
+                                                    .text_color(rgb(theme::text_faint()))
                                                     .child(format!(
                                                         "{} permissions{}",
                                                         r.permissions.count_ones(),
@@ -6143,8 +6256,8 @@ impl RootView {
                                                         .px_1()
                                                         .text_xs()
                                                         .cursor_pointer()
-                                                        .text_color(rgb(theme::TEXT_FAINT))
-                                                        .hover(|s| s.text_color(rgb(theme::RED)))
+                                                        .text_color(rgb(theme::text_faint()))
+                                                        .hover(|s| s.text_color(rgb(theme::red())))
                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                             cx.stop_propagation();
                                                             this.delete_role(rid.clone(), cx);
@@ -6159,7 +6272,7 @@ impl RootView {
                         div()
                             .text_xs()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(theme::TEXT_FAINT))
+                            .text_color(rgb(theme::text_faint()))
                             .child(if self.editing_role_id.is_some() {
                                 "EDIT ROLE — click ✕ on a role above to cancel editing"
                             } else {
@@ -6188,7 +6301,7 @@ impl RootView {
                                                 b.border_3().border_color(gpui::white())
                                             })
                                             .when(!selected, |b| {
-                                                b.border_3().border_color(rgb(theme::BG_ELEVATED))
+                                                b.border_3().border_color(rgb(theme::bg_elevated()))
                                             })
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.role_color = c.to_string();
@@ -6225,12 +6338,12 @@ impl RootView {
                                             .text_xs()
                                             .cursor_pointer()
                                             .when(selected, |b| {
-                                                b.bg(rgb(theme::ACCENT))
+                                                b.bg(rgb(theme::accent()))
                                                     .text_color(gpui::white())
                                             })
                                             .when(!selected, |b| {
-                                                b.bg(rgb(theme::BG_MAIN))
-                                                    .text_color(rgb(theme::TEXT_MUTED))
+                                                b.bg(rgb(theme::bg_main()))
+                                                    .text_color(rgb(theme::text_muted()))
                                             })
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.role_perms ^= bit;
@@ -6296,10 +6409,10 @@ impl RootView {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(theme::TEXT_MUTED))
+                            .text_color(rgb(theme::text_muted()))
                             .child("Share your primary screen with H.264 (MediaFoundation). Defaults come from Settings → Stream and can be changed per share below."),
                     )
-                    .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT_FAINT)).child("RESOLUTION"))
+                    .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::text_faint())).child("RESOLUTION"))
                     .child(
                         div()
                             .flex()
@@ -6332,7 +6445,7 @@ impl RootView {
                                 }),
                             ),
                     )
-                    .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT_FAINT)).child("FPS"))
+                    .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::text_faint())).child("FPS"))
                     .child(
                         div()
                             .flex()
@@ -6354,7 +6467,7 @@ impl RootView {
                                 )
                             })),
                     )
-                    .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT_FAINT)).child("MAX BITRATE"))
+                    .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(theme::text_faint())).child("MAX BITRATE"))
                     .child(
                         div()
                             .flex()
@@ -6390,7 +6503,7 @@ impl RootView {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(theme::TEXT_FAINT))
+                            .text_color(rgb(theme::text_faint()))
                             .child("Codec: H.264 via MediaFoundation. System-audio sharing is not available in the desktop app yet."),
                     )
                     .child(
@@ -6434,7 +6547,7 @@ impl RootView {
                     .child(
                         div()
                             .text_sm()
-                            .text_color(rgb(theme::TEXT_MUTED))
+                            .text_color(rgb(theme::text_muted()))
                             .child(self.lightbox_name.clone()),
                     )
                     .child(
@@ -6465,7 +6578,7 @@ impl RootView {
                         body = body.child(
                             div()
                                 .rounded_xl()
-                                .bg(rgb(theme::BG_RAIL))
+                                .bg(rgb(theme::bg_rail()))
                                 .p_3()
                                 .flex()
                                 .flex_col()
@@ -6481,7 +6594,7 @@ impl RootView {
                                                 .min_w_0()
                                                 .text_xs()
                                                 .font_weight(FontWeight::BOLD)
-                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                .text_color(rgb(theme::text_faint()))
                                                 .child("SERVER INVITE CODE"),
                                         )
                                         .when(is_owner_invite, |d| {
@@ -6490,7 +6603,7 @@ impl RootView {
                                                     .id("invite-regenerate")
                                                     .text_xs()
                                                     .cursor_pointer()
-                                                    .text_color(rgb(theme::ACCENT))
+                                                    .text_color(rgb(theme::accent()))
                                                     .hover(|s| s.text_color(gpui::white()))
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.regenerate_invite(cx);
@@ -6524,7 +6637,7 @@ impl RootView {
                                                 .text_xs()
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .cursor_pointer()
-                                                .bg(rgb(theme::ACCENT))
+                                                .bg(rgb(theme::accent()))
                                                 .text_color(gpui::white())
                                                 .on_click(cx.listener({
                                                     let code = code.clone();
@@ -6551,7 +6664,7 @@ impl RootView {
                                 div()
                                     .text_xs()
                                     .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(theme::TEXT_FAINT))
+                                    .text_color(rgb(theme::text_faint()))
                                     .child("ONE-CLICK FRIEND INVITE LINKS"),
                             );
                             for entry in &links {
@@ -6568,11 +6681,11 @@ impl RootView {
                                     .px_3()
                                     .py_2()
                                     .when(is_tunnel, |d| {
-                                        d.bg(rgb(theme::BG_SIDEBAR))
+                                        d.bg(rgb(theme::bg_sidebar()))
                                             .border_1()
-                                            .border_color(rgb(theme::GREEN))
+                                            .border_color(rgb(theme::green()))
                                     })
-                                    .when(!is_tunnel, |d| d.bg(rgb(theme::BG_RAIL)));
+                                    .when(!is_tunnel, |d| d.bg(rgb(theme::bg_rail())));
                                 row = row
                                     .child(
                                         div()
@@ -6592,7 +6705,7 @@ impl RootView {
                                                 div()
                                                     .truncate()
                                                     .text_xs()
-                                                    .text_color(rgb(theme::ACCENT))
+                                                    .text_color(rgb(theme::accent()))
                                                     .child(link.clone()),
                                             ),
                                     )
@@ -6605,7 +6718,7 @@ impl RootView {
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .cursor_pointer()
-                                            .bg(rgb(theme::BG_ACTIVE))
+                                            .bg(rgb(theme::bg_active()))
                                             .text_color(gpui::white())
                                             .on_click(cx.listener({
                                                 let link = link.clone();
@@ -6676,12 +6789,12 @@ impl RootView {
                     .gap_4()
                     .p_5()
                     .rounded_lg()
-                    .bg(rgb(theme::BG_ELEVATED))
+                    .bg(rgb(theme::bg_elevated()))
                     .child(
                         div()
                             .text_lg()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .text_color(rgb(theme::text_primary()))
                             .child(title),
                     )
                     .child(body),
@@ -6710,9 +6823,9 @@ impl RootView {
                     .gap_2()
                     .rounded_md()
                     .p_3()
-                    .bg(rgb(theme::BG_ELEVATED))
+                    .bg(rgb(theme::bg_elevated()))
                     .border_1()
-                    .border_color(rgb(theme::ACCENT))
+                    .border_color(rgb(theme::accent()))
                     .when(target.is_some(), |d| {
                         d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                             this.notifications
@@ -6733,14 +6846,14 @@ impl RootView {
                                     .truncate()
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme::TEXT_PRIMARY))
+                                    .text_color(rgb(theme::text_primary()))
                                     .child(title.clone()),
                             )
                             .child(
                                 div()
                                     .truncate()
                                     .text_xs()
-                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .text_color(rgb(theme::text_muted()))
                                     .child(body.clone()),
                             ),
                     )
@@ -6750,7 +6863,7 @@ impl RootView {
                             .rounded_sm()
                             .px_1()
                             .cursor_pointer()
-                            .text_color(rgb(theme::TEXT_MUTED))
+                            .text_color(rgb(theme::text_muted()))
                             .hover(|s| s.text_color(gpui::white()))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.notifications.retain(|(_, _, e, _)| *e != expires);
@@ -6853,7 +6966,7 @@ impl RootView {
             .bottom_0()
             .flex()
             .flex_col()
-            .bg(rgb(theme::BG_MAIN))
+            .bg(rgb(theme::bg_main()))
             .border_l_1()
             .border_color(rgb(0x352364))
             .child(
@@ -6871,13 +6984,13 @@ impl RootView {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(theme::TEXT_BODY))
+                            .text_color(rgb(theme::text_body()))
                             .child(format!("🔊 {channel_name}")),
                     )
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(theme::TEXT_FAINT))
+                            .text_color(rgb(theme::text_faint()))
                             .child(format!("{} connected", participants.len())),
                     )
                     .when(channel_is_stage, |d| {
@@ -6888,7 +7001,7 @@ impl RootView {
                                 .py_0()
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .bg(rgb(theme::ACCENT))
+                                .bg(rgb(theme::accent()))
                                 .text_color(gpui::white())
                                 .child(if is_audience { "Stage • Audience" } else { "Stage • Speaker" }),
                         )
@@ -6904,10 +7017,10 @@ impl RootView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .cursor_pointer()
                             .when(self.hud_visible, |b| {
-                                b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                                b.bg(rgb(theme::accent())).text_color(gpui::white())
                             })
                             .when(!self.hud_visible, |b| {
-                                b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_MUTED))
+                                b.bg(rgb(theme::bg_main())).text_color(rgb(theme::text_muted()))
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.hud_visible = !this.hud_visible;
@@ -6925,13 +7038,13 @@ impl RootView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .cursor_pointer()
                             .when(self.sharing_screen, |b| {
-                                b.bg(rgb(theme::RED)).text_color(gpui::white())
+                                b.bg(rgb(theme::red())).text_color(gpui::white())
                             })
                             .when(!self.sharing_screen && !is_audience, |b| {
-                                b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                                b.bg(rgb(theme::accent())).text_color(gpui::white())
                             })
                             .when(!self.sharing_screen && is_audience, |b| {
-                                b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_FAINT))
+                                b.bg(rgb(theme::bg_main())).text_color(rgb(theme::text_faint()))
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_share_screen(cx);
@@ -6953,9 +7066,9 @@ impl RootView {
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .cursor_pointer()
-                            .bg(rgb(theme::BG_MAIN))
-                            .text_color(rgb(theme::TEXT_BODY))
-                            .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                            .bg(rgb(theme::bg_main()))
+                            .text_color(rgb(theme::text_body()))
+                            .hover(|s| s.bg(rgb(theme::bg_hover())))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.arena_open = false;
                                 cx.notify();
@@ -6973,12 +7086,12 @@ impl RootView {
                     .gap_2()
                     .px_4()
                     .py_1()
-                    .bg(rgb(theme::BG_ELEVATED))
+                    .bg(rgb(theme::bg_elevated()))
                     .child(
                         div()
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(theme::AMBER))
+                            .text_color(rgb(theme::amber()))
                             .child("🔇 You're deafened — you can't hear anyone"),
                     )
                     .child(div().flex_1())
@@ -6991,7 +7104,7 @@ impl RootView {
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .cursor_pointer()
-                            .bg(rgb(theme::ACCENT))
+                            .bg(rgb(theme::accent()))
                             .text_color(gpui::white())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_deafen(cx);
@@ -7006,9 +7119,9 @@ impl RootView {
                     .flex_none()
                     .px_4()
                     .py_1()
-                    .bg(rgb(theme::BG_ELEVATED))
+                    .bg(rgb(theme::bg_elevated()))
                     .text_xs()
-                    .text_color(rgb(theme::TEXT_MUTED))
+                    .text_color(rgb(theme::text_muted()))
                     .child("You're muted as audience — the host can promote you to speak"),
             );
         }
@@ -7041,7 +7154,7 @@ impl RootView {
                     .items_center()
                     .justify_center()
                     .text_sm()
-                    .text_color(rgb(theme::TEXT_FAINT))
+                    .text_color(rgb(theme::text_faint()))
                     .child(if self.sharing_screen {
                         "Your share is live — preview starting…"
                     } else if streamers.is_empty() {
@@ -7061,7 +7174,7 @@ impl RootView {
                     .rounded_2xl()
                     .px_2()
                     .py_0()
-                    .bg(rgb(theme::RED))
+                    .bg(rgb(theme::red()))
                     .text_xs()
                     .font_weight(FontWeight::BOLD)
                     .text_color(gpui::white())
@@ -7088,7 +7201,7 @@ impl RootView {
                             .rounded_2xl()
                             .px_2()
                             .py_0()
-                            .bg(rgb(theme::BG_ELEVATED))
+                            .bg(rgb(theme::bg_elevated()))
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(gpui::white())
@@ -7103,10 +7216,10 @@ impl RootView {
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .when(transport_label.contains("Relay"), |b| {
-                                    b.bg(rgb(theme::AMBER)).text_color(rgb(0x352364))
+                                    b.bg(rgb(theme::amber())).text_color(rgb(0x352364))
                                 })
                                 .when(!transport_label.contains("Relay"), |b| {
-                                    b.bg(rgb(theme::GREEN)).text_color(gpui::white())
+                                    b.bg(rgb(theme::green())).text_color(gpui::white())
                                 })
                                 .child(transport_label.clone()),
                         )
@@ -7135,11 +7248,11 @@ impl RootView {
                         .top(px(8.0))
                         .right(px(8.0))
                         .rounded_lg()
-                        .bg(rgb(theme::BG_ELEVATED))
+                        .bg(rgb(theme::bg_elevated()))
                         .px_3()
                         .py_2()
                         .text_xs()
-                        .text_color(rgb(theme::TEXT_BODY))
+                        .text_color(rgb(theme::text_body()))
                         .child(hud_lines),
                 );
             }
@@ -7161,7 +7274,7 @@ impl RootView {
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .cursor_pointer()
-                            .bg(rgb(theme::BG_ELEVATED))
+                            .bg(rgb(theme::bg_elevated()))
                             .text_color(gpui::white())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.arena_open = false;
@@ -7178,7 +7291,7 @@ impl RootView {
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .cursor_pointer()
-                            .bg(rgb(theme::BG_ELEVATED))
+                            .bg(rgb(theme::bg_elevated()))
                             .text_color(gpui::white())
                             .on_click(cx.listener(|_, _, window, _| {
                                 window.toggle_fullscreen();
@@ -7195,7 +7308,7 @@ impl RootView {
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .cursor_pointer()
-                                .bg(rgb(theme::RED))
+                                .bg(rgb(theme::red()))
                                 .text_color(gpui::white())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.stop_watching(cx);
@@ -7225,7 +7338,7 @@ impl RootView {
                     .w(px(220.0))
                     .flex_none()
                     .rounded_xl()
-                    .bg(rgb(theme::BG_SIDEBAR))
+                    .bg(rgb(theme::bg_sidebar()))
                     .border_1()
                     .border_color(rgb(0x352364))
                     .p_2()
@@ -7289,13 +7402,13 @@ impl RootView {
                                             .truncate()
                                             .text_sm()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(theme::TEXT_BODY))
+                                            .text_color(rgb(theme::text_body()))
                                             .child(uname.clone()),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(rgb(theme::TEXT_FAINT))
+                                            .text_color(rgb(theme::text_faint()))
                                             .child(format!("🔴 LIVE • {res}")),
                                     ),
                             ),
@@ -7319,10 +7432,10 @@ impl RootView {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .cursor_pointer()
                                     .when(is_focused, |b| {
-                                        b.bg(rgb(theme::GREEN)).text_color(gpui::white())
+                                        b.bg(rgb(theme::green())).text_color(gpui::white())
                                     })
                                     .when(!is_focused, |b| {
-                                        b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_BODY))
+                                        b.bg(rgb(theme::bg_main())).text_color(rgb(theme::text_body()))
                                     })
                                     .on_click({
                                         let uid = uid.clone();
@@ -7361,8 +7474,8 @@ impl RootView {
                                     .py_1()
                                     .text_xs()
                                     .cursor_pointer()
-                                    .bg(rgb(theme::BG_MAIN))
-                                    .text_color(rgb(theme::TEXT_BODY))
+                                    .bg(rgb(theme::bg_main()))
+                                    .text_color(rgb(theme::text_body()))
                                     .on_click(cx.listener({
                                         let uid2 = uid.clone();
                                         let uname2 = uname.clone();
@@ -7382,8 +7495,8 @@ impl RootView {
                                     .py_1()
                                     .text_xs()
                                     .cursor_pointer()
-                                    .bg(rgb(theme::BG_MAIN))
-                                    .text_color(rgb(theme::TEXT_BODY))
+                                    .bg(rgb(theme::bg_main()))
+                                    .text_color(rgb(theme::text_body()))
                                     .on_click({
                                         let u = profile.clone();
                                         cx.listener(move |this, _, _, cx| {
@@ -7421,7 +7534,7 @@ impl RootView {
                     .pb_1()
                     .text_xs()
                     .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(theme::TEXT_FAINT))
+                    .text_color(rgb(theme::text_faint()))
                     .child(format!("PARTICIPANTS — {}", participants.len())),
             )
             .child(
@@ -7448,11 +7561,11 @@ impl RootView {
                                     .unwrap_or(1.0)
                                     * 100.0) as i32;
                                 let avatar_border = if p.speaking {
-                                    theme::GREEN
+                                    theme::green()
                                 } else if p.muted {
-                                    theme::RED
+                                    theme::red()
                                 } else {
-                                    theme::BG_SIDEBAR
+                                    theme::bg_sidebar()
                                 };
                                 let status_line = if p.streaming {
                                     "Streaming".to_string()
@@ -7484,10 +7597,10 @@ impl RootView {
                                     .w(px(196.0))
                                     .flex_none()
                                     .rounded_xl()
-                                    .bg(rgb(theme::BG_SIDEBAR))
+                                    .bg(rgb(theme::bg_sidebar()))
                                     .border_2()
                                     .border_color(rgb(if p.speaking {
-                                        theme::GREEN
+                                        theme::green()
                                     } else {
                                         0x352364
                                     }))
@@ -7559,17 +7672,17 @@ impl RootView {
                                             .text_sm()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .when(p.speaking, |d| {
-                                                d.text_color(rgb(theme::GREEN))
+                                                d.text_color(rgb(theme::green()))
                                             })
                                             .when(!p.speaking, |d| {
-                                                d.text_color(rgb(theme::TEXT_BODY))
+                                                d.text_color(rgb(theme::text_body()))
                                             })
                                             .child(p.user.display_name.clone()),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(rgb(theme::TEXT_FAINT))
+                                            .text_color(rgb(theme::text_faint()))
                                             .child(status_line),
                                     );
                                 let mut badges = div()
@@ -7585,7 +7698,7 @@ impl RootView {
                                             .py_0()
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .bg(rgb(theme::ACCENT))
+                                            .bg(rgb(theme::accent()))
                                             .text_color(gpui::white())
                                             .child(if role == "speaker" {
                                                 "Speaker".to_string()
@@ -7598,7 +7711,7 @@ impl RootView {
                                     badges = badges.child(
                                         div()
                                             .text_xs()
-                                            .text_color(rgb(theme::RED))
+                                            .text_color(rgb(theme::red()))
                                             .child("🎙✕ muted"),
                                     );
                                 }
@@ -7606,7 +7719,7 @@ impl RootView {
                                     badges = badges.child(
                                         div()
                                             .text_xs()
-                                            .text_color(rgb(theme::RED))
+                                            .text_color(rgb(theme::red()))
                                             .child("🎧✕ deafened"),
                                     );
                                 }
@@ -7628,9 +7741,9 @@ impl RootView {
                                                     .py_0()
                                                     .text_xs()
                                                     .cursor_pointer()
-                                                    .bg(rgb(theme::BG_MAIN))
-                                                    .text_color(rgb(theme::TEXT_MUTED))
-                                                    .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                                    .bg(rgb(theme::bg_main()))
+                                                    .text_color(rgb(theme::text_muted()))
+                                                    .hover(|s| s.bg(rgb(theme::bg_hover())))
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.adjust_user_volume(minus_uid.clone(), -0.25, cx);
                                                     }))
@@ -7639,7 +7752,7 @@ impl RootView {
                                             .child(
                                                 div()
                                                     .text_xs()
-                                                    .text_color(rgb(theme::TEXT_MUTED))
+                                                    .text_color(rgb(theme::text_muted()))
                                                     .child(format!("{vol_pct}%")),
                                             )
                                             .child(
@@ -7650,9 +7763,9 @@ impl RootView {
                                                     .py_0()
                                                     .text_xs()
                                                     .cursor_pointer()
-                                                    .bg(rgb(theme::BG_MAIN))
-                                                    .text_color(rgb(theme::TEXT_MUTED))
-                                                    .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                                    .bg(rgb(theme::bg_main()))
+                                                    .text_color(rgb(theme::text_muted()))
+                                                    .hover(|s| s.bg(rgb(theme::bg_hover())))
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.adjust_user_volume(plus_uid.clone(), 0.25, cx);
                                                     }))
@@ -7678,10 +7791,10 @@ impl RootView {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .cursor_pointer()
                                             .when(is_watching, |b| {
-                                                b.bg(rgb(theme::GREEN)).text_color(gpui::white())
+                                                b.bg(rgb(theme::green())).text_color(gpui::white())
                                             })
                                             .when(!is_watching, |b| {
-                                                b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                                                b.bg(rgb(theme::accent())).text_color(gpui::white())
                                             })
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.toggle_watch(uid.clone(), uname.clone(), voice_cid.clone(), cx);
@@ -7705,9 +7818,9 @@ impl RootView {
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .cursor_pointer()
-                                            .bg(rgb(theme::BG_MAIN))
-                                            .text_color(rgb(theme::TEXT_BODY))
-                                            .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                            .bg(rgb(theme::bg_main()))
+                                            .text_color(rgb(theme::text_body()))
+                                            .hover(|s| s.bg(rgb(theme::bg_hover())))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.toggle_stage_speaker(uid.clone(), to_speaker, cx);
                                             }))
@@ -8001,7 +8114,7 @@ impl RootView {
                                                                 .id(format!("cat-toggle-{cat_id}"))
                                                                 .cursor_pointer()
                                                                 .text_xs()
-                                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                                .text_color(rgb(theme::text_faint()))
                                                                 .hover(|s| s.text_color(gpui::white()))
                                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                                     if !this.collapsed_categories.remove(&cat_toggle) {
@@ -8015,7 +8128,7 @@ impl RootView {
                                                             div()
                                                                 .text_xs()
                                                                 .font_weight(FontWeight::BOLD)
-                                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                                .text_color(rgb(theme::text_faint()))
                                                                 .child(label.clone()),
                                                         )
                                                         .child(div().flex_1())
@@ -8028,7 +8141,7 @@ impl RootView {
                                                                     .px_1()
                                                                     .text_xs()
                                                                     .cursor_pointer()
-                                                                    .text_color(rgb(theme::TEXT_FAINT))
+                                                                    .text_color(rgb(theme::text_faint()))
                                                                     .hover(|s| s.text_color(gpui::white()))
                                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                                         this.editing_category_id =
@@ -8047,8 +8160,8 @@ impl RootView {
                                                                     .px_1()
                                                                     .text_xs()
                                                                     .cursor_pointer()
-                                                                    .text_color(rgb(theme::TEXT_FAINT))
-                                                                    .hover(|s| s.text_color(rgb(theme::RED)))
+                                                                    .text_color(rgb(theme::text_faint()))
+                                                                    .hover(|s| s.text_color(rgb(theme::red())))
                                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                                         let cat_id = cat_del.clone();
                                                                         if let Some(server_id) = this.active_server_id() {
@@ -8098,14 +8211,14 @@ impl RootView {
                                                     .text_sm()
                                                     .cursor_pointer()
                                                     .when(is_active, |d| {
-                                                        d.bg(rgb(theme::BG_ACTIVE))
-                                                            .text_color(rgb(theme::TEXT_PRIMARY))
+                                                        d.bg(rgb(theme::bg_active()))
+                                                            .text_color(rgb(theme::text_primary()))
                                                     })
                                                     .when(!is_active && unread == 0, |d| {
-                                                        d.text_color(rgb(theme::TEXT_MUTED))
+                                                        d.text_color(rgb(theme::text_muted()))
                                                     })
                                                     .when(!is_active && unread > 0, |d| {
-                                                        d.text_color(rgb(theme::TEXT_PRIMARY))
+                                                        d.text_color(rgb(theme::text_primary()))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                     })
                                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -8120,7 +8233,7 @@ impl RootView {
                                                                 .w(px(3.0))
                                                                 .h(px(20.0))
                                                                 .rounded_2xl()
-                                                                .bg(rgb(theme::HORN_GOLD)),
+                                                                .bg(rgb(theme::horn_gold())),
                                                         )
                                                     })
                                                     .child(
@@ -8145,7 +8258,7 @@ impl RootView {
                                                                 .rounded_2xl()
                                                                 .px_2()
                                                                 .py_0()
-                                                                .bg(rgb(theme::RED))
+                                                                .bg(rgb(theme::red()))
                                                                 .text_color(gpui::white())
                                                                 .text_xs()
                                                                 .font_weight(FontWeight::BOLD)
@@ -8159,8 +8272,8 @@ impl RootView {
                                                                 .flex_none()
                                                                 .text_xs()
                                                                 .cursor_pointer()
-                                                                .text_color(rgb(theme::TEXT_FAINT))
-                                                                .hover(|s| s.text_color(rgb(theme::RED)))
+                                                                .text_color(rgb(theme::text_faint()))
+                                                                .hover(|s| s.text_color(rgb(theme::red())))
                                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                                     this.delete_channel(del_cid.clone(), cx);
                                                                 }))
@@ -8174,8 +8287,8 @@ impl RootView {
                                                                 .flex_none()
                                                                 .text_xs()
                                                                 .cursor_pointer()
-                                                                .text_color(rgb(theme::TEXT_FAINT))
-                                                                .hover(|s| s.text_color(rgb(theme::TEXT_PRIMARY)))
+                                                                .text_color(rgb(theme::text_faint()))
+                                                                .hover(|s| s.text_color(rgb(theme::text_primary())))
                                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                                     this.toggle_channel_lock(lock_cid.clone(), !c.is_locked, cx);
                                                                 }))
@@ -8189,8 +8302,8 @@ impl RootView {
                                                                 .flex_none()
                                                                 .text_xs()
                                                                 .cursor_pointer()
-                                                                .text_color(rgb(theme::TEXT_FAINT))
-                                                                .hover(|s| s.text_color(rgb(theme::TEXT_PRIMARY)))
+                                                                .text_color(rgb(theme::text_faint()))
+                                                                .hover(|s| s.text_color(rgb(theme::text_primary())))
                                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                                     this.open_rename_channel(
                                                                         rename_cid.clone(),
@@ -8214,7 +8327,7 @@ impl RootView {
             .flex_row()
             .flex_nowrap()
             .overflow_hidden()
-            .bg(rgb(theme::BG_MAIN))
+            .bg(rgb(theme::bg_main()))
             // Server rail
             .child(
                 div()
@@ -8226,7 +8339,7 @@ impl RootView {
                     .items_center()
                     .gap_2()
                     .p_2()
-                    .bg(rgb(theme::BG_RAIL))
+                    .bg(rgb(theme::bg_rail()))
                     .child(
                         div()
                             .id("nav-logo")
@@ -8236,9 +8349,9 @@ impl RootView {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .bg(rgb(theme::ACCENT))
+                            .bg(rgb(theme::accent()))
                             .border_2()
-                            .border_color(rgb(theme::HORN_GOLD))
+                            .border_color(rgb(theme::horn_gold()))
                             .text_base()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.status = "Unicorn — GPUI desktop".into();
@@ -8257,9 +8370,9 @@ impl RootView {
                             .justify_center()
                             .cursor_pointer()
                             .bg(if self.show_friends {
-                                rgb(theme::ACCENT)
+                                rgb(theme::accent())
                             } else {
-                                rgb(theme::BG_ELEVATED)
+                                rgb(theme::bg_elevated())
                             })
                             .text_sm()
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -8271,7 +8384,7 @@ impl RootView {
                                     .font_weight(FontWeight::BOLD)
                                     .when(self.show_friends, |d| d.text_color(gpui::white()))
                                     .when(!self.show_friends, |d| {
-                                        d.text_color(rgb(theme::TEXT_MUTED))
+                                        d.text_color(rgb(theme::text_muted()))
                                     })
                                     .child("DM"),
                             )
@@ -8284,9 +8397,9 @@ impl RootView {
                                         .rounded_2xl()
                                         .px_1()
                                         .py_0()
-                                        .bg(rgb(theme::RED))
+                                        .bg(rgb(theme::red()))
                                         .border_2()
-                                        .border_color(rgb(theme::BG_RAIL))
+                                        .border_color(rgb(theme::bg_rail()))
                                         .text_color(gpui::white())
                                         .text_xs()
                                         .font_weight(FontWeight::BOLD)
@@ -8316,7 +8429,7 @@ impl RootView {
                             .justify_center()
                             .cursor_pointer()
                             .bg(if self.active_server == Some(ix) {
-                                rgb(theme::ACCENT)
+                                rgb(theme::accent())
                             } else {
                                 rgb(parse_hex_color(&s.server.icon_color))
                             })
@@ -8336,7 +8449,7 @@ impl RootView {
                                         .w(px(4.0))
                                         .h(px(20.0))
                                         .rounded_2xl()
-                                        .bg(rgb(theme::HORN_GOLD)),
+                                        .bg(rgb(theme::horn_gold())),
                                 )
                             })
                             .when(server_unread, |d| {
@@ -8347,9 +8460,9 @@ impl RootView {
                                         .right_0()
                                         .size(px(12.0))
                                         .rounded_2xl()
-                                        .bg(rgb(theme::RED))
+                                        .bg(rgb(theme::red()))
                                         .border_2()
-                                        .border_color(rgb(theme::BG_RAIL)),
+                                        .border_color(rgb(theme::bg_rail())),
                                 )
                             })
                     }))
@@ -8362,10 +8475,10 @@ impl RootView {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .bg(rgb(theme::BG_ELEVATED))
-                            .text_color(rgb(theme::TEXT_MUTED))
+                            .bg(rgb(theme::bg_elevated()))
+                            .text_color(rgb(theme::text_muted()))
                             .text_base()
-                            .hover(|s| s.bg(rgb(theme::BG_HOVER)).text_color(rgb(theme::TEXT_BODY)))
+                            .hover(|s| s.bg(rgb(theme::bg_hover())).text_color(rgb(theme::text_body())))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_create_server(cx);
                             }))
@@ -8380,10 +8493,10 @@ impl RootView {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .bg(rgb(theme::BG_ELEVATED))
-                            .text_color(rgb(theme::TEXT_MUTED))
+                            .bg(rgb(theme::bg_elevated()))
+                            .text_color(rgb(theme::text_muted()))
                             .text_xs()
-                            .hover(|s| s.bg(rgb(theme::BG_HOVER)).text_color(rgb(theme::TEXT_BODY)))
+                            .hover(|s| s.bg(rgb(theme::bg_hover())).text_color(rgb(theme::text_body())))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_join_server(cx);
                             }))
@@ -8399,7 +8512,7 @@ impl RootView {
                     .flex_none()
                     .flex()
                     .flex_col()
-                    .bg(rgb(theme::BG_SIDEBAR))
+                    .bg(rgb(theme::bg_sidebar()))
                     .child(
                         div()
                             .h(px(48.0))
@@ -8415,7 +8528,7 @@ impl RootView {
                                     .min_w_0()
                                     .text_base()
                                     .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(theme::TEXT_BODY))
+                                    .text_color(rgb(theme::text_body()))
                                     .truncate()
                                     .child(if self.show_friends {
                                         "Direct Messages".to_string()
@@ -8435,9 +8548,9 @@ impl RootView {
                                         .py_0()
                                         .text_xs()
                                         .cursor_pointer()
-                                        .bg(rgb(theme::BG_MAIN))
-                                        .text_color(rgb(theme::TEXT_FAINT))
-                                        .hover(|s| s.text_color(rgb(theme::TEXT_PRIMARY)))
+                                        .bg(rgb(theme::bg_main()))
+                                        .text_color(rgb(theme::text_faint()))
+                                        .hover(|s| s.text_color(rgb(theme::text_primary())))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             let _ = code_for_clip;
                                             this.open_invite(cx);
@@ -8455,9 +8568,9 @@ impl RootView {
                                         .py_0()
                                         .text_xs()
                                         .cursor_pointer()
-                                        .bg(rgb(theme::BG_MAIN))
-                                        .text_color(rgb(theme::TEXT_FAINT))
-                                        .hover(|s| s.text_color(rgb(theme::TEXT_PRIMARY)))
+                                        .bg(rgb(theme::bg_main()))
+                                        .text_color(rgb(theme::text_faint()))
+                                        .hover(|s| s.text_color(rgb(theme::text_primary())))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.open_roles(cx);
                                         }))
@@ -8474,8 +8587,8 @@ impl RootView {
                                         .items_center()
                                         .justify_center()
                                         .cursor_pointer()
-                                        .text_color(rgb(theme::TEXT_MUTED))
-                                        .hover(|s| s.bg(rgb(theme::BG_HOVER)).text_color(rgb(theme::TEXT_BODY)))
+                                        .text_color(rgb(theme::text_muted()))
+                                        .hover(|s| s.bg(rgb(theme::bg_hover())).text_color(rgb(theme::text_body())))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.open_create_channel(cx);
                                         }))
@@ -8509,11 +8622,11 @@ impl RootView {
                                                 .text_sm()
                                                 .cursor_pointer()
                                                 .when(friends_mgmt, |r| {
-                                                    r.bg(rgb(theme::BG_ACTIVE))
-                                                        .text_color(rgb(theme::TEXT_PRIMARY))
+                                                    r.bg(rgb(theme::bg_active()))
+                                                        .text_color(rgb(theme::text_primary()))
                                                 })
                                                 .when(!friends_mgmt, |r| {
-                                                    r.text_color(rgb(theme::TEXT_MUTED))
+                                                    r.text_color(rgb(theme::text_muted()))
                                                 })
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.active_dm = None;
@@ -8530,7 +8643,7 @@ impl RootView {
                                                 .pt_3()
                                                 .text_xs()
                                                 .font_weight(FontWeight::BOLD)
-                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                .text_color(rgb(theme::text_faint()))
                                                 .child("DIRECT MESSAGES"),
                                         )
                                         .children(self.dm_threads.iter().map(|t| {
@@ -8554,7 +8667,7 @@ impl RootView {
                                                 .px_2()
                                                 .py_1()
                                                 .cursor_pointer()
-                                                .when(is_active, |r| r.bg(rgb(theme::BG_ACTIVE)))
+                                                .when(is_active, |r| r.bg(rgb(theme::bg_active())))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.open_dm_channel(
                                                         cid.clone(),
@@ -8621,14 +8734,14 @@ impl RootView {
                                                             div()
                                                                 .truncate()
                                                                 .text_sm()
-                                                                .text_color(rgb(theme::TEXT_BODY))
+                                                                .text_color(rgb(theme::text_body()))
                                                                 .child(t.peer.display_name.clone()),
                                                         )
                                                         .child(
                                                             div()
                                                                 .truncate()
                                                                 .text_xs()
-                                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                                .text_color(rgb(theme::text_faint()))
                                                                 .child(
                                                                     t.last_message_preview
                                                                         .clone()
@@ -8643,7 +8756,7 @@ impl RootView {
                                                             .rounded_2xl()
                                                             .px_2()
                                                             .py_0()
-                                                            .bg(rgb(theme::RED))
+                                                            .bg(rgb(theme::red()))
                                                             .text_color(gpui::white())
                                                             .text_xs()
                                                             .font_weight(FontWeight::BOLD)
@@ -8664,7 +8777,7 @@ impl RootView {
                                                     .px_2()
                                                     .py_1()
                                                     .text_xs()
-                                                    .text_color(rgb(theme::TEXT_FAINT))
+                                                    .text_color(rgb(theme::text_faint()))
                                                     .child("No conversations yet — open one from Friends."),
                                             )
                                         }),
@@ -8683,7 +8796,7 @@ impl RootView {
                                             .px_2()
                                             .text_xs()
                                             .font_weight(FontWeight::BOLD)
-                                            .text_color(rgb(theme::TEXT_FAINT))
+                                            .text_color(rgb(theme::text_faint()))
                                             .child(
                                                 if self.show_friends
                                                     || sidebar_server
@@ -8702,7 +8815,7 @@ impl RootView {
                                                         .id("nav-create-category")
                                                         .px_1()
                                                         .cursor_pointer()
-                                                        .text_color(rgb(theme::TEXT_FAINT))
+                                                        .text_color(rgb(theme::text_faint()))
                                                         .hover(|s| s.text_color(gpui::white()))
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.open_create_category(cx);
@@ -8723,7 +8836,7 @@ impl RootView {
                                             .px_2()
                                             .text_xs()
                                             .font_weight(FontWeight::BOLD)
-                                            .text_color(rgb(theme::TEXT_FAINT))
+                                            .text_color(rgb(theme::text_faint()))
                                             .child(if self.show_friends {
                                                 ""
                                             } else {
@@ -8781,11 +8894,11 @@ impl RootView {
                                                             .text_sm()
                                                             .cursor_pointer()
                                                             .when(is_joined, |d| {
-                                                                d.bg(rgb(theme::BG_ACTIVE))
-                                                                    .text_color(rgb(theme::GREEN))
+                                                                d.bg(rgb(theme::bg_active()))
+                                                                    .text_color(rgb(theme::green()))
                                                             })
                                                             .when(!is_joined, |d| {
-                                                                d.text_color(rgb(theme::TEXT_MUTED))
+                                                                d.text_color(rgb(theme::text_muted()))
                                                             })
                                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                                 this.join_voice(cid.clone(), cx);
@@ -8793,7 +8906,7 @@ impl RootView {
                                                             .when(
                                                                 self.drag_over_channel.as_deref()
                                                                     == Some(drop_cid.as_str()),
-                                                                |d| d.bg(rgb(theme::BG_ACTIVE)),
+                                                                |d| d.bg(rgb(theme::bg_active())),
                                                             )
                                                             .on_drag_move(cx.listener(move |this, event: &gpui::DragMoveEvent<DragParticipant>, _, cx| {
                                                                 if event
@@ -8825,7 +8938,7 @@ impl RootView {
                                                                         .w(px(3.0))
                                                                         .h(px(20.0))
                                                                         .rounded_2xl()
-                                                                        .bg(rgb(theme::HORN_GOLD)),
+                                                                        .bg(rgb(theme::horn_gold())),
                                                                 )
                                                             })
                                                             .child(
@@ -8845,7 +8958,7 @@ impl RootView {
                                                                     div()
                                                                         .flex_none()
                                                                         .text_xs()
-                                                                        .text_color(rgb(theme::TEXT_FAINT))
+                                                                        .text_color(rgb(theme::text_faint()))
                                                                         .child(format!("{occupants} inside")),
                                                                 )
                                                             })
@@ -8856,8 +8969,8 @@ impl RootView {
                                                                         .flex_none()
                                                                         .text_xs()
                                                                         .cursor_pointer()
-                                                                        .text_color(rgb(theme::TEXT_FAINT))
-                                                                        .hover(|s| s.text_color(rgb(theme::RED)))
+                                                                        .text_color(rgb(theme::text_faint()))
+                                                                        .hover(|s| s.text_color(rgb(theme::red())))
                                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                                             this.delete_channel(del_cid.clone(), cx);
                                                                         }))
@@ -8871,8 +8984,8 @@ impl RootView {
                                                                         .flex_none()
                                                                         .text_xs()
                                                                         .cursor_pointer()
-                                                                        .text_color(rgb(theme::TEXT_FAINT))
-                                                                        .hover(|s| s.text_color(rgb(theme::TEXT_PRIMARY)))
+                                                                        .text_color(rgb(theme::text_faint()))
+                                                                        .hover(|s| s.text_color(rgb(theme::text_primary())))
                                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                                             this.toggle_channel_lock(lock_cid.clone(), !lock_now, cx);
                                                                         }))
@@ -8997,11 +9110,11 @@ impl RootView {
                                                                             .overflow_hidden()
                                                                             .border_2()
                                                                             .border_color(if p.speaking {
-                                                                                rgb(theme::GREEN)
+                                                                                rgb(theme::green())
                                                                             } else if p.muted {
-                                                                                rgb(theme::RED)
+                                                                                rgb(theme::red())
                                                                             } else {
-                                                                                rgb(theme::BG_SIDEBAR)
+                                                                                rgb(theme::bg_sidebar())
                                                                             })
                                                                             .bg(rgb(parse_hex_color(
                                                                                 &p.user.avatar_color,
@@ -9057,9 +9170,9 @@ impl RootView {
                                                                         div()
                                                                             .truncate()
                                                                             .text_color(if p.speaking {
-                                                                                rgb(theme::GREEN)
+                                                                                rgb(theme::green())
                                                                             } else {
-                                                                                rgb(theme::TEXT_BODY)
+                                                                                rgb(theme::text_body())
                                                                             })
                                                                             .when(p.speaking, |d| {
                                                                                 d.font_weight(FontWeight::SEMIBOLD)
@@ -9079,8 +9192,8 @@ impl RootView {
                                                                                         .rounded_sm()
                                                                                         .px_1()
                                                                                         .cursor_pointer()
-                                                                                        .text_color(rgb(theme::TEXT_MUTED))
-                                                                                        .hover(|s| s.bg(rgb(theme::BG_HOVER)).text_color(gpui::white()))
+                                                                                        .text_color(rgb(theme::text_muted()))
+                                                                                        .hover(|s| s.bg(rgb(theme::bg_hover())).text_color(gpui::white()))
                                                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                                                             this.adjust_user_volume(vol_uid_minus.clone(), -0.25, cx);
                                                                                         }))
@@ -9088,7 +9201,7 @@ impl RootView {
                                                                                 )
                                                                                 .child(
                                                                                     div()
-                                                                                        .text_color(rgb(theme::TEXT_FAINT))
+                                                                                        .text_color(rgb(theme::text_faint()))
                                                                                         .child(format!("{vol_pct}%")),
                                                                                 )
                                                                                 .child(
@@ -9097,8 +9210,8 @@ impl RootView {
                                                                                         .rounded_sm()
                                                                                         .px_1()
                                                                                         .cursor_pointer()
-                                                                                        .text_color(rgb(theme::TEXT_MUTED))
-                                                                                        .hover(|s| s.bg(rgb(theme::BG_HOVER)).text_color(gpui::white()))
+                                                                                        .text_color(rgb(theme::text_muted()))
+                                                                                        .hover(|s| s.bg(rgb(theme::bg_hover())).text_color(gpui::white()))
                                                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                                                             this.adjust_user_volume(vol_uid_plus.clone(), 0.25, cx);
                                                                                         }))
@@ -9111,8 +9224,8 @@ impl RootView {
                                                                                             .rounded_sm()
                                                                                             .px_1()
                                                                                             .cursor_pointer()
-                                                                                            .text_color(rgb(theme::TEXT_MUTED))
-                                                                                            .hover(|s| s.bg(rgb(theme::BG_HOVER)).text_color(gpui::white()))
+                                                                                            .text_color(rgb(theme::text_muted()))
+                                                                                            .hover(|s| s.bg(rgb(theme::bg_hover())).text_color(gpui::white()))
                                                                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                                                                 if let Some(target) = move_target.clone() {
                                                                                                     this.move_participant(move_uid.clone(), target, cx);
@@ -9128,8 +9241,8 @@ impl RootView {
                                                                                             .rounded_sm()
                                                                                             .px_1()
                                                                                             .cursor_pointer()
-                                                                                            .text_color(rgb(theme::GREEN))
-                                                                                            .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                                                                            .text_color(rgb(theme::green()))
+                                                                                            .hover(|s| s.bg(rgb(theme::bg_hover())))
                                                                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                                                                 this.toggle_stage_speaker(promote_uid.clone(), promote_to_speaker, cx);
                                                                                             }))
@@ -9147,8 +9260,8 @@ impl RootView {
                                                                                             .rounded_sm()
                                                                                             .px_1()
                                                                                             .cursor_pointer()
-                                                                                            .text_color(rgb(theme::ACCENT))
-                                                                                            .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                                                                            .text_color(rgb(theme::accent()))
+                                                                                            .hover(|s| s.bg(rgb(theme::bg_hover())))
                                                                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                                                                 if let Some(cid) = watch_cid.clone() {
                                                                                                     this.start_watching(watch_uid.clone(), watch_name.clone(), cid, cx);
@@ -9162,7 +9275,7 @@ impl RootView {
                                                                     .when(p.muted, |d| {
                                                                         d.child(
                                                                             div()
-                                                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                                                .text_color(rgb(theme::text_faint()))
                                                                                 .child("(muted)"),
                                                                         )
                                                                     })
@@ -9185,7 +9298,7 @@ impl RootView {
                                 .gap_2()
                                 .px_3()
                                 .py_2()
-                                .bg(rgb(theme::BG_ELEVATED))
+                                .bg(rgb(theme::bg_elevated()))
                                 .border_t_1()
                                 .border_color(rgb(0x352364))
                                 .child(
@@ -9206,16 +9319,16 @@ impl RootView {
                                                         .flex_none()
                                                         .rounded_2xl()
                                                         .bg(if self.local_speaking {
-                                                            rgb(theme::GREEN)
+                                                            rgb(theme::green())
                                                         } else {
-                                                            rgb(theme::TEXT_FAINT)
+                                                            rgb(theme::text_faint())
                                                         }),
                                                 )
                                                 .child(
                                                     div()
                                                         .text_xs()
                                                         .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(rgb(theme::GREEN))
+                                                        .text_color(rgb(theme::green()))
                                                         .child("Voice Connected"),
                                                 ),
                                         )
@@ -9223,7 +9336,7 @@ impl RootView {
                                             div()
                                                 .truncate()
                                                 .text_xs()
-                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                .text_color(rgb(theme::text_faint()))
                                                 .child(SharedString::from(voice_channel_name.clone())),
                                         ),
                                 )
@@ -9247,11 +9360,11 @@ impl RootView {
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .cursor_pointer()
                                         .when(my_stage_audience, |b| {
-                                            b.text_color(rgb(theme::TEXT_FAINT))
+                                            b.text_color(rgb(theme::text_faint()))
                                         })
                                         .when(!my_stage_audience, |b| {
-                                            b.bg(rgb(theme::BG_MAIN))
-                                                .text_color(rgb(theme::TEXT_BODY))
+                                            b.bg(rgb(theme::bg_main()))
+                                                .text_color(rgb(theme::text_body()))
                                         })
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.toggle_mute(cx);
@@ -9276,11 +9389,11 @@ impl RootView {
                                         .py_1()
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .bg(rgb(theme::BG_MAIN))
+                                        .bg(rgb(theme::bg_main()))
                                         .text_color(if self.voice_deafened {
-                                            rgb(theme::RED)
+                                            rgb(theme::red())
                                         } else {
-                                            rgb(theme::TEXT_BODY)
+                                            rgb(theme::text_body())
                                         })
                                         .cursor_pointer()
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -9306,10 +9419,10 @@ impl RootView {
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .cursor_pointer()
                                         .when(self.sharing_screen, |b| {
-                                            b.bg(rgb(theme::GREEN)).text_color(gpui::white())
+                                            b.bg(rgb(theme::green())).text_color(gpui::white())
                                         })
                                         .when(!self.sharing_screen, |b| {
-                                            b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::ACCENT))
+                                            b.bg(rgb(theme::bg_main())).text_color(rgb(theme::accent()))
                                         })
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.toggle_share_screen(cx);
@@ -9334,10 +9447,10 @@ impl RootView {
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .cursor_pointer()
                                         .when(self.arena_open, |b| {
-                                            b.bg(rgb(theme::ACCENT)).text_color(gpui::white())
+                                            b.bg(rgb(theme::accent())).text_color(gpui::white())
                                         })
                                         .when(!self.arena_open, |b| {
-                                            b.bg(rgb(theme::BG_MAIN)).text_color(rgb(theme::TEXT_BODY))
+                                            b.bg(rgb(theme::bg_main())).text_color(rgb(theme::text_body()))
                                         })
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.arena_open = !this.arena_open;
@@ -9357,9 +9470,9 @@ impl RootView {
                                         .py_1()
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(theme::RED))
+                                        .text_color(rgb(theme::red()))
                                         .cursor_pointer()
-                                        .hover(|s| s.bg(rgb(theme::RED_HOVER)).text_color(gpui::white()))
+                                        .hover(|s| s.bg(rgb(theme::red_hover())).text_color(gpui::white()))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.leave_voice(cx);
                                         }))
@@ -9377,13 +9490,13 @@ impl RootView {
                             .items_center()
                             .gap_2()
                             .px_3()
-                            .bg(rgb(theme::BG_ELEVATED))
+                            .bg(rgb(theme::bg_elevated()))
                             .child(
                                 div()
                                     .size(px(28.0))
                                     .flex_none()
                                     .rounded_2xl()
-                                    .bg(rgb(self.user.as_ref().map(|u| parse_hex_color(&u.avatar_color)).unwrap_or(theme::ACCENT)))
+                                    .bg(rgb(self.user.as_ref().map(|u| parse_hex_color(&u.avatar_color)).unwrap_or(theme::accent())))
                                     .overflow_hidden()
                                     .flex()
                                     .items_center()
@@ -9431,14 +9544,14 @@ impl RootView {
                                             .truncate()
                                             .text_sm()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(theme::TEXT_BODY))
+                                            .text_color(rgb(theme::text_body()))
                                             .child(self.user.as_ref().map(|u| u.display_name.clone()).unwrap_or_default()),
                                     )
                                     .child(
                                         div()
                                             .truncate()
                                             .text_xs()
-                                            .text_color(rgb(theme::TEXT_FAINT))
+                                            .text_color(rgb(theme::text_faint()))
                                             .child(self.user.as_ref().map(|u| format!("@{}", u.username)).unwrap_or_default()),
                                     ),
                             )
@@ -9451,12 +9564,12 @@ impl RootView {
                                     .text_xs()
                                     .cursor_pointer()
                                     .when(self.voice_muted, |b| {
-                                        b.text_color(rgb(theme::RED))
+                                        b.text_color(rgb(theme::red()))
                                     })
                                     .when(!self.voice_muted, |b| {
-                                        b.text_color(rgb(theme::TEXT_MUTED))
+                                        b.text_color(rgb(theme::text_muted()))
                                     })
-                                    .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                    .hover(|s| s.bg(rgb(theme::bg_hover())))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.toggle_mute(cx);
                                     }))
@@ -9471,12 +9584,12 @@ impl RootView {
                                     .text_xs()
                                     .cursor_pointer()
                                     .when(self.voice_deafened, |b| {
-                                        b.text_color(rgb(theme::RED))
+                                        b.text_color(rgb(theme::red()))
                                     })
                                     .when(!self.voice_deafened, |b| {
-                                        b.text_color(rgb(theme::TEXT_MUTED))
+                                        b.text_color(rgb(theme::text_muted()))
                                     })
-                                    .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                    .hover(|s| s.bg(rgb(theme::bg_hover())))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.toggle_deafen(cx);
                                     }))
@@ -9490,8 +9603,8 @@ impl RootView {
                                     .py_1()
                                     .text_xs()
                                     .cursor_pointer()
-                                    .text_color(rgb(theme::TEXT_MUTED))
-                                    .hover(|s| s.bg(rgb(theme::BG_HOVER)).text_color(rgb(theme::TEXT_BODY)))
+                                    .text_color(rgb(theme::text_muted()))
+                                    .hover(|s| s.bg(rgb(theme::bg_hover())).text_color(rgb(theme::text_body())))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.open_settings(cx);
                                     }))
@@ -9505,8 +9618,8 @@ impl RootView {
                                     .py_1()
                                     .text_xs()
                                     .cursor_pointer()
-                                    .text_color(rgb(theme::TEXT_MUTED))
-                                    .hover(|s| s.bg(rgb(theme::BG_HOVER)).text_color(rgb(theme::TEXT_BODY)))
+                                    .text_color(rgb(theme::text_muted()))
+                                    .hover(|s| s.bg(rgb(theme::bg_hover())).text_color(rgb(theme::text_body())))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.status = "Screen-capture spike: grabbing one frame (see %APPDATA%\\Unicorn\\screen.log)".into();
                                         crate::services::screen::capture_one_frame_spike();
@@ -9522,9 +9635,9 @@ impl RootView {
                                     .py_1()
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme::RED))
+                                    .text_color(rgb(theme::red()))
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(rgb(theme::RED_HOVER)).text_color(gpui::white()))
+                                    .hover(|s| s.bg(rgb(theme::red_hover())).text_color(gpui::white()))
                                     .on_click(cx.listener(|this, _, _, cx| this.logout(cx)))
                                     .child("Log out"),
                             ),
@@ -9539,7 +9652,7 @@ impl RootView {
                     .flex()
                     .flex_col()
                     .relative()
-                    .bg(rgb(theme::BG_MAIN))
+                    .bg(rgb(theme::bg_main()))
                     .child(
                         div()
                             .h(px(48.0))
@@ -9552,7 +9665,7 @@ impl RootView {
                             .border_color(rgb(0x352364))
                             .text_sm()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(theme::TEXT_BODY))
+                            .text_color(rgb(theme::text_body()))
                             .child(header_label.clone())
                             .when(!channel_topic.is_empty(), |d| {
                                 d.child(
@@ -9561,7 +9674,7 @@ impl RootView {
                                         .min_w_0()
                                         .truncate()
                                         .text_sm()
-                                        .text_color(rgb(theme::TEXT_FAINT))
+                                        .text_color(rgb(theme::text_faint()))
                                         .child(channel_topic.clone()),
                                 )
                             })
@@ -9574,8 +9687,8 @@ impl RootView {
                                     .py_1()
                                     .text_sm()
                                     .cursor_pointer()
-                                    .text_color(rgb(theme::TEXT_FAINT))
-                                    .hover(|s| s.bg(rgb(theme::BG_HOVER)).text_color(gpui::white()))
+                                    .text_color(rgb(theme::text_faint()))
+                                    .hover(|s| s.bg(rgb(theme::bg_hover())).text_color(gpui::white()))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.open_search(cx);
                                     }))
@@ -9591,12 +9704,12 @@ impl RootView {
                                         .text_sm()
                                         .cursor_pointer()
                                         .when(self.show_members, |b| {
-                                            b.text_color(rgb(theme::TEXT_BODY))
+                                            b.text_color(rgb(theme::text_body()))
                                         })
                                         .when(!self.show_members, |b| {
-                                            b.text_color(rgb(theme::TEXT_FAINT))
+                                            b.text_color(rgb(theme::text_faint()))
                                         })
-                                        .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                        .hover(|s| s.bg(rgb(theme::bg_hover())))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.show_members = !this.show_members;
                                             cx.notify();
@@ -9615,10 +9728,10 @@ impl RootView {
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .cursor_pointer()
                                         .when(dm_in_call, |b| {
-                                            b.bg(rgb(theme::BG_ELEVATED)).text_color(rgb(theme::RED))
+                                            b.bg(rgb(theme::bg_elevated())).text_color(rgb(theme::red()))
                                         })
                                         .when(!dm_in_call, |b| {
-                                            b.bg(rgb(theme::GREEN)).text_color(gpui::white())
+                                            b.bg(rgb(theme::green())).text_color(gpui::white())
                                         })
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             if let Some((cid, peer_id, _)) = this.active_dm.clone() {
@@ -9668,7 +9781,7 @@ impl RootView {
                                             .items_center()
                                             .justify_center()
                                             .text_sm()
-                                            .text_color(rgb(theme::TEXT_FAINT))
+                                            .text_color(rgb(theme::text_faint()))
                                             .child("Waiting for video…")
                                             .into_any()
                                     },
@@ -9681,7 +9794,7 @@ impl RootView {
                                         .rounded_2xl()
                                         .px_2()
                                         .py_0()
-                                        .bg(rgb(theme::BG_ELEVATED))
+                                        .bg(rgb(theme::bg_elevated()))
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(gpui::white())
@@ -9699,7 +9812,7 @@ impl RootView {
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .cursor_pointer()
-                                        .bg(rgb(theme::RED))
+                                        .bg(rgb(theme::red()))
                                         .text_color(gpui::white())
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.stop_watching(cx);
@@ -9715,7 +9828,7 @@ impl RootView {
                                 .px_4()
                                 .py_1()
                                 .text_xs()
-                                .text_color(rgb(theme::RED))
+                                .text_color(rgb(theme::red()))
                                 .child(self.status.clone()),
                         )
                     })
@@ -9770,13 +9883,13 @@ impl RootView {
                                                             .text_sm()
                                                             .cursor_pointer()
                                                             .when(selected, |b| {
-                                                                b.bg(rgb(theme::ACCENT))
+                                                                b.bg(rgb(theme::accent()))
                                                                     .text_color(gpui::white())
                                                             })
                                                             .when(!selected, |b| {
-                                                                b.bg(rgb(theme::BG_MAIN))
-                                                                    .text_color(rgb(theme::TEXT_MUTED))
-                                                                    .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                                                b.bg(rgb(theme::bg_main()))
+                                                                    .text_color(rgb(theme::text_muted()))
+                                                                    .hover(|s| s.bg(rgb(theme::bg_hover())))
                                                             })
                                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                                 this.friends_tab = key.to_string();
@@ -9807,9 +9920,9 @@ impl RootView {
                                                                 .text_sm()
                                                                 .font_weight(FontWeight::SEMIBOLD)
                                                                 .cursor_pointer()
-                                                                .bg(rgb(theme::GREEN))
+                                                                .bg(rgb(theme::green()))
                                                                 .text_color(gpui::white())
-                                                                .hover(|s| s.bg(rgb(theme::GREEN_HOVER)))
+                                                                .hover(|s| s.bg(rgb(theme::green_hover())))
                                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                                     this.send_friend_request_from_input(cx);
                                                                 }))
@@ -9827,7 +9940,7 @@ impl RootView {
                                                         div()
                                                             .text_xs()
                                                             .font_weight(FontWeight::BOLD)
-                                                            .text_color(rgb(theme::TEXT_FAINT))
+                                                            .text_color(rgb(theme::text_faint()))
                                                             .child("INCOMING REQUESTS"),
                                                     )
                                                     .children(
@@ -9865,8 +9978,8 @@ impl RootView {
                                                                             .flex_col()
                                                                             .min_w_0()
                                                                             .flex_1()
-                                                                            .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::TEXT_BODY)).child(f.user.display_name.clone()))
-                                                                            .child(div().truncate().text_xs().text_color(rgb(theme::TEXT_FAINT)).child(format!("@{} · {}", f.user.username, f.user.presence))),
+                                                                            .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text_body())).child(f.user.display_name.clone()))
+                                                                            .child(div().truncate().text_xs().text_color(rgb(theme::text_faint())).child(format!("@{} · {}", f.user.username, f.user.presence))),
                                                                     )
                                                                     .child(
                                                                         div()
@@ -9877,7 +9990,7 @@ impl RootView {
                                                                             .text_xs()
                                                                             .font_weight(FontWeight::SEMIBOLD)
                                                                             .cursor_pointer()
-                                                                            .bg(rgb(theme::GREEN))
+                                                                            .bg(rgb(theme::green()))
                                                                             .text_color(gpui::white())
                                                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                                                 let fid_accept = fid_accept.clone();
@@ -9894,8 +10007,8 @@ impl RootView {
                                                                             .text_xs()
                                                                             .font_weight(FontWeight::SEMIBOLD)
                                                                             .cursor_pointer()
-                                                                            .bg(rgb(theme::BG_ELEVATED))
-                                                                            .text_color(rgb(theme::RED))
+                                                                            .bg(rgb(theme::bg_elevated()))
+                                                                            .text_color(rgb(theme::red()))
                                                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                                                 let fid_decline = fid_decline.clone();
                                                                                 this.run_social_action(cx, move |client| client.respond_friend(&fid_decline, false));
@@ -9917,7 +10030,7 @@ impl RootView {
                                                         div()
                                                             .text_xs()
                                                             .font_weight(FontWeight::BOLD)
-                                                            .text_color(rgb(theme::TEXT_FAINT))
+                                                            .text_color(rgb(theme::text_faint()))
                                                             .child("OUTGOING REQUESTS"),
                                                     )
                                                     .children(
@@ -9953,8 +10066,8 @@ impl RootView {
                                                                             .flex_col()
                                                                             .min_w_0()
                                                                             .flex_1()
-                                                                            .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::TEXT_BODY)).child(f.user.display_name.clone()))
-                                                                            .child(div().truncate().text_xs().text_color(rgb(theme::TEXT_FAINT)).child(format!("@{} · pending", f.user.username))),
+                                                                            .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text_body())).child(f.user.display_name.clone()))
+                                                                            .child(div().truncate().text_xs().text_color(rgb(theme::text_faint())).child(format!("@{} · pending", f.user.username))),
                                                                     )
                                                                     .child(
                                                                         div()
@@ -9965,8 +10078,8 @@ impl RootView {
                                                                             .text_xs()
                                                                             .font_weight(FontWeight::SEMIBOLD)
                                                                             .cursor_pointer()
-                                                                            .bg(rgb(theme::BG_ELEVATED))
-                                                                            .text_color(rgb(theme::RED))
+                                                                            .bg(rgb(theme::bg_elevated()))
+                                                                            .text_color(rgb(theme::red()))
                                                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                                                 let pid = pid.clone();
                                                                                 this.run_social_action(cx, move |client| client.remove_friend(&pid));
@@ -9988,7 +10101,7 @@ impl RootView {
                                                         div()
                                                             .text_xs()
                                                             .font_weight(FontWeight::BOLD)
-                                                            .text_color(rgb(theme::TEXT_FAINT))
+                                                            .text_color(rgb(theme::text_faint()))
                                                             .child("FRIENDS"),
                                                     )
                                                     .children(
@@ -10037,7 +10150,7 @@ impl RootView {
                                                                                     .rounded_2xl()
                                                                                     .bg(rgb(presence_color(&f.user.presence)))
                                                                                     .border_2()
-                                                                                    .border_color(rgb(theme::BG_MAIN)),
+                                                                                    .border_color(rgb(theme::bg_main())),
                                                                             ),
                                                                     )
                                                                     .child(
@@ -10046,8 +10159,8 @@ impl RootView {
                                                                             .flex_col()
                                                                             .min_w_0()
                                                                             .flex_1()
-                                                                            .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::TEXT_BODY)).child(f.user.display_name.clone()))
-                                                                            .child(div().truncate().text_xs().text_color(rgb(theme::TEXT_FAINT)).child(format!("@{} · {}", f.user.username, f.user.presence))),
+                                                                            .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text_body())).child(f.user.display_name.clone()))
+                                                                            .child(div().truncate().text_xs().text_color(rgb(theme::text_faint())).child(format!("@{} · {}", f.user.username, f.user.presence))),
                                                                     )
                                                                     .child(
                                                                         div()
@@ -10058,9 +10171,9 @@ impl RootView {
                                                                             .text_xs()
                                                                             .font_weight(FontWeight::SEMIBOLD)
                                                                             .cursor_pointer()
-                                                                            .bg(rgb(theme::GREEN))
+                                                                            .bg(rgb(theme::green()))
                                                                             .text_color(gpui::white())
-                                                                            .hover(|s| s.bg(rgb(theme::GREEN_HOVER)))
+                                                                            .hover(|s| s.bg(rgb(theme::green_hover())))
                                                                             .on_click(cx.listener({
                                                                                 let pid_call = pid_call.clone();
                                                                                 move |this, _, _, cx| {
@@ -10078,7 +10191,7 @@ impl RootView {
                                                                             .text_xs()
                                                                             .font_weight(FontWeight::SEMIBOLD)
                                                                             .cursor_pointer()
-                                                                            .bg(rgb(theme::ACCENT))
+                                                                            .bg(rgb(theme::accent()))
                                                                             .text_color(gpui::white())
                                                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                                                 this.open_dm_with_peer(pid_msg.clone(), cx);
@@ -10094,8 +10207,8 @@ impl RootView {
                                                                             .text_xs()
                                                                             .font_weight(FontWeight::SEMIBOLD)
                                                                             .cursor_pointer()
-                                                                            .bg(rgb(theme::BG_ELEVATED))
-                                                                            .text_color(rgb(theme::TEXT_BODY))
+                                                                            .bg(rgb(theme::bg_elevated()))
+                                                                            .text_color(rgb(theme::text_body()))
                                                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                                                 let pid_remove = pid_remove.clone();
                                                                                 if this.confirm_friend_action.as_ref()
@@ -10128,8 +10241,8 @@ impl RootView {
                                                                             .text_xs()
                                                                             .font_weight(FontWeight::SEMIBOLD)
                                                                             .cursor_pointer()
-                                                                            .bg(rgb(theme::BG_ELEVATED))
-                                                                            .text_color(rgb(theme::RED))
+                                                                            .bg(rgb(theme::bg_elevated()))
+                                                                            .text_color(rgb(theme::red()))
                                                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                                                 let pid_block = pid_block.clone();
                                                                                 if this.confirm_friend_action.as_ref()
@@ -10168,7 +10281,7 @@ impl RootView {
                                                         div()
                                                             .text_xs()
                                                             .font_weight(FontWeight::BOLD)
-                                                            .text_color(rgb(theme::TEXT_FAINT))
+                                                            .text_color(rgb(theme::text_faint()))
                                                             .child("BLOCKED"),
                                                     )
                                                     .children(
@@ -10203,8 +10316,8 @@ impl RootView {
                                                                             .flex_col()
                                                                             .min_w_0()
                                                                             .flex_1()
-                                                                            .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::TEXT_BODY)).child(u.display_name.clone()))
-                                                                            .child(div().truncate().text_xs().text_color(rgb(theme::TEXT_FAINT)).child(format!("@{}", u.username))),
+                                                                            .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text_body())).child(u.display_name.clone()))
+                                                                            .child(div().truncate().text_xs().text_color(rgb(theme::text_faint())).child(format!("@{}", u.username))),
                                                                     )
                                                                     .child(
                                                                         div()
@@ -10215,8 +10328,8 @@ impl RootView {
                                                                             .text_xs()
                                                                             .font_weight(FontWeight::SEMIBOLD)
                                                                             .cursor_pointer()
-                                                                            .bg(rgb(theme::BG_ELEVATED))
-                                                                            .text_color(rgb(theme::TEXT_BODY))
+                                                                            .bg(rgb(theme::bg_elevated()))
+                                                                            .text_color(rgb(theme::text_body()))
                                                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                                                 let pid = pid.clone();
                                                                                 this.run_social_action(cx, move |client| client.unblock_user(&pid));
@@ -10232,7 +10345,7 @@ impl RootView {
                                             s.child(
                                                 div()
                                                     .text_sm()
-                                                    .text_color(rgb(theme::TEXT_FAINT))
+                                                    .text_color(rgb(theme::text_faint()))
                                                     .child("No friends yet — add someone by username above."),
                                             )
                                         }),
@@ -10251,13 +10364,13 @@ impl RootView {
                                             div()
                                                 .text_xl()
                                                 .font_weight(FontWeight::BOLD)
-                                                .text_color(rgb(theme::TEXT_PRIMARY))
+                                                .text_color(rgb(theme::text_primary()))
                                                 .child("Welcome to Unicorn"),
                                         )
                                         .child(
                                             div()
                                                 .text_sm()
-                                                .text_color(rgb(theme::TEXT_MUTED))
+                                                .text_color(rgb(theme::text_muted()))
                                                 .child("Create your first server, or join one with an invite code."),
                                         )
                                         .child(
@@ -10275,9 +10388,9 @@ impl RootView {
                                                         .text_sm()
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .cursor_pointer()
-                                                        .bg(rgb(theme::GREEN))
+                                                        .bg(rgb(theme::green()))
                                                         .text_color(gpui::white())
-                                                        .hover(|s| s.bg(rgb(theme::GREEN_HOVER)))
+                                                        .hover(|s| s.bg(rgb(theme::green_hover())))
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.open_create_server(cx);
                                                         }))
@@ -10292,9 +10405,9 @@ impl RootView {
                                                         .text_sm()
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .cursor_pointer()
-                                                        .bg(rgb(theme::ACCENT))
+                                                        .bg(rgb(theme::accent()))
                                                         .text_color(gpui::white())
-                                                        .hover(|s| s.bg(rgb(theme::ACCENT_HOVER)))
+                                                        .hover(|s| s.bg(rgb(theme::accent_hover())))
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.open_join_server(cx);
                                                         }))
@@ -10363,7 +10476,7 @@ impl RootView {
                                         (label, false)
                                     };
                                     let line_color = if is_new {
-                                        rgb(theme::RED)
+                                        rgb(theme::red())
                                     } else {
                                         rgb(0x46337E)
                                     };
@@ -10382,9 +10495,9 @@ impl RootView {
                                                     .text_xs()
                                                     .font_weight(FontWeight::BOLD)
                                                     .text_color(if is_new {
-                                                        rgb(theme::RED)
+                                                        rgb(theme::red())
                                                     } else {
-                                                        rgb(theme::TEXT_FAINT)
+                                                        rgb(theme::text_faint())
                                                     })
                                                     .child(label),
                                             )
@@ -10484,7 +10597,7 @@ impl RootView {
                                                             .text_color(if is_own {
                                                                 rgb(0xA5B4FC)
                                                             } else {
-                                                                rgb(theme::TEXT_PRIMARY)
+                                                                rgb(theme::text_primary())
                                                             })
                                                             .cursor_pointer()
                                                             .on_click({
@@ -10504,14 +10617,14 @@ impl RootView {
                                                     .child(
                                                         div()
                                                             .text_xs()
-                                                            .text_color(rgb(theme::TEXT_FAINT))
+                                                            .text_color(rgb(theme::text_faint()))
                                                             .child(fmt_time(m.created_at)),
                                                     )
                                                     .when(m.edited_at.is_some(), |d| {
                                                         d.child(
                                                             div()
                                                                 .text_xs()
-                                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                                .text_color(rgb(theme::text_faint()))
                                                                 .child("(edited)"),
                                                         )
                                                     }),
@@ -10521,7 +10634,7 @@ impl RootView {
                                                     div()
                                                         .truncate()
                                                         .text_xs()
-                                                        .text_color(rgb(theme::TEXT_FAINT))
+                                                        .text_color(rgb(theme::text_faint()))
                                                         .child(SharedString::from(
                                                             reply_preview.clone().unwrap_or_default(),
                                                         )),
@@ -10539,16 +10652,16 @@ impl RootView {
                                                                 MdSeg::Code(code) => div()
                                                                     .w_full()
                                                                     .rounded_md()
-                                                                    .bg(rgb(theme::BG_RAIL))
+                                                                    .bg(rgb(theme::bg_rail()))
                                                                     .p_2()
                                                                     .text_sm()
                                                                     .font_family("Consolas")
-                                                                    .text_color(rgb(theme::TEXT_BODY))
+                                                                    .text_color(rgb(theme::text_body()))
                                                                     .child(code)
                                                                     .into_any(),
                                                                 MdSeg::Text(text, highlights) => div()
                                                                     .text_size(px(15.0))
-                                                                    .text_color(rgb(theme::TEXT_BODY))
+                                                                    .text_color(rgb(theme::text_body()))
                                                                     .child(
                                                                         gpui::StyledText::new(text)
                                                                             .with_highlights(highlights),
@@ -10590,7 +10703,7 @@ impl RootView {
                                                                     .flex_none()
                                                                     .rounded_lg()
                                                                     .overflow_hidden()
-                                                                    .bg(rgb(theme::BG_ELEVATED))
+                                                                    .bg(rgb(theme::bg_elevated()))
                                                                     .cursor_pointer()
                                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                                         this.lightbox_url = Some(url.clone());
@@ -10611,9 +10724,9 @@ impl RootView {
                                                                     .rounded_md()
                                                                     .px_3()
                                                                     .py_2()
-                                                                    .bg(rgb(theme::BG_ELEVATED))
+                                                                    .bg(rgb(theme::bg_elevated()))
                                                                     .cursor_pointer()
-                                                                    .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                                                    .hover(|s| s.bg(rgb(theme::bg_hover())))
                                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                                         cx.open_url(&url);
                                                                     }))
@@ -10627,13 +10740,13 @@ impl RootView {
                                                                                 div()
                                                                                     .truncate()
                                                                                     .text_sm()
-                                                                                    .text_color(rgb(theme::TEXT_BODY))
+                                                                                    .text_color(rgb(theme::text_body()))
                                                                                     .child(a.filename.clone()),
                                                                             )
                                                                             .child(
                                                                                 div()
                                                                                     .text_xs()
-                                                                                    .text_color(rgb(theme::TEXT_FAINT))
+                                                                                    .text_color(rgb(theme::text_faint()))
                                                                                     .child(format!(
                                                                                         "{} • {}",
                                                                                         fmt_bytes(a.size),
@@ -10674,12 +10787,12 @@ impl RootView {
                                                                 .text_xs()
                                                                 .cursor_pointer()
                                                                 .when(reacted, |b| {
-                                                                    b.bg(rgb(theme::ACCENT))
+                                                                    b.bg(rgb(theme::accent()))
                                                                         .text_color(gpui::white())
                                                                 })
                                                                 .when(!reacted, |b| {
-                                                                    b.bg(rgb(theme::BG_ELEVATED))
-                                                                        .text_color(rgb(theme::TEXT_MUTED))
+                                                                    b.bg(rgb(theme::bg_elevated()))
+                                                                        .text_color(rgb(theme::text_muted()))
                                                                 })
                                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                                     this.react_message(cid_p.clone(), mid_p.clone(), emoji.clone(), cx);
@@ -10705,7 +10818,7 @@ impl RootView {
                                                                 .id(format!("msg-react-picker-{mid}"))
                                                                 .text_xs()
                                                                 .cursor_pointer()
-                                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                                .text_color(rgb(theme::text_faint()))
                                                                 .hover(|s| s.text_color(gpui::white()))
                                                                 .on_click({
                                                                     let mid_toggle = mid.clone();
@@ -10725,7 +10838,7 @@ impl RootView {
                                                                 .id(format!("msg-react-{mid}"))
                                                                 .text_xs()
                                                                 .cursor_pointer()
-                                                                .text_color(rgb(theme::TEXT_FAINT))
+                                                                .text_color(rgb(theme::text_faint()))
                                                                 .hover(|s| s.text_color(gpui::white()))
                                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                                     this.react_message(cid_react.clone(), mid_react.clone(), "👍".to_string(), cx);
@@ -10737,8 +10850,8 @@ impl RootView {
                                                                 .id(format!("msg-react-heart-{mid}"))
                                                                 .text_xs()
                                                                 .cursor_pointer()
-                                                                .text_color(rgb(theme::TEXT_FAINT))
-                                                                .hover(|s| s.text_color(rgb(theme::RED)))
+                                                                .text_color(rgb(theme::text_faint()))
+                                                                .hover(|s| s.text_color(rgb(theme::red())))
                                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                                     this.react_message(cid_heart.clone(), mid_heart.clone(), "❤️".to_string(), cx);
                                                                 }))
@@ -10749,8 +10862,8 @@ impl RootView {
                                                                 .id(format!("msg-reply-{mid}"))
                                                                 .text_xs()
                                                                 .cursor_pointer()
-                                                                .text_color(rgb(theme::TEXT_FAINT))
-                                                                .hover(|s| s.text_color(rgb(theme::TEXT_PRIMARY)))
+                                                                .text_color(rgb(theme::text_faint()))
+                                                                .hover(|s| s.text_color(rgb(theme::text_primary())))
                                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                                     this.start_reply(reply_mid.clone(), reply_author.clone(), reply_snippet.clone(), cx);
                                                                 }))
@@ -10779,8 +10892,8 @@ impl RootView {
                                                                                     .py_1()
                                                                                     .text_sm()
                                                                                     .cursor_pointer()
-                                                                                    .bg(rgb(theme::BG_ELEVATED))
-                                                                                    .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                                                                    .bg(rgb(theme::bg_elevated()))
+                                                                                    .hover(|s| s.bg(rgb(theme::bg_hover())))
                                                                                     .on_click(cx.listener({
                                                                                         let cid_p = cid_pick.clone();
                                                                                         let mid_p = mid_pick.clone();
@@ -10802,8 +10915,8 @@ impl RootView {
                                                                 .id(format!("msg-edit-{mid}"))
                                                                 .text_xs()
                                                                 .cursor_pointer()
-                                                                .text_color(rgb(theme::TEXT_FAINT))
-                                                                .hover(|s| s.text_color(rgb(theme::TEXT_PRIMARY)))
+                                                                .text_color(rgb(theme::text_faint()))
+                                                                .hover(|s| s.text_color(rgb(theme::text_primary())))
                                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                                     this.start_edit_message(mid_edit.clone(), mcontent.clone(), cx);
                                                                 }))
@@ -10814,8 +10927,8 @@ impl RootView {
                                                                 .id(format!("msg-del-{mid}"))
                                                                 .text_xs()
                                                                 .cursor_pointer()
-                                                                .text_color(rgb(theme::TEXT_FAINT))
-                                                                .hover(|s| s.text_color(rgb(theme::RED)))
+                                                                .text_color(rgb(theme::text_faint()))
+                                                                .hover(|s| s.text_color(rgb(theme::red())))
                                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                                     this.start_delete_message_confirm(mid_del.clone(), cx);
                                                                 }))
@@ -10833,7 +10946,7 @@ impl RootView {
                                 d.child(
                                     div()
                                         .text_sm()
-                                        .text_color(rgb(theme::TEXT_FAINT))
+                                        .text_color(rgb(theme::text_faint()))
                                         .child("No messages yet — say hello."),
                                 )
                             }),
@@ -10851,9 +10964,9 @@ impl RootView {
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .cursor_pointer()
-                                .bg(rgb(theme::ACCENT))
+                                .bg(rgb(theme::accent()))
                                 .text_color(gpui::white())
-                                .hover(|s| s.bg(rgb(theme::ACCENT_HOVER)))
+                                .hover(|s| s.bg(rgb(theme::accent_hover())))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.scroll.scroll_to_bottom();
                                     cx.notify();
@@ -10872,7 +10985,7 @@ impl RootView {
                                         .px_4()
                                         .pt_2()
                                         .text_xs()
-                                        .text_color(rgb(theme::TEXT_FAINT))
+                                        .text_color(rgb(theme::text_faint()))
                                         .child(SharedString::from(typing_label.clone())),
                                 )
                             })
@@ -10886,7 +10999,7 @@ impl RootView {
                                         .px_4()
                                         .pt_2()
                                         .text_xs()
-                                        .text_color(rgb(theme::ACCENT))
+                                        .text_color(rgb(theme::accent()))
                                         .child(format!(
                                             "Replying to {}: {}",
                                             reply_banner
@@ -10902,7 +11015,7 @@ impl RootView {
                                             div()
                                                 .id("reply-cancel")
                                                 .cursor_pointer()
-                                                .text_color(rgb(theme::TEXT_MUTED))
+                                                .text_color(rgb(theme::text_muted()))
                                                 .hover(|s| s.text_color(gpui::white()))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.cancel_reply(cx);
@@ -10921,13 +11034,13 @@ impl RootView {
                                         .px_4()
                                         .pt_2()
                                         .text_xs()
-                                        .text_color(rgb(theme::AMBER))
+                                        .text_color(rgb(theme::amber()))
                                         .child("Editing message — Enter saves,")
                                         .child(
                                             div()
                                                 .id("edit-cancel")
                                                 .cursor_pointer()
-                                                .text_color(rgb(theme::TEXT_MUTED))
+                                                .text_color(rgb(theme::text_muted()))
                                                 .hover(|s| s.text_color(gpui::white()))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.cancel_edit(cx);
@@ -10944,11 +11057,11 @@ impl RootView {
                                         d.child(
                                             div()
                                                 .rounded_lg()
-                                                .bg(rgb(theme::BG_INPUT))
+                                                .bg(rgb(theme::bg_input()))
                                                 .px_3()
                                                 .py_2()
                                                 .text_sm()
-                                                .text_color(rgb(theme::TEXT_PLACEHOLDER))
+                                                .text_color(rgb(theme::text_placeholder()))
                                                 .child("This channel is locked — only managers can send messages"),
                                         )
                                     })
@@ -10960,11 +11073,11 @@ impl RootView {
                                             d.child(
                                                 div()
                                                     .rounded_lg()
-                                                    .bg(rgb(theme::BG_INPUT))
+                                                    .bg(rgb(theme::bg_input()))
                                                     .px_3()
                                                     .py_2()
                                                     .text_sm()
-                                                    .text_color(rgb(theme::AMBER))
+                                                    .text_color(rgb(theme::amber()))
                                                     .child(format!(
                                                         "⏳ Slowmode — wait {}s between messages",
                                                         (slowmode_remaining + 999) / 1000
@@ -10981,7 +11094,7 @@ impl RootView {
                                                 .flex_col()
                                                 .gap_1()
                                                 .rounded_xl()
-                                                .bg(rgb(theme::BG_ELEVATED))
+                                                .bg(rgb(theme::bg_elevated()))
                                                 .border_1()
                                                 .border_color(rgb(0x352364))
                                                 .px_3()
@@ -11006,7 +11119,7 @@ impl RootView {
                                                                             .px_1()
                                                                             .text_base()
                                                                             .cursor_pointer()
-                                                                            .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                                                            .hover(|s| s.bg(rgb(theme::bg_hover())))
                                                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                                                 this.composer.update(cx, |field, cx| {
                                                                                     field.append_text(cx, &emoji);
@@ -11039,7 +11152,7 @@ impl RootView {
                                                                             .items_center()
                                                                             .gap_1()
                                                                             .rounded_md()
-                                                                            .bg(rgb(theme::BG_MAIN))
+                                                                            .bg(rgb(theme::bg_main()))
                                                                             .px_2()
                                                                             .py_1()
                                                                             .text_xs()
@@ -11051,8 +11164,8 @@ impl RootView {
                                                                                 div()
                                                                                     .id(format!("pending-att-x-{ix}"))
                                                                                     .cursor_pointer()
-                                                                                    .text_color(rgb(theme::TEXT_MUTED))
-                                                                                    .hover(|s| s.text_color(rgb(theme::RED)))
+                                                                                    .text_color(rgb(theme::text_muted()))
+                                                                                    .hover(|s| s.text_color(rgb(theme::red())))
                                                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                                                         if ix < this.pending_attachments.len() {
                                                                                             this.pending_attachments.remove(ix);
@@ -11104,11 +11217,11 @@ impl RootView {
                                                                 .py_1()
                                                                 .flex_none()
                                                                 .cursor_pointer()
-                                                                .bg(rgb(theme::ACCENT))
+                                                                .bg(rgb(theme::accent()))
                                                                 .text_color(gpui::white())
                                                                 .text_xs()
                                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                                .hover(|s| s.bg(rgb(theme::ACCENT_HOVER)))
+                                                                .hover(|s| s.bg(rgb(theme::accent_hover())))
                                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                                     this.send_message(cx);
                                                                 }))
@@ -11131,7 +11244,7 @@ impl RootView {
                                     .h_full()
                                     .flex()
                                     .flex_col()
-                                    .bg(rgb(theme::BG_SIDEBAR))
+                                    .bg(rgb(theme::bg_sidebar()))
                                     .border_l_1()
                                     .border_color(rgb(0x352364))
                                     .child(
@@ -11148,7 +11261,7 @@ impl RootView {
                                                 div()
                                                     .text_xs()
                                                     .font_weight(FontWeight::BOLD)
-                                                    .text_color(rgb(theme::TEXT_FAINT))
+                                                    .text_color(rgb(theme::text_faint()))
                                                     .child(format!(
                                                         "MEMBERS — {}",
                                                         sorted_members.len()
@@ -11164,12 +11277,12 @@ impl RootView {
                                                     .text_xs()
                                                     .cursor_pointer()
                                                     .when(self.members_online_only, |b| {
-                                                        b.bg(rgb(theme::ACCENT))
+                                                        b.bg(rgb(theme::accent()))
                                                             .text_color(gpui::white())
                                                     })
                                                     .when(!self.members_online_only, |b| {
-                                                        b.bg(rgb(theme::BG_MAIN))
-                                                            .text_color(rgb(theme::TEXT_FAINT))
+                                                        b.bg(rgb(theme::bg_main()))
+                                                            .text_color(rgb(theme::text_faint()))
                                                     })
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.members_online_only =
@@ -11205,9 +11318,9 @@ impl RootView {
                                                     } else if member.presence == "offline"
                                                         || member.presence.is_empty()
                                                     {
-                                                        theme::TEXT_FAINT
+                                                        theme::text_faint()
                                                     } else {
-                                                        theme::TEXT_BODY
+                                                        theme::text_body()
                                                     }
                                                 };
                                                 div()
@@ -11221,7 +11334,7 @@ impl RootView {
                                                     .py_1()
                                                     .text_sm()
                                                     .cursor_pointer()
-                                                    .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                                    .hover(|s| s.bg(rgb(theme::bg_hover())))
                                                     .on_click({
                                                         let u = profile.clone();
                                                         cx.listener(move |this, _, _, cx| {
@@ -11300,7 +11413,7 @@ impl RootView {
                                                                             .truncate()
                                                                             .text_xs()
                                                                             .text_color(rgb(
-                                                                                theme::TEXT_FAINT,
+                                                                                theme::text_faint(),
                                                                             ))
                                                                             .child(
                                                                                 member
@@ -11320,9 +11433,9 @@ impl RootView {
                                                             .py_0()
                                                             .text_xs()
                                                             .cursor_pointer()
-                                                            .text_color(rgb(theme::TEXT_MUTED))
+                                                            .text_color(rgb(theme::text_muted()))
                                                             .hover(|s| {
-                                                                s.bg(rgb(theme::BG_HOVER))
+                                                                s.bg(rgb(theme::bg_hover()))
                                                                     .text_color(gpui::white())
                                                             })
                                                             .on_click({
@@ -11342,9 +11455,9 @@ impl RootView {
                                                             .py_0()
                                                             .text_xs()
                                                             .cursor_pointer()
-                                                            .text_color(rgb(theme::TEXT_MUTED))
+                                                            .text_color(rgb(theme::text_muted()))
                                                             .hover(|s| {
-                                                                s.bg(rgb(theme::BG_HOVER))
+                                                                s.bg(rgb(theme::bg_hover()))
                                                                     .text_color(gpui::white())
                                                             })
                                                             .on_click({
@@ -11410,7 +11523,7 @@ impl gpui::Render for RootView {
             .id("app")
             .size_full()
             .overflow_hidden()
-            .bg(rgb(theme::BG_MAIN))
+            .bg(rgb(theme::bg_main()))
             .font_family(theme::FONT_FAMILY)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 let key = event.keystroke.key.as_str();

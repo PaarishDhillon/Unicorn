@@ -787,7 +787,7 @@ impl gpui::Render for TextField {
             .border_color(rgb(0x1F2023))
             .line_height(px(20.))
             .text_size(px(14.))
-            .text_color(rgb(theme::TEXT_BODY))
+            .text_color(rgb(theme::text_body()))
             .child(
                 div()
                     .h(px(36.))

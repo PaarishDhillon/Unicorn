@@ -36,7 +36,7 @@ fn field_row(label: &'static str, field: Entity<TextField>) -> impl IntoElement 
             div()
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(theme::TEXT_MUTED))
+                .text_color(rgb(theme::text_muted()))
                 .child(label),
         )
         .child(field)
@@ -145,8 +145,8 @@ impl gpui::Render for ConnectView {
             .flex()
             .flex_row()
             .flex_nowrap()
-            .bg(rgb(theme::BG_MAIN))
-            .text_color(rgb(theme::TEXT_BODY))
+            .bg(rgb(theme::bg_main()))
+            .text_color(rgb(theme::text_body()))
             .font_family(theme::FONT_FAMILY)
             // Left hero column (web: gradient panel)
             .child(
@@ -157,7 +157,7 @@ impl gpui::Render for ConnectView {
                     .flex_col()
                     .gap_5()
                     .p_8()
-                    .bg(rgb(theme::ACCENT))
+                    .bg(rgb(theme::accent()))
                     .text_color(gpui::white())
                     .child(
                         div()
@@ -203,7 +203,7 @@ impl gpui::Render for ConnectView {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(theme::TEXT_MUTED))
+                            .text_color(rgb(theme::text_muted()))
                             .child("HOST SERVER CONNECTION"),
                     )
                     .child(field_row("Server URL", self.server_url.clone()))
@@ -213,7 +213,7 @@ impl gpui::Render for ConnectView {
                             .flex_row()
                             .gap_2()
                             .rounded_lg()
-                            .bg(rgb(theme::BG_RAIL))
+                            .bg(rgb(theme::bg_rail()))
                             .p_1()
                             .child(
                                 div()
@@ -225,8 +225,8 @@ impl gpui::Render for ConnectView {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_center()
                                     .cursor_pointer()
-                                    .when(is_login, |d| d.bg(rgb(theme::ACCENT)).text_color(gpui::white()))
-                                    .when(!is_login, |d| d.text_color(rgb(theme::TEXT_MUTED)))
+                                    .when(is_login, |d| d.bg(rgb(theme::accent())).text_color(gpui::white()))
+                                    .when(!is_login, |d| d.text_color(rgb(theme::text_muted())))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.mode = Mode::Login;
                                         cx.notify();
@@ -243,8 +243,8 @@ impl gpui::Render for ConnectView {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_center()
                                     .cursor_pointer()
-                                    .when(!is_login, |d| d.bg(rgb(theme::ACCENT)).text_color(gpui::white()))
-                                    .when(is_login, |d| d.text_color(rgb(theme::TEXT_MUTED)))
+                                    .when(!is_login, |d| d.bg(rgb(theme::accent())).text_color(gpui::white()))
+                                    .when(is_login, |d| d.text_color(rgb(theme::text_muted())))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.mode = Mode::Register;
                                         cx.notify();
@@ -261,11 +261,11 @@ impl gpui::Render for ConnectView {
                         d.child(
                             div()
                                 .rounded_lg()
-                                .bg(rgb(theme::BG_ELEVATED))
+                                .bg(rgb(theme::bg_elevated()))
                                 .px_3()
                                 .py_2()
                                 .text_xs()
-                                .text_color(rgb(theme::TEXT_MUTED))
+                                .text_color(rgb(theme::text_muted()))
                                 .child(self.status.clone()),
                         )
                     })
@@ -274,8 +274,8 @@ impl gpui::Render for ConnectView {
                             .id("connect-button")
                             .w_full()
                             .rounded_lg()
-                            .bg(rgb(theme::ACCENT))
-                            .hover(|s| s.bg(rgb(theme::ACCENT_HOVER)))
+                            .bg(rgb(theme::accent()))
+                            .hover(|s| s.bg(rgb(theme::accent_hover())))
                             .py_2()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
