@@ -169,6 +169,7 @@ pub struct RootView {
     stream_frame_stamps: HashMap<String, VecDeque<i64>>,
     stream_bitrate_acc: HashMap<String, (u64, i64)>,
     stream_bitrates: HashMap<String, u32>,
+    peer_rtts: HashMap<String, u32>,
     channel_participants: HashMap<String, Vec<VoiceParticipantDto>>,
     emoji_open: bool,
     create_icon_color: String,
@@ -963,6 +964,7 @@ impl RootView {
             stream_frame_stamps: HashMap::new(),
             stream_bitrate_acc: HashMap::new(),
             stream_bitrates: HashMap::new(),
+            peer_rtts: HashMap::new(),
             channel_participants: HashMap::new(),
             emoji_open: false,
             create_icon_color: "#5865F2".to_string(),
@@ -2184,6 +2186,13 @@ impl RootView {
                         return;
                     }
                     self.last_frame_notify_ms = now;
+                }
+            }
+            VoiceEvent::PeerRtt { user_id, rtt_ms } => {
+                let changed = self.peer_rtts.get(&user_id).copied() != Some(rtt_ms);
+                self.peer_rtts.insert(user_id, rtt_ms);
+                if changed && self.arena_open && self.hud_visible {
+                    cx.notify();
                 }
             }
             VoiceEvent::RelayScreenAudioOut {
@@ -4124,6 +4133,8 @@ impl RootView {
         self.stream_frame_stamps.remove(uid);
         self.stream_bitrate_acc.remove(uid);
         self.stream_bitrates.remove(uid);
+        self.peer_rtts.remove(&format!("screen:{uid}"));
+        self.peer_rtts.remove(uid);
         if self.watching_user.as_deref() == Some(uid) {
             match self.watched_users.first().cloned() {
                 Some(next) => {
@@ -7274,6 +7285,15 @@ impl RootView {
             .and_then(|id| self.stream_bitrates.get(id))
             .map(|kbps| format!("{:.1} Mbps", *kbps as f32 / 1000.0))
             .unwrap_or_else(|| "—".to_string());
+        let focused_rtt = focused_id
+            .as_ref()
+            .and_then(|id| {
+                self.peer_rtts
+                    .get(&format!("screen:{id}"))
+                    .or_else(|| self.peer_rtts.get(id))
+            })
+            .map(|ms| format!("{ms} ms"))
+            .unwrap_or_else(|| "—".to_string());
         let cards_h = if streamers.is_empty() { px(0.0) } else { px(92.0) };
         let banners_h = if self.voice_deafened || is_audience { px(30.0) } else { px(0.0) };
         let tiles_h = (viewport_h - px(48.0) - banners_h - px(360.0) - cards_h - px(150.0))
@@ -7563,7 +7583,7 @@ impl RootView {
                     )
                 } else {
                     format!(
-                        "FPS: {focused_fps}\nResolution: {focused_res}\nBitrate: {focused_bitrate}\nCodec: H.264\nTransport: {}",
+                        "FPS: {focused_fps}\nResolution: {focused_res}\nBitrate: {focused_bitrate}\nRTT: {focused_rtt}\nCodec: H.264\nTransport: {}",
                         focused_id
                             .as_ref()
                             .map(|id| transport_of("screen", id))

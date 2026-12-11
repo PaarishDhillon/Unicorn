@@ -157,6 +157,11 @@ pub enum VoiceEvent {
         sample_rate: u32,
         channels: u16,
     },
+    /// Round-trip time of the active candidate pair for a screen peer.
+    PeerRtt {
+        user_id: String,
+        rtt_ms: u32,
+    },
     /// One encoded access unit to forward as a relay:screen-frame.
     RelayFrameOut {
         to_user_id: String,
@@ -397,6 +402,7 @@ struct PeerConn {
     payload_type: Arc<Mutex<Option<u8>>>,
     pending_ice: Vec<RTCIceCandidateInit>,
     remote_description_set: bool,
+    alive: Arc<AtomicBool>,
 }
 
 fn parse_codec_payload_type(sdp: &str, codec_prefix: &str) -> Option<u8> {
@@ -752,6 +758,7 @@ impl VoiceService {
                 payload_type,
                 pending_ice: stashed_ice,
                 remote_description_set: false,
+                alive: Arc::new(AtomicBool::new(true)),
             },
         );
 
@@ -1577,6 +1584,7 @@ impl VoiceService {
                 payload_type,
                 pending_ice: stashed_ice,
                 remote_description_set: false,
+                alive: Arc::new(AtomicBool::new(true)),
             },
         );
 
@@ -1782,6 +1790,18 @@ impl VoiceService {
         )
         .await
         .map_err(|e| e.to_string())?;
+        // Accept the sender's system-audio track (direct peers). Without a
+        // local audio transceiver the audio m-line would be rejected.
+        pc.add_transceiver_from_kind(
+            RtpCodecKind::Audio,
+            Some(rtc::rtp_transceiver::RTCRtpTransceiverInit {
+                direction: rtc::rtp_transceiver::RTCRtpTransceiverDirection::Recvonly,
+                streams: vec![],
+                send_encodings: vec![],
+            }),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
 
         let stashed_ice = self.pending_ice_unknown.remove(&key).unwrap_or_default();
         self.peers.insert(
@@ -1791,8 +1811,52 @@ impl VoiceService {
                 payload_type: Arc::new(Mutex::new(None)),
                 pending_ice: stashed_ice,
                 remote_description_set: false,
+                alive: Arc::new(AtomicBool::new(true)),
             },
         );
+
+        // RTT poller for the stream HUD (candidate-pair round trip time).
+        {
+            let alive = self
+                .peers
+                .get(&key)
+                .map(|p| p.alive.clone())
+                .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+            let pc_stats = pc.clone();
+            let out_stats = self.out.clone();
+            let uid_stats = user_id.to_string();
+            tokio::spawn(async move {
+                use rtc::statistics::stats::ice_candidate_pair::RTCStatsIceCandidatePairState;
+                use rtc::statistics::StatsSelector;
+                loop {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    if !alive.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let report =
+                        pc_stats.get_stats(Instant::now(), StatsSelector::None).await;
+                    let mut best: Option<f64> = None;
+                    for pair in report.candidate_pairs() {
+                        if pair.state == RTCStatsIceCandidatePairState::Succeeded
+                            && pair.current_round_trip_time > 0.0
+                        {
+                            if pair.nominated || best.is_none() {
+                                best = Some(pair.current_round_trip_time);
+                                if pair.nominated {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if let Some(secs) = best {
+                        let _ = out_stats.send(VoiceEvent::PeerRtt {
+                            user_id: uid_stats.clone(),
+                            rtt_ms: (secs * 1000.0).round() as u32,
+                        });
+                    }
+                }
+            });
+        }
 
         let desc = RTCSessionDescription::offer(offer_sdp.to_string())
             .map_err(|e| e.to_string())?;
@@ -1814,6 +1878,7 @@ impl VoiceService {
 
     async fn close_peer(&mut self, peer_id: &str) {
         if let Some(peer) = self.peers.remove(peer_id) {
+            peer.alive.store(false, Ordering::Relaxed);
             let _ = peer.pc.close().await;
         }
         self.writers.lock().unwrap().remove(peer_id);
