@@ -160,6 +160,8 @@ pub struct RootView {
     voice_counts: HashMap<String, usize>,
     editing_message: Option<String>,
     profile_user: Option<UserDto>,
+    context_menu: Option<(UserDto, gpui::Point<gpui::Pixels>)>,
+    context_menu_servers: bool,
 }
 
 fn parse_hex_color(s: &str) -> u32 {
@@ -621,6 +623,8 @@ impl RootView {
             voice_counts: HashMap::new(),
             editing_message: None,
             profile_user: None,
+            context_menu: None,
+            context_menu_servers: false,
         };
         view.restore_session(cx);
         view
@@ -2063,6 +2067,394 @@ impl RootView {
             })
             .on_click(cx.listener(move |this, _, _, cx| act(this, cx)))
             .child(text)
+    }
+
+    fn open_user_menu(&mut self, user: UserDto, pos: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        self.context_menu = Some((user, pos));
+        self.context_menu_servers = false;
+        cx.notify();
+    }
+
+    fn close_user_menu(&mut self, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn user_menu_item<F>(
+        &self,
+        cx: &Context<Self>,
+        id: String,
+        text: String,
+        danger: bool,
+        act: F,
+    ) -> impl IntoElement
+    where
+        F: Fn(&mut Self, &mut Context<Self>) + 'static,
+    {
+        div()
+            .id(id)
+            .rounded_md()
+            .px_2()
+            .py_1()
+            .text_sm()
+            .cursor_pointer()
+            .text_color(rgb(if danger { theme::RED } else { theme::TEXT_BODY }))
+            .hover(move |s| {
+                s.bg(rgb(if danger { theme::RED } else { theme::ACCENT }))
+                    .text_color(gpui::white())
+            })
+            .on_click(cx.listener(move |this, _, _, cx| act(this, cx)))
+            .child(text)
+    }
+
+    fn ctx_open_dm_call(&mut self, peer_id: String, cx: &mut Context<Self>) {
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let client = ApiClient::new(self.base_url.clone(), Some(token));
+        let rx = run_blocking(move || client.open_dm(&peer_id));
+        cx.spawn(async move |this, cx| {
+            let result = rx.await.unwrap_or_else(|_| Err("Request cancelled".into()));
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok((channel, peer)) => {
+                        let cid = channel.id.clone();
+                        let pname = peer.display_name.clone();
+                        view.open_dm_channel(cid.clone(), peer.id.clone(), pname, cx);
+                        view.load_social(cx);
+                        view.join_voice(cid, cx);
+                    }
+                    Err(e) => {
+                        view.status = SharedString::from(e);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn ctx_invite_to_server(
+        &mut self,
+        server_id: String,
+        server_name: String,
+        user_id: String,
+        user_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let client = ApiClient::new(self.base_url.clone(), Some(token));
+        let (sid, uid) = (server_id.clone(), user_id.clone());
+        let rx = run_blocking(move || client.add_member_to_server(&sid, &uid));
+        cx.spawn(async move |this, cx| {
+            let result = rx.await.unwrap_or_else(|_| Err("Request cancelled".into()));
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(()) => {
+                        view.status = format!("Added {user_name} to {server_name}").into();
+                        view.load_servers(cx);
+                    }
+                    Err(e) => {
+                        view.status = SharedString::from(e);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_user_menu(&mut self, cx: &mut Context<Self>, window: &Window) -> impl IntoElement {
+        let Some((user, pos)) = self.context_menu.clone() else {
+            return div().into_any();
+        };
+        let vw = window.viewport_size().width;
+        let vh = window.viewport_size().height;
+        let left = pos.x.min((vw - px(232.0)).max(px(8.0)));
+        let top = pos.y.min((vh - px(440.0)).max(px(8.0)));
+        let self_id = self.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
+        let is_self = user.id == self_id;
+        let friendship = self.friends.iter().find(|f| f.user.id == user.id).cloned();
+        let fstatus = friendship.as_ref().map(|f| f.status.clone());
+        let in_my_voice = self.voice_participants.iter().any(|p| p.user_id == user.id);
+        let vol_pct = (self.user_volumes.get(&user.id).copied().unwrap_or(1.0) * 100.0) as i32;
+        let manageable: Vec<ServerDetailDto> = self
+            .servers
+            .iter()
+            .filter(|s| {
+                if s.members.iter().any(|m| m.id == user.id) {
+                    return false;
+                }
+                if s.server.owner_id == self_id {
+                    return true;
+                }
+                let my_roles: Vec<&str> = s
+                    .member_roles
+                    .get(&self_id)
+                    .map(|ids| ids.iter().map(|i| i.as_str()).collect())
+                    .unwrap_or_default();
+                s.roles
+                    .iter()
+                    .any(|r| my_roles.contains(&r.id.as_str()) && (r.permissions & 32) != 0)
+            })
+            .cloned()
+            .collect();
+
+        let mut menu = div()
+            .id("user-menu")
+            .absolute()
+            .left(left)
+            .top(top)
+            .w(px(224.0))
+            .rounded_xl()
+            .bg(rgb(0x111214))
+            .border_1()
+            .border_color(rgb(0x3F4147))
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+            )
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+            )
+            .child(
+                div()
+                    .px_2()
+                    .pt_1()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(gpui::white())
+                            .child(user.display_name.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_FAINT))
+                            .child(format!("@{}", user.username)),
+                    ),
+            )
+            .child(div().h(px(1.0)).bg(rgb(0x3F4147)));
+        let uid = user.id.clone();
+        menu = menu.child({
+            let u = user.clone();
+            self.user_menu_item(cx, "ctx-profile".into(), "👤 View Profile".into(), false, move |this, cx| {
+                this.context_menu = None;
+                this.open_profile(u.clone(), cx);
+            })
+        });
+        if !is_self && fstatus.as_deref() == Some("accepted") {
+            menu = menu
+                .child({
+                    let id = uid.clone();
+                    self.user_menu_item(cx, "ctx-message".into(), "💬 Message".into(), false, move |this, cx| {
+                        this.context_menu = None;
+                        this.open_dm_with_peer(id.clone(), cx);
+                    })
+                })
+                .child({
+                    let id = uid.clone();
+                    self.user_menu_item(cx, "ctx-call".into(), "📞 Voice Call".into(), false, move |this, cx| {
+                        this.context_menu = None;
+                        this.ctx_open_dm_call(id.clone(), cx);
+                    })
+                })
+                .child(
+                    self.user_menu_item(cx, "ctx-invite-toggle".into(), "➕ Invite to Server".into(), false, move |this, cx| {
+                        this.context_menu_servers = !this.context_menu_servers;
+                        cx.notify();
+                    }),
+                );
+            if self.context_menu_servers {
+                if manageable.is_empty() {
+                    menu = menu.child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .pl_6()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_FAINT))
+                            .child("No servers you manage where they aren't already a member"),
+                    );
+                }
+                for s in &manageable {
+                    let sid = s.server.id.clone();
+                    let sname = s.server.name.clone();
+                    let target_id = uid.clone();
+                    let target_name = user.display_name.clone();
+                    menu = menu.child(self.user_menu_item(
+                        cx,
+                        format!("ctx-invite-{}", s.server.id),
+                        format!("+ {}", s.server.name),
+                        false,
+                        move |this, cx| {
+                            this.context_menu = None;
+                            this.ctx_invite_to_server(
+                                sid.clone(),
+                                sname.clone(),
+                                target_id.clone(),
+                                target_name.clone(),
+                                cx,
+                            );
+                        },
+                    ));
+                }
+            }
+            menu = menu.child({
+                let id = uid.clone();
+                self.user_menu_item(cx, "ctx-remove-friend".into(), "👤➖ Remove Friend".into(), true, move |this, cx| {
+                    this.context_menu = None;
+                    let id = id.clone();
+                    this.run_social_action(cx, move |client| client.remove_friend(&id));
+                })
+            });
+        }
+        if in_my_voice && !is_self {
+            let minus_id = uid.clone();
+            let plus_id = uid.clone();
+            menu = menu
+                .child(div().h(px(1.0)).bg(rgb(0x3F4147)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(rgb(theme::TEXT_MUTED))
+                                .child("User Volume"),
+                        )
+                        .child(
+                            div()
+                                .id("ctx-vol-minus")
+                                .rounded_md()
+                                .px_2()
+                                .py_0()
+                                .text_xs()
+                                .cursor_pointer()
+                                .bg(rgb(theme::BG_MAIN))
+                                .text_color(rgb(theme::TEXT_MUTED))
+                                .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.adjust_user_volume(minus_id.clone(), -0.25, cx);
+                                }))
+                                .child("−"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(theme::TEXT_BODY))
+                                .child(format!("{vol_pct}%")),
+                        )
+                        .child(
+                            div()
+                                .id("ctx-vol-plus")
+                                .rounded_md()
+                                .px_2()
+                                .py_0()
+                                .text_xs()
+                                .cursor_pointer()
+                                .bg(rgb(theme::BG_MAIN))
+                                .text_color(rgb(theme::TEXT_MUTED))
+                                .hover(|s| s.bg(rgb(theme::BG_HOVER)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.adjust_user_volume(plus_id.clone(), 0.25, cx);
+                                }))
+                                .child("+"),
+                        ),
+                );
+        }
+        match fstatus.as_deref() {
+            Some("pending_incoming") => {
+                let fid = friendship.as_ref().map(|f| f.id.clone()).unwrap_or_default();
+                menu = menu.child(self.user_menu_item(
+                    cx,
+                    "ctx-accept".into(),
+                    "✓ Accept Friend Request".into(),
+                    false,
+                    move |this, cx| {
+                        this.context_menu = None;
+                        let fid = fid.clone();
+                        this.run_social_action(cx, move |client| client.respond_friend(&fid, true));
+                    },
+                ));
+            }
+            Some("pending_outgoing") => {
+                menu = menu.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_sm()
+                        .text_color(rgb(theme::TEXT_FAINT))
+                        .child("Friend Request Sent"),
+                );
+            }
+            None if !is_self => {
+                let uname = user.username.clone();
+                menu = menu.child(self.user_menu_item(
+                    cx,
+                    "ctx-add-friend".into(),
+                    "👤➕ Add Friend".into(),
+                    false,
+                    move |this, cx| {
+                        this.context_menu = None;
+                        let uname = uname.clone();
+                        this.run_social_action(cx, move |client| client.send_friend_request(&uname));
+                    },
+                ));
+            }
+            _ => {}
+        }
+        if !is_self {
+            let id = uid.clone();
+            menu = menu
+                .child(div().h(px(1.0)).bg(rgb(0x3F4147)))
+                .child(self.user_menu_item(
+                    cx,
+                    "ctx-block".into(),
+                    "🚫 Block User".into(),
+                    true,
+                    move |this, cx| {
+                        this.context_menu = None;
+                        let id = id.clone();
+                        this.run_social_action(cx, move |client| client.block_user(&id));
+                    },
+                ));
+        }
+
+        div()
+            .id("user-menu-overlay")
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h_full()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.close_user_menu(cx)),
+            )
+            .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, _, _, cx| {
+                this.close_user_menu(cx);
+            }))
+            .child(menu)
+            .into_any()
     }
 
     fn open_settings(&mut self, cx: &mut Context<Self>) {
@@ -5300,9 +5692,18 @@ impl RootView {
                                     .cursor_pointer()
                                     .bg(rgb(theme::BG_MAIN))
                                     .text_color(rgb(theme::TEXT_BODY))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_profile(profile.clone(), cx);
-                                    }))
+                                    .on_click({
+                                        let u = profile.clone();
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.open_profile(u.clone(), cx);
+                                        })
+                                        })
+                                        .on_mouse_down(gpui::MouseButton::Right, {
+                                            let u2 = profile.clone();
+                                            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                this.open_user_menu(u2.clone(), event.position, cx);
+                                            })
+                                        })
                                     .child("Profile"),
                             ),
                     )
@@ -5408,9 +5809,18 @@ impl RootView {
                                             .text_lg()
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(gpui::white())
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.open_profile(profile.clone(), cx);
-                                            }))
+                                            .on_click({
+                                                let u = profile.clone();
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.open_profile(u.clone(), cx);
+                                                })
+                                                })
+                                                .on_mouse_down(gpui::MouseButton::Right, {
+                                                    let u2 = profile.clone();
+                                                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                        this.open_user_menu(u2.clone(), event.position, cx);
+                                                    })
+                                                })
                                             .child(
                                                 if let Some(url) = p
                                                     .user
@@ -6748,9 +7158,18 @@ impl RootView {
                                                                             .font_weight(FontWeight::BOLD)
                                                                             .text_color(gpui::white())
                                                                             .cursor_pointer()
-                                                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                                                this.open_profile(vp_profile.clone(), cx);
-                                                                            }))
+                                                                            .on_click({
+                                                                                let u = vp_profile.clone();
+                                                                                cx.listener(move |this, _, _, cx| {
+                                                                                    this.open_profile(u.clone(), cx);
+                                                                                })
+                                                                                })
+                                                                                .on_mouse_down(gpui::MouseButton::Right, {
+                                                                                    let u2 = vp_profile.clone();
+                                                                                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                                                        this.open_user_menu(u2.clone(), event.position, cx);
+                                                                                    })
+                                                                                })
                                                                             .child(
                                                                                 if let Some(url) = p
                                                                                     .user
@@ -8024,9 +8443,18 @@ impl RootView {
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(gpui::white())
                                             .cursor_pointer()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.open_profile(maid.clone(), cx);
-                                            }))
+                                            .on_click({
+                                                let u = maid.clone();
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.open_profile(u.clone(), cx);
+                                                })
+                                                })
+                                                .on_mouse_down(gpui::MouseButton::Right, {
+                                                    let u2 = maid.clone();
+                                                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                        this.open_user_menu(u2.clone(), event.position, cx);
+                                                    })
+                                                })
                                             .overflow_hidden()
                                             .child(
                                                 if grouped {
@@ -8083,9 +8511,18 @@ impl RootView {
                                                                 rgb(theme::TEXT_PRIMARY)
                                                             })
                                                             .cursor_pointer()
-                                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                                this.open_profile(maid_name.clone(), cx);
-                                                            }))
+                                                            .on_click({
+                                                                let u = maid_name.clone();
+                                                                cx.listener(move |this, _, _, cx| {
+                                                                    this.open_profile(u.clone(), cx);
+                                                                })
+                                                                })
+                                                                .on_mouse_down(gpui::MouseButton::Right, {
+                                                                    let u2 = maid_name.clone();
+                                                                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                                        this.open_user_menu(u2.clone(), event.position, cx);
+                                                                    })
+                                                                })
                                                             .child(m.author.display_name.clone()),
                                                     )
                                                     .child(
@@ -8578,9 +9015,18 @@ impl RootView {
                                                     .text_sm()
                                                     .cursor_pointer()
                                                     .hover(|s| s.bg(rgb(theme::BG_HOVER)))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.open_profile(profile.clone(), cx);
-                                                    }))
+                                                    .on_click({
+                                                        let u = profile.clone();
+                                                        cx.listener(move |this, _, _, cx| {
+                                                            this.open_profile(u.clone(), cx);
+                                                        })
+                                                        })
+                                                        .on_mouse_down(gpui::MouseButton::Right, {
+                                                            let u2 = profile.clone();
+                                                            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                                this.open_user_menu(u2.clone(), event.position, cx);
+                                                            })
+                                                        })
                                                     .child(
                                                         div()
                                                             .size(px(32.0))
@@ -8726,6 +9172,11 @@ impl gpui::Render for RootView {
                     }
                     return;
                 }
+                if key == "escape" && this.context_menu.is_some() {
+                    this.context_menu = None;
+                    cx.notify();
+                    return;
+                }
                 if key == "f11" {
                     window.toggle_fullscreen();
                 }
@@ -8757,5 +9208,8 @@ impl gpui::Render for RootView {
                 self.screen == Screen::Workspace && self.modal != Modal::None,
                 |d| d.child(self.render_modal(cx, window)),
             )
+            .when(self.context_menu.is_some(), |d| {
+                d.child(self.render_user_menu(cx, window))
+            })
     }
 }

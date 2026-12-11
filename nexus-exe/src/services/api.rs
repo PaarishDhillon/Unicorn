@@ -637,6 +637,17 @@ impl ApiClient {
         Ok(())
     }
 
+    /// POST /api/servers/:id/members — direct-friend invite (server checks
+    /// friendship + Manage Server permission).
+    pub fn add_member_to_server(&self, server_id: &str, user_id: &str) -> Result<(), String> {
+        self.request(
+            reqwest::Method::POST,
+            &format!("/api/servers/{server_id}/members"),
+            Some(serde_json::json!({ "userId": user_id })),
+        )?;
+        Ok(())
+    }
+
     pub fn regenerate_invite(&self, server_id: &str) -> Result<ServerDto, String> {
         let v = self.request(
             reqwest::Method::POST,
