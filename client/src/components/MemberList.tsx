@@ -37,7 +37,7 @@ export function MemberList() {
   }
 
   return (
-    <aside className="hidden h-full w-60 shrink-0 flex-col border-l border-[var(--nx-bg-deep)] bg-[var(--nx-bg-sidebar)] p-3 overflow-y-auto lg:flex select-none">
+    <aside className="hidden h-full w-60 shrink-0 flex-col nx-pane border-l p-3 overflow-y-auto lg:flex select-none">
       <div className="mb-2 px-1 text-[11px] font-bold uppercase tracking-wider text-[var(--nx-text-faint)]">
         Online — {online.length}
       </div>

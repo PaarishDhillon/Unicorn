@@ -2,7 +2,7 @@ import { Check, MessageSquare, PhoneCall, Plus, UserPlus, X } from 'lucide-react
 import { PERMISSIONS, hasPermission } from '@unicorn/shared';
 import { api } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
-import { Avatar } from './Avatar';
+import { ProfileCard } from './ProfileCard';
 
 export function UserProfileModal() {
   const {
@@ -35,7 +35,6 @@ export function UserProfileModal() {
 
   const isSelf = user?.id === profile.id;
   const friendship = friends.find((f) => f.user.id === profile.id);
-  const mutualServers = servers.filter((s) => s.members.some((m) => m.id === profile.id)).length;
   const manageableServers = servers.filter((s) => {
     if (s.members.some((m) => m.id === profile.id)) return false;
     if (s.server.ownerId === user?.id) return true;
@@ -51,12 +50,6 @@ export function UserProfileModal() {
       PERMISSIONS.MANAGE_SERVER
     );
   });
-  const memberSince = new Date(profile.createdAt).toLocaleDateString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric'
-  });
-
   async function handleOpenDm(startCall: boolean) {
     try {
       const { channel } = await api.openDm(profile!.id);
@@ -109,49 +102,15 @@ export function UserProfileModal() {
       onClick={closeUserProfile}
     >
       <div
-        className="w-full max-w-sm overflow-hidden rounded-2xl border border-white/10 bg-[var(--nx-bg-rail)] shadow-2xl"
+        className="w-full max-w-md overflow-hidden rounded-2xl border border-white/10 bg-[var(--nx-bg-rail)] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Banner */}
-        <div className="relative h-28 w-full" style={{ backgroundColor: profile.avatarColor }}>
-          {profile.bannerUrl ? (
-            <img src={profile.bannerUrl} alt="" className="h-full w-full object-cover" />
-          ) : (
-            <div className="h-full w-full bg-gradient-to-r from-black/40 via-transparent to-black/40" />
-          )}
-          <button
-            type="button"
-            onClick={closeUserProfile}
-            title="Close"
-            className="absolute right-2 top-2 rounded-full bg-black/50 p-1.5 text-white hover:bg-black/80 cursor-pointer"
-          >
+        <div className="relative max-h-[85dvh] overflow-y-auto p-4">
+          <ProfileCard profile={profile} />
+          <button type="button" onClick={closeUserProfile} aria-label="Close profile"
+            className="absolute right-6 top-6 rounded-full bg-black/50 p-1.5 text-white hover:bg-black/80">
             <X className="h-4 w-4" />
           </button>
-        </div>
-
-        <div className="px-4 pb-4">
-          <div className="-mt-10 mb-2 w-fit rounded-full ring-[6px] ring-[var(--nx-bg-rail)]">
-            <Avatar user={profile} size="xl" />
-          </div>
-
-          <div className="text-lg font-bold leading-tight text-white">{profile.displayName}</div>
-          <div className="text-sm text-[var(--nx-text-muted)]">
-            @{profile.username}
-            <span className="text-[var(--nx-text-faint)]"> • {profile.presence}</span>
-          </div>
-          {profile.statusText && <div className="mt-1 text-sm text-[var(--nx-text-body)]">{profile.statusText}</div>}
-
-          <div className="mt-3 space-y-1 rounded-xl bg-[var(--nx-bg-deep)] p-3 text-xs text-[var(--nx-text-muted)]">
-            <div>
-              <span className="font-bold uppercase text-[var(--nx-text-faint)]">Member since </span>
-              {memberSince}
-            </div>
-            <div>
-              <span className="font-bold uppercase text-[var(--nx-text-faint)]">Mutual servers </span>
-              {mutualServers}
-            </div>
-          </div>
-
           {!isSelf && (
             <div className="mt-3 space-y-2">
               {friendship?.status === 'accepted' ? (

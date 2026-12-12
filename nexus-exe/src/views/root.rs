@@ -3,12 +3,17 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    Context, Entity, FontWeight, ScrollHandle, SharedString, Subscription, TaskExt, Window, div,
-    px, rgb,
+    AnimationExt as _, Context, Entity, FontWeight, ScrollHandle, SharedString, Subscription,
+    TaskExt, Window, div, px, rgb,
 };
 
 use serde_json::{Value, json};
 
+use crate::components::avatar::{avatar_plain, avatar_with_status};
+use crate::components::buttons::rounded_icon_btn;
+use crate::components::icon::icon;
+use crate::components::badge::count_badge;
+use crate::components::buttons::voice_btn;
 use crate::components::text_field::{TextField, TextFieldEvent};
 use crate::services::api::{
     ApiClient, ChannelDto, DirectCallDto, DmThreadDto, FriendEntryDto, MessageDto, RoleDto,
@@ -27,6 +32,12 @@ fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// GPUI updates the logical client size on native resize and DPI events.
+fn logical_client_size(window: &Window) -> (gpui::Pixels, gpui::Pixels) {
+    let viewport = window.viewport_size();
+    (viewport.width, viewport.height)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -158,15 +169,21 @@ pub struct RootView {
     active_dm: Option<(String, String, String)>,
     friends: Vec<FriendEntryDto>,
     dm_threads: Vec<DmThreadDto>,
+    dm_create_open: bool,
     blocked_users: Vec<UserDto>,
     friend_input: Entity<TextField>,
     _friend_subscription: Subscription,
+    friend_search_input: Entity<TextField>,
+    _friend_search_subscription: Subscription,
+    friend_add_result: Option<(String, bool)>,
     modal: Modal,
     server_name_input: Entity<TextField>,
     server_settings_name: Entity<TextField>,
     _server_settings_subscription: Subscription,
     server_settings_color: String,
     server_delete_armed: bool,
+    server_settings_tab: &'static str,
+    server_menu: Option<gpui::Point<gpui::Pixels>>,
     _server_name_subscription: Subscription,
     invite_input: Entity<TextField>,
     _invite_subscription: Subscription,
@@ -186,7 +203,6 @@ pub struct RootView {
     settings_tab: String,
     audio_inputs: Vec<String>,
     audio_outputs: Vec<String>,
-    mic_level: f32,
     ptt_capturing: bool,
     server_urls: Vec<ServerUrlDto>,
     copied_url: Option<String>,
@@ -202,7 +218,10 @@ pub struct RootView {
     notifications_enabled: bool,
     members_online_only: bool,
     show_members: bool,
+    show_dm_profile: bool,
     window_title_cache: String,
+    #[cfg(windows)]
+    caption_color: Option<u32>,
     confirm_delete_message: Option<String>,
     confirm_delete_channel: Option<String>,
     watching_user: Option<String>,
@@ -222,6 +241,7 @@ pub struct RootView {
     ws_reconnect_attempt: u32,
     ws_voice_channel_restore: Option<String>,
     loading_older: bool,
+    servers_loaded: bool,
     has_more_history: bool,
     server_ice: Vec<crate::services::api::ServerIceDto>,
     server_ice_checked: bool,
@@ -231,6 +251,7 @@ pub struct RootView {
     mention_last_query: String,
     mention_counts: HashMap<String, u32>,
     input_devices_open: bool,
+    vad_dragging: bool,
     output_devices_open: bool,
     pins_list: Vec<MessageDto>,
     pending_jump: Option<(String, i64, u32)>,
@@ -274,7 +295,9 @@ pub struct RootView {
     voice_counts: HashMap<String, usize>,
     editing_message: Option<String>,
     profile_user: Option<UserDto>,
+    channel_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
     context_menu: Option<(UserDto, gpui::Point<gpui::Pixels>)>,
+    message_menu: Option<(MessageDto, gpui::Point<gpui::Pixels>)>,
     context_menu_servers: bool,
     friends_tab: String,
     profile_invite_open: bool,
@@ -453,7 +476,7 @@ impl Default for LocalSettings {
             turn_credential: String::new(),
             custom_stun: String::new(),
             notifications_enabled: true,
-            theme: "unicorn".to_string(),
+            theme: theme::DEFAULT_THEME_ID.to_string(),
             encoder_preference: "auto".to_string(),
             encoder_probe_summary: String::new(),
             camera_device: String::new(),
@@ -699,9 +722,9 @@ fn md_inline(src: &str) -> (
                     styles.push((
                         start..out.len(),
                         gpui::HighlightStyle {
-                            color: Some(rgb(theme::accent()).into()),
+                            color: Some(rgb(theme::link_color()).into()),
                             underline: Some(gpui::UnderlineStyle {
-                                color: Some(rgb(theme::accent()).into()),
+                                color: Some(rgb(theme::link_color()).into()),
                                 thickness: px(1.0),
                                 wavy: false,
                             }),
@@ -723,9 +746,9 @@ fn md_inline(src: &str) -> (
             styles.push((
                 start..out.len(),
                 gpui::HighlightStyle {
-                    color: Some(rgb(theme::accent()).into()),
+                    color: Some(rgb(theme::link_color()).into()),
                     underline: Some(gpui::UnderlineStyle {
-                        color: Some(rgb(theme::accent()).into()),
+                        color: Some(rgb(theme::link_color()).into()),
                         thickness: px(1.0),
                         wavy: false,
                     }),
@@ -952,6 +975,15 @@ fn presence_color(presence: &str) -> u32 {
     }
 }
 
+fn presence_label(presence: &str) -> &'static str {
+    match presence {
+        "online" => "Online",
+        "idle" => "Idle",
+        "dnd" => "Do Not Disturb",
+        _ => "Offline",
+    }
+}
+
 /// Minutes to add to UTC to get local time (best-effort, incl. DST).
 fn local_offset_minutes() -> i64 {
     use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
@@ -1031,6 +1063,17 @@ impl RootView {
             |this, _emitter, event: &TextFieldEvent, cx| {
                 if matches!(event, TextFieldEvent::EnterPressed) {
                     this.send_friend_request_from_input(cx);
+                }
+            },
+        );
+        let friend_search_input = cx.new(|cx| {
+            TextField::new(cx, "friend-search", "", "Search", false)
+        });
+        let friend_search_subscription = cx.subscribe(
+            &friend_search_input,
+            |this, _emitter, event: &TextFieldEvent, cx| {
+                if matches!(event, TextFieldEvent::Changed) {
+                    cx.notify();
                 }
             },
         );
@@ -1118,7 +1161,7 @@ impl RootView {
             },
         );
         let quick_input =
-            cx.new(|cx| TextField::new(cx, "quick-switch", "", "Jump to channel or DM…", false));
+            cx.new(|cx| TextField::new(cx, "quick-switch", "", "Where you want me to take you?", false));
         let quick_subscription = cx.subscribe(
             &quick_input,
             |this, _emitter, event: &TextFieldEvent, cx| match event {
@@ -1159,9 +1202,13 @@ impl RootView {
             active_dm: None,
             friends: Vec::new(),
             dm_threads: Vec::new(),
+            dm_create_open: false,
             blocked_users: Vec::new(),
             friend_input,
             _friend_subscription: friend_subscription,
+            friend_search_input,
+            _friend_search_subscription: friend_search_subscription,
+            friend_add_result: None,
             modal: Modal::None,
             server_name_input,
             _server_name_subscription: server_name_subscription,
@@ -1169,6 +1216,8 @@ impl RootView {
             _server_settings_subscription: server_settings_subscription,
             server_settings_color: "#5865F2".to_string(),
             server_delete_armed: false,
+            server_settings_tab: "overview",
+            server_menu: None,
             invite_input,
             _invite_subscription: invite_subscription,
             channel_name_input,
@@ -1187,7 +1236,6 @@ impl RootView {
             settings_tab: "profile".to_string(),
             audio_inputs: Vec::new(),
             audio_outputs: Vec::new(),
-            mic_level: 0.0,
             ptt_capturing: false,
             server_urls: Vec::new(),
             copied_url: None,
@@ -1203,7 +1251,10 @@ impl RootView {
             notifications_enabled: local_settings.notifications_enabled,
             members_online_only: false,
             show_members: true,
+            show_dm_profile: true,
             window_title_cache: String::new(),
+            #[cfg(windows)]
+            caption_color: None,
             confirm_delete_message: None,
             confirm_delete_channel: None,
             watching_user: None,
@@ -1223,6 +1274,7 @@ impl RootView {
             ws_reconnect_attempt: 0,
             ws_voice_channel_restore: None,
             loading_older: false,
+            servers_loaded: false,
             has_more_history: false,
             server_ice: Vec::new(),
             server_ice_checked: false,
@@ -1232,6 +1284,7 @@ impl RootView {
             mention_last_query: String::new(),
             mention_counts: HashMap::new(),
             input_devices_open: false,
+            vad_dragging: false,
             output_devices_open: false,
             pins_list: Vec::new(),
             pending_jump: None,
@@ -1273,9 +1326,11 @@ impl RootView {
             voice_counts: HashMap::new(),
             editing_message: None,
             profile_user: None,
+            channel_menu: None,
             context_menu: None,
+            message_menu: None,
             context_menu_servers: false,
-            friends_tab: "all".to_string(),
+            friends_tab: "online".to_string(),
             profile_invite_open: false,
             pending_attachments: Vec::new(),
             lightbox_url: None,
@@ -2761,12 +2816,7 @@ impl RootView {
             VoiceEvent::SignalOut { event, payload } => {
                 self.send_ws(&event, payload, None);
             }
-            VoiceEvent::LocalLevel(level) => {
-                self.mic_level = level;
-                if self.modal == Modal::Settings && self.settings_tab == "voice" {
-                    cx.notify();
-                }
-            }
+            VoiceEvent::LocalLevel(_) => {}
             VoiceEvent::LocalSpeaking(speaking) => {
                 self.local_speaking = speaking;
                 if self.voice_channel_id.is_some() {
@@ -3057,14 +3107,42 @@ impl RootView {
     }
 
     fn send_friend_request_from_input(&mut self, cx: &mut Context<Self>) {
-        let username = self.friend_input.read(cx).text().trim().to_string();
-        if username.is_empty() {
-            return;
+        let raw = self.friend_input.read(cx).text().to_string();
+        let self_username = self
+            .user
+            .as_ref()
+            .map(|u| u.username.clone())
+            .unwrap_or_default();
+        let known: Vec<(String, String)> = self
+            .friends
+            .iter()
+            .map(|f| {
+                (
+                    crate::services::friend_validation::normalize_username(&f.user.username),
+                    f.status.clone(),
+                )
+            })
+            .collect();
+        match crate::services::friend_validation::validate_friend_request(
+            &raw,
+            &self_username,
+            &known,
+        ) {
+            Err(msg) => {
+                self.friend_add_result = Some((msg, false));
+                cx.notify();
+            }
+            Ok(username) => {
+                self.friend_input.update(cx, |field, cx| field.clear(cx));
+                self.friend_add_result = Some((
+                    format!("Success! Your friend request to {username} was sent."),
+                    true,
+                ));
+                self.run_social_action(cx, move |client| {
+                    client.send_friend_request(&username)
+                });
+            }
         }
-        self.friend_input.update(cx, |field, cx| field.clear(cx));
-        self.run_social_action(cx, move |client| {
-            client.send_friend_request(&username)
-        });
     }
 
     fn open_dm_with_peer(&mut self, peer_id: String, cx: &mut Context<Self>) {
@@ -3125,7 +3203,9 @@ impl RootView {
 
     fn show_friends_view(&mut self, cx: &mut Context<Self>) {
         self.show_friends = true;
+        self.friends_tab = "online".to_string();
         self.active_dm = None;
+        self.scroll.set_offset(gpui::Point::new(px(0.0), px(0.0)));
         self.load_social(cx);
         cx.notify();
     }
@@ -3158,6 +3238,8 @@ impl RootView {
 
     fn close_modal(&mut self, cx: &mut Context<Self>) {
         self.modal = Modal::None;
+        self.input_devices_open = false;
+        self.output_devices_open = false;
         self.lightbox_url = None;
         cx.notify();
     }
@@ -3199,6 +3281,7 @@ impl RootView {
             return;
         };
         self.editing_channel = Some(channel_id);
+        self.new_channel_kind = channel.kind.clone();
         self.channel_name_input
             .update(cx, |field, cx| field.set_text(cx, &channel.name));
         self.channel_topic_input
@@ -3411,9 +3494,7 @@ impl RootView {
             .map(|(_, l)| l.clone())
             .unwrap_or_else(|| "System Default".to_string());
         div()
-            .flex()
-            .flex_col()
-            .gap_2()
+            .relative()
             .child(
                 div()
                     .id(if input {
@@ -3431,7 +3512,7 @@ impl RootView {
                     .border_color(rgb(theme::bg_active()))
                     .bg(rgb(theme::bg_main()))
                     .px_3()
-                    .py_2()
+                    .h(px(38.0))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(theme::bg_hover())))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -3458,21 +3539,27 @@ impl RootView {
                             .flex_none()
                             .text_xs()
                             .text_color(rgb(theme::text_faint()))
-                            .child(if is_open { "▴" } else { "▾" }),
+                            .child(icon("chevron-down", 14.0, theme::text_muted())),
                     ),
             )
             .when(is_open, |d| {
-                d.child(
-                    div()
+                d.child(div().absolute().top(px(42.0)).left_0().right_0().child(
+                    gpui::deferred(div().w_full()
                         .id(if input {
                             "input-devices-list"
                         } else {
                             "output-devices-list"
                         })
                         .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap_2()
+                        .flex_col()
+                        .max_h(px(164.0))
+                        .overflow_y_scroll()
+                        .rounded_xl()
+                        .border_1()
+                        .border_color(theme::surface_edge())
+                        .bg(theme::raised_background())
+                        .shadow_md()
+                        .p_1()
                         .children(rows.into_iter().enumerate().map(|(i, (value, label))| {
                             let is_selected = value == selected;
                             let value2 = value.clone();
@@ -3482,31 +3569,17 @@ impl RootView {
                                     if input { "input" } else { "output" }
                                 ))
                                 .flex_none()
-                                .rounded_full()
-                                .border_1()
-                                .when(is_selected, |b| {
-                                    b.border_color(rgb(theme::accent()))
-                                        .bg(rgb(theme::accent()))
-                                        .text_color(gpui::white())
-                                })
-                                .when(!is_selected, |b| {
-                                    b.border_color(rgb(theme::bg_active()))
-                                        .bg(rgb(theme::bg_main()))
-                                        .text_color(rgb(theme::text_muted()))
-                                        .hover(|s| {
-                                            s.bg(rgb(theme::bg_hover()))
-                                                .text_color(rgb(theme::text_body()))
-                                        })
-                                })
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .rounded_md()
                                 .px_3()
-                                .py_1()
-                                .text_xs()
-                                .font_weight(if is_selected {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::NORMAL
-                                })
+                                .h(px(34.0))
+                                .text_sm()
                                 .cursor_pointer()
+                                .text_color(rgb(theme::text_body()))
+                                .when(is_selected, |row| row.bg(rgb(theme::bg_active())))
+                                .hover(|style| style.bg(rgb(theme::bg_hover())))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if input {
                                         this.local_settings.input_device_id =
@@ -3527,14 +3600,62 @@ impl RootView {
                                     this.apply_voice_settings();
                                     cx.notify();
                                 }))
-                                .child(if is_selected {
-                                    format!("✓ {label}")
-                                } else {
-                                    label
-                                })
-                        })),
-                )
+                                .child(div().flex_1().min_w_0().truncate().child(label))
+                                .when(is_selected, |row| row.child(icon("check", 14.0, theme::text_primary())))
+                        }))).with_priority(2),
+                ))
             })
+    }
+
+    fn set_vad_from_pointer(
+        &mut self,
+        x: gpui::Pixels,
+        bounds: gpui::Bounds<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let track_width = (bounds.size.width - px(16.0)).max(px(1.0));
+        let fraction = ((x - bounds.origin.x - px(8.0)) / track_width).clamp(0.0, 1.0);
+        let percent = (2.0 + fraction * 58.0).round();
+        if self.local_settings.vad_percent != percent {
+            self.local_settings.vad_percent = percent;
+            self.apply_voice_settings();
+            cx.notify();
+        }
+    }
+
+    fn noise_gate_slider(&self, cx: &Context<Self>) -> impl IntoElement {
+        let bounds = std::rc::Rc::new(std::cell::Cell::new(None));
+        let pointer_down = bounds.clone();
+        let pointer_move = bounds.clone();
+        let fraction = ((self.local_settings.vad_percent - 2.0) / 58.0).clamp(0.0, 1.0);
+        div()
+            .id("noise-gate-slider")
+            .relative()
+            .h(px(24.0))
+            .w_full()
+            .cursor_pointer()
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                if let Some(bounds) = pointer_down.get() {
+                    this.vad_dragging = true;
+                    this.set_vad_from_pointer(event.position.x, bounds, cx);
+                }
+            }))
+            .on_mouse_move(cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                if this.vad_dragging && event.dragging() {
+                    if let Some(bounds) = pointer_move.get() {
+                        this.set_vad_from_pointer(event.position.x, bounds, cx);
+                    }
+                }
+            }))
+            .child(gpui::canvas(move |area, _, _| bounds.set(Some(area)), |_, _, _, _| {}).absolute().inset_0())
+            .child(
+                div().absolute().left(px(8.0)).right(px(8.0)).top(px(10.0))
+                    .h(px(4.0)).rounded_full().bg(rgb(theme::bg_input()))
+                    .child(div().h_full().w(gpui::relative(fraction)).rounded_full().bg(rgb(theme::accent_hover())))
+                    .child(div().absolute().top(px(-5.0)).left(gpui::relative(fraction)).ml(px(-7.0))
+                        .size(px(14.0)).rounded_full().border_2().border_color(rgb(theme::accent()))
+                        .bg(rgb(theme::text_primary()))),
+            )
     }
 
     fn save_ice_settings(&mut self, cx: &mut Context<Self>) {
@@ -3683,6 +3804,8 @@ impl RootView {
             })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.settings_tab = key.to_string();
+                this.input_devices_open = false;
+                this.output_devices_open = false;
                 if key == "stream" {
                     this.run_encoder_probe(cx);
                 }
@@ -3855,12 +3978,182 @@ impl RootView {
         .detach();
     }
 
+    fn render_server_menu(&self, cx: &Context<Self>, window: &Window) -> impl IntoElement {
+        let Some(position) = self.server_menu else {
+            return div().into_any();
+        };
+        let Some(server) = self.active_server.and_then(|index| self.servers.get(index)) else {
+            return div().into_any();
+        };
+        let permissions = self
+            .user
+            .as_ref()
+            .map_or(0, |user| effective_perms(server, &user.id, None));
+        let invite = server.server.invite_code.clone();
+        let (width, height) = logical_client_size(window);
+        let close = cx.listener(|this, _, _, cx| {
+            this.server_menu = None;
+            cx.notify();
+        });
+        div()
+            .id("server-menu-overlay")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(gpui::MouseButton::Left, close)
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.server_menu = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("server-menu")
+                    .absolute()
+                    .left(position.x.min((width - px(230.0)).max(px(8.0))))
+                    .top(position.y.min((height - px(170.0)).max(px(8.0))))
+                    .w(px(222.0))
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(theme::surface_edge())
+                    .bg(theme::raised_background())
+                    .shadow_lg()
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .text_xs()
+                            .truncate()
+                            .text_color(rgb(theme::text_muted()))
+                            .child(server.server.name.clone()),
+                    )
+                    .when(!invite.is_empty(), |menu| {
+                        menu.child(self.user_menu_item(
+                            cx,
+                            "server-menu-copy".into(),
+                            "Copy invite code".into(),
+                            false,
+                            move |this, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    invite.clone(),
+                                ));
+                                this.server_menu = None;
+                                this.status = "Invite code copied".into();
+                                cx.notify();
+                            },
+                        ))
+                    })
+                    .when(permissions & 32 != 0, |menu| {
+                        menu.child(self.user_menu_item(
+                            cx,
+                            "server-menu-roles".into(),
+                            "Roles & permissions".into(),
+                            false,
+                            |this, cx| {
+                                this.server_menu = None;
+                                this.open_roles(cx);
+                            },
+                        ))
+                        .child(
+                            div()
+                                .id("server-menu-settings")
+                                .rounded_md()
+                                .px_2()
+                                .py_1()
+                                .text_sm()
+                                .text_color(rgb(theme::text_body()))
+                                .cursor_pointer()
+                                .hover(|style| style.bg(rgb(theme::bg_hover())))
+                                .child("Server settings")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.server_menu = None;
+                                    this.open_server_settings(window, cx);
+                                })),
+                        )
+                    })
+                    .when(permissions & 16 != 0, |menu| {
+                        menu.child(self.user_menu_item(
+                            cx,
+                            "server-menu-create".into(),
+                            "Create channel".into(),
+                            false,
+                            |this, cx| {
+                                this.server_menu = None;
+                                this.open_create_channel(cx);
+                            },
+                        ))
+                    }),
+            )
+            .into_any()
+    }
+
+    fn render_channel_menu(&self, cx: &Context<Self>, window: &Window) -> impl IntoElement {
+        let Some((id, position)) = &self.channel_menu else {
+            return div().into_any();
+        };
+        let channel = self.active_server.and_then(|index| self.servers.get(index))
+            .filter(|server| self.user.as_ref().is_some_and(|user| user.id == server.server.owner_id))
+            .and_then(|server| server.channels.iter().find(|channel| channel.id == *id));
+        let Some(channel) = channel else {
+            return div().into_any();
+        };
+        let (width, height) = logical_client_size(window);
+        let rename_id = id.clone();
+        let lock_id = id.clone();
+        let lock = !channel.is_locked;
+        let action = |id: &'static str, label: &'static str| {
+            div().id(id).rounded_md().px_3().py_2().text_sm().cursor_pointer()
+                .text_color(rgb(theme::text_body()))
+                .hover(|style| style.bg(rgb(theme::bg_hover())))
+                .child(label)
+        };
+        div()
+            .id("channel-menu-overlay")
+            .absolute().inset_0()
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.channel_menu = None;
+                cx.notify();
+            }))
+            .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, _, _, cx| {
+                this.channel_menu = None;
+                cx.notify();
+            }))
+            .child(
+                div().id("channel-menu")
+                    .absolute()
+                    .left(position.x.clamp(px(8.0), (width - px(222.0)).max(px(8.0))))
+                    .top(position.y.clamp(px(8.0), (height - px(125.0)).max(px(8.0))))
+                    .w(px(214.0)).rounded_xl().border_1().border_color(theme::surface_edge())
+                    .bg(theme::raised_background()).shadow_lg().p_1()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .child(div().px_3().py_1().text_xs().truncate()
+                        .text_color(rgb(theme::text_muted())).child(channel.name.clone()))
+                    .child(action("channel-menu-rename", "Edit channel")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.channel_menu = None;
+                            this.open_rename_channel(rename_id.clone(), cx);
+                        })))
+                    .child(action("channel-menu-lock", if lock { "Lock channel" } else { "Unlock channel" })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.channel_menu = None;
+                            this.toggle_channel_lock(lock_id.clone(), lock, cx);
+                            cx.notify();
+                        })))
+            ).into_any()
+    }
+
     fn render_user_menu(&mut self, cx: &mut Context<Self>, window: &Window) -> impl IntoElement {
         let Some((user, pos)) = self.context_menu.clone() else {
             return div().into_any();
         };
-        let vw = window.viewport_size().width / window.scale_factor();
-        let vh = window.viewport_size().height / window.scale_factor();
+        let (vw, vh) = logical_client_size(window);
         let left = pos.x.min((vw - px(232.0)).max(px(8.0)));
         let top = pos.y.min((vh - px(440.0)).max(px(8.0)));
         let self_id = self.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
@@ -3898,9 +4191,10 @@ impl RootView {
             .top(top)
             .w(px(224.0))
             .rounded_xl()
-            .bg(rgb(theme::bg_rail()))
+            .bg(theme::raised_background())
             .border_1()
-            .border_color(rgb(theme::bg_active()))
+            .border_color(theme::surface_edge())
+            .shadow_lg()
             .p_2()
             .flex()
             .flex_col()
@@ -4141,6 +4435,127 @@ impl RootView {
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, _, _, cx| {
                 this.close_user_menu(cx);
             }))
+            .child(menu)
+            .into_any()
+    }
+
+    fn render_message_menu(&mut self, cx: &mut Context<Self>, window: &Window) -> impl IntoElement {
+        let Some((msg, pos)) = self.message_menu.clone() else {
+            return div().into_any();
+        };
+        let (vw, vh) = logical_client_size(window);
+        let left = pos.x.min((vw - px(232.0)).max(px(8.0)));
+        let top = pos.y.min((vh - px(300.0)).max(px(8.0)));
+        let is_own = self.user.as_ref().map(|u| u.id == msg.author.id).unwrap_or(false);
+        let mid = msg.id.clone();
+        let cid = msg.channel_id.clone();
+        let content = msg.content.clone();
+        let author_name = msg.author.display_name.clone();
+        let snippet: String = content.chars().take(80).collect();
+        let pinned = msg.pinned;
+        let content_copy = content.clone();
+        let mid_copy = mid.clone();
+        let mid_reply = mid.clone();
+        let mut menu = div()
+            .id("message-menu")
+            .absolute()
+            .left(left)
+            .top(top)
+            .w(px(224.0))
+            .rounded_xl()
+            .bg(theme::raised_background())
+            .border_1()
+            .border_color(theme::surface_edge())
+            .shadow_lg()
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+            )
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+            )
+            .child(self.user_menu_item(
+                cx,
+                "msg-menu-copy".to_string(),
+                "Copy Text".to_string(),
+                false,
+                move |this, cx| {
+                    this.message_menu = None;
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(content_copy.clone()));
+                    this.status = "Copied".into();
+                    cx.notify();
+                },
+            ))
+            .child(self.user_menu_item(
+                cx,
+                "msg-menu-reply".to_string(),
+                "Reply".to_string(),
+                false,
+                move |this, cx| {
+                    this.message_menu = None;
+                    this.start_reply(mid_reply.clone(), author_name.clone(), snippet.clone(), cx);
+                },
+            ))
+            .child(self.user_menu_item(
+                cx,
+                "msg-menu-pin".to_string(),
+                if pinned { "Unpin" } else { "Pin" }.to_string(),
+                false,
+                move |this, cx| {
+                    this.message_menu = None;
+                    this.toggle_pin_message(cid.clone(), mid_copy.clone(), pinned, cx);
+                },
+            ));
+        if is_own {
+            let mid_edit = mid.clone();
+            let content_edit = content.clone();
+            menu = menu.child(self.user_menu_item(
+                cx,
+                "msg-menu-edit".to_string(),
+                "Edit".to_string(),
+                false,
+                move |this, cx| {
+                    this.message_menu = None;
+                    this.start_edit_message(mid_edit.clone(), content_edit.clone(), cx);
+                },
+            ));
+            menu = menu.child(self.user_menu_item(
+                cx,
+                "msg-menu-delete".to_string(),
+                "Delete".to_string(),
+                true,
+                move |this, cx| {
+                    this.message_menu = None;
+                    this.delete_message(mid.clone(), cx);
+                },
+            ));
+        }
+        div()
+            .id("message-menu-overlay")
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h_full()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.message_menu = None;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.message_menu = None;
+                    cx.notify();
+                }),
+            )
             .child(menu)
             .into_any()
     }
@@ -5044,7 +5459,15 @@ impl RootView {
     }
 
     fn quick_entries(&self, query: &str) -> Vec<QuickEntry> {
-        let q = query.trim().to_lowercase();
+        // Prefix filters (brief §4.8): '@' people, '#' channels,
+        // '*' servers. '!' is intentionally unused (reserved).
+        let raw = query.trim().to_lowercase();
+        let (mode, q) = match raw.chars().next() {
+            Some('@') => (1u8, raw.trim_start_matches('@').to_string()),
+            Some('#') => (2u8, raw.trim_start_matches('#').to_string()),
+            Some('*') => (3u8, raw.trim_start_matches('*').to_string()),
+            _ => (0u8, raw.clone()),
+        };
         let my_id = self.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
         let mut out: Vec<QuickEntry> = Vec::new();
         let mut push = |out: &mut Vec<QuickEntry>, e: QuickEntry| {
@@ -5055,52 +5478,102 @@ impl RootView {
                 out.push(e);
             }
         };
-        // Active server first, then the rest in order.
-        let mut order: Vec<usize> = Vec::new();
-        if let Some(active) = self.active_server {
-            if active < self.servers.len() {
-                order.push(active);
+        // Channels (default + '#' mode), active server first.
+        if mode == 0 || mode == 2 {
+            let mut order: Vec<usize> = Vec::new();
+            if let Some(active) = self.active_server {
+                if active < self.servers.len() {
+                    order.push(active);
+                }
             }
-        }
-        for i in 0..self.servers.len() {
-            if !order.contains(&i) {
-                order.push(i);
+            for i in 0..self.servers.len() {
+                if !order.contains(&i) {
+                    order.push(i);
+                }
             }
-        }
-        'outer: for idx in order {
-            let srv = &self.servers[idx];
-            for c in &srv.channels {
-                if c.kind == "text" && can_view_channel(srv, &my_id, &c.id) {
-                    push(
-                        &mut out,
-                        QuickEntry {
-                            title: format!("#{}", c.name),
-                            subtitle: srv.server.name.clone(),
-                            server_idx: Some(idx),
-                            channel_id: Some(c.id.clone()),
-                            dm_peer_id: None,
-                        },
-                    );
-                    if out.len() >= 12 {
-                        break 'outer;
+            'outer: for idx in order {
+                let srv = &self.servers[idx];
+                for c in &srv.channels {
+                    if c.kind == "text" && can_view_channel(srv, &my_id, &c.id) {
+                        push(
+                            &mut out,
+                            QuickEntry {
+                                title: format!("#{}", c.name),
+                                subtitle: srv.server.name.clone(),
+                                server_idx: Some(idx),
+                                channel_id: Some(c.id.clone()),
+                                dm_peer_id: None,
+                            },
+                        );
+                        if out.len() >= 12 {
+                            break 'outer;
+                        }
                     }
                 }
             }
         }
-        if out.len() < 12 {
-            for t in &self.dm_threads {
+        // Servers ('*' mode).
+        if mode == 3 {
+            for (idx, srv) in self.servers.iter().enumerate() {
                 push(
                     &mut out,
                     QuickEntry {
-                        title: format!("@{}", t.peer.display_name),
-                        subtitle: "Direct Message".to_string(),
-                        server_idx: None,
+                        title: srv.server.name.clone(),
+                        subtitle: format!("{} members", srv.members.len()),
+                        server_idx: Some(idx),
                         channel_id: None,
-                        dm_peer_id: Some(t.peer.id.clone()),
+                        dm_peer_id: None,
                     },
                 );
                 if out.len() >= 12 {
                     break;
+                }
+            }
+        }
+        // People (default + '@' mode): DM threads, then friends not
+        // already listed.
+        if mode == 0 || mode == 1 {
+            let mut seen: Vec<String> = Vec::new();
+            if out.len() < 12 {
+                for t in &self.dm_threads {
+                    if seen.contains(&t.peer.id) {
+                        continue;
+                    }
+                    seen.push(t.peer.id.clone());
+                    push(
+                        &mut out,
+                        QuickEntry {
+                            title: format!("@{}", t.peer.display_name),
+                            subtitle: "Direct Message".to_string(),
+                            server_idx: None,
+                            channel_id: None,
+                            dm_peer_id: Some(t.peer.id.clone()),
+                        },
+                    );
+                    if out.len() >= 12 {
+                        break;
+                    }
+                }
+            }
+            if out.len() < 12 {
+                for f in self.friends.iter().filter(|f| f.status == "accepted") {
+                    if seen.contains(&f.user.id) {
+                        continue;
+                    }
+                    seen.push(f.user.id.clone());
+                    push(
+                        &mut out,
+                        QuickEntry {
+                            title: format!("@{}", f.user.display_name),
+                            subtitle: "Direct Message".to_string(),
+                            server_idx: None,
+                            channel_id: None,
+                            dm_peer_id: Some(f.user.id.clone()),
+                        },
+                    );
+                    if out.len() >= 12 {
+                        break;
+                    }
                 }
             }
         }
@@ -5111,6 +5584,13 @@ impl RootView {
         self.modal = Modal::None;
         if let Some(peer_id) = entry.dm_peer_id {
             self.open_dm_with_peer(peer_id, cx);
+            return;
+        }
+        if entry.channel_id.is_none() {
+            if let Some(idx) = entry.server_idx {
+                self.select_server(idx, cx);
+            }
+            cx.notify();
             return;
         }
         if let (Some(idx), Some(channel_id)) = (entry.server_idx, entry.channel_id) {
@@ -5401,6 +5881,7 @@ impl RootView {
             .update(cx, |field, cx| field.set_text(cx, &server.server.name));
         self.server_settings_color = server.server.icon_color.clone();
         self.server_delete_armed = false;
+        self.server_settings_tab = "overview";
         self.modal = Modal::ServerSettings;
         let handle = self.server_settings_name.focus_handle(cx);
         window.focus(&handle, cx);
@@ -5414,7 +5895,7 @@ impl RootView {
             .text()
             .trim()
             .to_string();
-        if name.len() < 2 {
+        if !(2..=48).contains(&name.chars().count()) {
             self.status = "Server name must be 2–48 characters".into();
             cx.notify();
             return;
@@ -5631,6 +6112,7 @@ impl RootView {
                             .and_then(|i| view.servers.get(i))
                             .map(|s| s.server.id.clone());
                         let prev_channel = view.active_channel.clone();
+                        view.servers_loaded = true;
                         view.servers = servers;
                         view.active_server = prev_server_id
                             .and_then(|id| {
@@ -5684,6 +6166,7 @@ impl RootView {
                         }
                     }
                     Err(e) => {
+                        view.servers_loaded = true;
                         view.status = format!("Could not load servers: {e}").into();
                     }
                 }
@@ -5823,20 +6306,26 @@ impl RootView {
         self.active_dm = None;
         self.active_server = Some(idx);
         let my_id = self.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
-        self.active_channel = self
-            .servers
-            .get(idx)
-            .and_then(|s| {
-                s.channels
-                    .iter()
-                    .find(|c| c.kind == "text" && can_view_channel(s, &my_id, &c.id))
-            })
-            .map(|c| c.id.clone());
-        self.messages.clear();
-        if self.active_channel.is_some() {
-            self.load_messages(cx);
+        let channel_id = self.servers.get(idx).and_then(|server| {
+            server.channels.iter()
+                .find(|channel| channel.kind == "text" && can_view_channel(server, &my_id, &channel.id))
+                .map(|channel| channel.id.clone())
+        });
+        if let Some(channel_id) = channel_id {
+            self.select_channel(channel_id, cx);
+        } else {
+            self.stash_draft(cx);
+            self.record_last_read(cx);
+            if let Some(previous) = self.active_channel.take() {
+                self.send_ws("channel:leave", json!(previous), None);
+            }
+            self.messages.clear();
+            self.typing.clear();
+            self.pending_attachments.clear();
+            self.pending_jump = None;
+            self.reset_composer("Select a channel", cx);
+            cx.notify();
         }
-        cx.notify();
     }
 
     fn record_last_read(&mut self, cx: &mut Context<Self>) {
@@ -5942,6 +6431,350 @@ impl RootView {
             .hover(|s| s.bg(rgb(theme::bg_hover())).text_color(rgb(theme::text_body())))
             .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
             .child("Cancel")
+    }
+
+    fn profile_card(&self, user: &UserDto) -> impl IntoElement {
+        let color = parse_hex_color(&user.avatar_color);
+        let media_url = |value: &str| {
+            if value.starts_with("http://") || value.starts_with("https://") {
+                value.to_string()
+            } else {
+                format!("{}{}", self.base_url.trim_end_matches('/'), value)
+            }
+        };
+        let avatar = user.avatar_url.as_deref().filter(|url| !url.is_empty()).map(media_url);
+        let banner = user.banner_url.as_deref().filter(|url| !url.is_empty()).map(media_url);
+        let mutual = self.servers.iter().filter(|server| {
+            server.members.iter().any(|member| member.id == user.id)
+                && self.user.as_ref().is_some_and(|me| server.members.iter().any(|member| member.id == me.id))
+        }).count();
+        let role = self.servers.iter().find_map(|server| top_role(server, &user.id));
+        let voice = self.servers.iter().flat_map(|server| {
+            server.channels.iter().filter(|channel| {
+                self.user.as_ref().is_some_and(|me| can_view_channel(server, &me.id, &channel.id))
+            })
+        }).find(|channel| {
+            let occupants = if self.voice_channel_id.as_ref() == Some(&channel.id) {
+                Some(&self.voice_participants)
+            } else {
+                self.channel_participants.get(&channel.id)
+            };
+            occupants.is_some_and(|members| members.iter().any(|member| member.user_id == user.id))
+        });
+        div().flex().flex_col().overflow_hidden().rounded_xl()
+            .border_1().border_color(theme::surface_edge()).bg(theme::raised_background())
+            .child(div().h(px(96.0)).flex_none().overflow_hidden()
+                .bg(gpui::linear_gradient(
+                    135.0,
+                    gpui::linear_color_stop(gpui::rgba((color << 8) | 0xD0), 0.0),
+                    gpui::linear_color_stop(rgb(theme::bg_rail()), 1.0),
+                ))
+                .when_some(banner, |surface, url| {
+                    surface.child(gpui::img(url).size_full().object_fit(gpui::ObjectFit::Cover))
+                }))
+            .child(div().relative().flex().flex_col().gap_3().px_4().pb_4().mt(px(-29.0))
+                .child(div().flex().items_end().gap_2()
+                    .child(div().size(px(68.0)).flex_none().rounded_full().border_2()
+                        .border_color(theme::surface_edge()).bg(rgb(theme::bg_rail()))
+                        .flex().items_center().justify_center()
+                        .child(avatar_with_status(avatar, &user.display_name, color, 60.0, theme::bg_rail(), &user.presence)))
+                    .child(div().mb_1().rounded_full().px_2().py_1().text_xs()
+                        .bg(theme::pane_background(theme::bg_input()))
+                        .text_color(rgb(presence_color(&user.presence)))
+                        .child(presence_label(&user.presence))))
+                .child(div().flex().flex_col().gap_1()
+                    .child(div().text_xl().font_weight(FontWeight::BOLD)
+                        .text_color(rgb(theme::text_primary())).child(user.display_name.clone()))
+                    .child(div().text_sm().text_color(rgb(theme::text_muted())).child(format!("@{}", user.username))))
+                .when(!user.status_text.is_empty() || voice.is_some(), |card| {
+                    card.child(div().flex().flex_col().gap_1().rounded_lg().p_3()
+                        .bg(theme::pane_background(theme::bg_input()))
+                        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme::text_muted())).child("Activity"))
+                        .when(!user.status_text.is_empty(), |activity| {
+                            activity.child(div().text_sm().text_color(rgb(theme::text_body())).child(user.status_text.clone()))
+                        })
+                        .when_some(voice, |activity, channel| {
+                            activity.child(div().text_sm().text_color(rgb(theme::text_body()))
+                                .child(format!("In voice · {}", channel.name)))
+                        }))
+                })
+                .child(div().flex().flex_col().gap_1().border_t_1().border_color(theme::divider()).pt_3()
+                    .text_xs().text_color(rgb(theme::text_muted()))
+                    .when(user.created_at > 0, |details| details.child(format!("Member since {}", fmt_date(user.created_at))))
+                    .when(mutual > 0, |details| {
+                        details.child(if mutual == 1 { "1 mutual server".to_string() } else { format!("{mutual} mutual servers") })
+                    })
+                    .when_some(role, |details, role| {
+                        details.child(div().text_color(rgb(theme::link_color())).child(role.name.clone()))
+                    })))
+    }
+
+    fn render_server_settings(&self, cx: &mut Context<Self>, window: &Window) -> gpui::Div {
+        let Some(server) = self.active_server.and_then(|index| self.servers.get(index)) else {
+            return div();
+        };
+        let owner = self
+            .user
+            .as_ref()
+            .is_some_and(|user| user.id == server.server.owner_id);
+        let permissions = self
+            .user
+            .as_ref()
+            .map_or(0, |user| effective_perms(server, &user.id, None));
+        let heading = |title: &'static str| {
+            div()
+                .text_base()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme::text_primary()))
+                .child(title)
+        };
+        let description = |text: &'static str| {
+            div()
+                .text_sm()
+                .text_color(rgb(theme::text_muted()))
+                .child(text)
+        };
+        let row = || {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .rounded_lg()
+                .bg(theme::pane_background(theme::bg_input()))
+        };
+        let action = |id: &'static str, label: &'static str| {
+            crate::components::buttons::primary_btn(id, label)
+                .text_sm()
+                .flex_none()
+        };
+        let content = match self.server_settings_tab {
+            "channels" => div().flex().flex_col().gap_2()
+                .child(heading("Channels"))
+                .child(description("Edit channel details, slowmode, access, and permissions."))
+                .when(permissions & 16 != 0, |pane| pane.child(
+                    action("server-settings-create-channel", "Create channel")
+                        .on_click(cx.listener(|this, _, _, cx| this.open_create_channel(cx)))))
+                .children(server.channels.iter().filter(|channel| {
+                    self.user.as_ref().is_some_and(|user| can_view_channel(server, &user.id, &channel.id))
+                }).map(|channel| {
+                    let id = channel.id.clone();
+                    let text = channel.kind == "text";
+                    row().child(icon(if text { "hash" } else { "volume-2" }, 16.0, theme::text_muted()))
+                        .child(div().flex_1().min_w_0().truncate().text_sm().child(channel.name.clone()))
+                        .when(channel.is_locked, |item| item.child(div().text_xs().text_color(rgb(theme::text_muted())).child("Locked")))
+                        .when(owner || (text && permissions & 16 != 0), |item| item.child(
+                            crate::components::buttons::primary_btn(&format!("server-settings-channel-{id}"), "Edit")
+                                .text_xs().on_click(cx.listener(move |this, _, _, cx| this.open_rename_channel(id.clone(), cx)))))
+                })),
+            "members" => div().flex().flex_col().gap_2()
+                .child(heading("Members & roles"))
+                .child(description("Manage permission groups and open member profiles to review their roles."))
+                .child(action("server-settings-roles", "Manage roles")
+                    .on_click(cx.listener(|this, _, _, cx| this.open_roles(cx))))
+                .children(server.members.iter().map(|member| {
+                    let user = member.clone();
+                    let role = top_role(server, &member.id);
+                    row().child(div().flex_1().min_w_0().truncate().text_sm().child(member.display_name.clone()))
+                        .when_some(role, |item, role| item.child(div().text_xs().text_color(rgb(theme::text_muted())).child(role.name.clone())))
+                        .child(crate::components::buttons::primary_btn(&format!("server-settings-member-{}", member.id), "Profile")
+                            .text_xs().on_click(cx.listener(move |this, _, _, cx| this.open_profile(user.clone(), cx))))
+                })),
+            "invites" => {
+                let code = server.server.invite_code.clone();
+                div().flex().flex_col().gap_3()
+                    .child(heading("Invites"))
+                    .child(description("Share the current invite code or open the invite panel for connection links."))
+                    .when(!code.is_empty(), |pane| pane.child(row()
+                        .child(div().flex_1().min_w_0().truncate().font_family("Consolas").child(code.clone()))
+                        .child(action("server-settings-invite-copy", "Copy code")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
+                                this.status = "Invite code copied".into();
+                                cx.notify();
+                            })))))
+                    .child(action("server-settings-invite-open", "Open invite panel")
+                        .on_click(cx.listener(|this, _, _, cx| this.open_invite(cx))))
+            }
+            "danger" if owner =>                         div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(rgb(theme::red()))
+                            .bg(rgb(theme::bg_sidebar()))
+                            .p_3()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(theme::red()))
+                                    .child("DANGER ZONE"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::text_muted()))
+                                    .child("Deleting this server permanently removes every channel, message, and member role. This cannot be undone."),
+                            )
+                            .child(
+                                div()
+                                    .id("server-delete-btn")
+                                    .rounded_md()
+                                    .px_3()
+                                    .py_2()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .cursor_pointer()
+                                    .bg(rgb(theme::red()))
+                                    .text_color(gpui::white())
+                                    .hover(|s| s.bg(rgb(theme::red_hover())))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.server_delete_armed {
+                                            this.submit_delete_server(cx);
+                                        } else {
+                                            this.server_delete_armed = true;
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(if self.server_delete_armed {
+                                        "Confirm delete permanently"
+                                    } else {
+                                        "Delete Server"
+                                    }),
+                            ),
+            _ => div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(theme::text_faint()))
+                            .child("SERVER NAME"),
+                    )
+                    .child(self.server_settings_name.clone())
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(theme::text_faint()))
+                            .child("ICON COLOR"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .children(
+                                ["#5865F2", "#EB459E", "#FEE75C", "#57F287", "#ED4245", "#FAA61A", "#9B59B6", "#1ABC9C"]
+                                    .iter()
+                                    .map(|c| {
+                                        let c = *c;
+                                        let selected = self.server_settings_color == c;
+                                        div()
+                                            .id(format!("srvset-swatch-{c}"))
+                                            .size(px(28.0))
+                                            .rounded_2xl()
+                                            .cursor_pointer()
+                                            .bg(rgb(parse_hex_color(c)))
+                                            .when(selected, |b| {
+                                                b.border_3().border_color(gpui::white())
+                                            })
+                                            .when(!selected, |b| {
+                                                b.border_3().border_color(rgb(theme::bg_elevated()))
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.server_settings_color = c.to_string();
+                                                cx.notify();
+                                            }))
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_end()
+                            .items_center()
+                            .gap_2()
+                            .child(self.modal_cancel_button(cx))
+                            .child(self.modal_primary_button(
+                                "modal-server-settings-save",
+                                "Save Server",
+                                cx,
+                                Self::submit_server_settings,
+                            )),
+                    ),
+        };
+        div()
+            .flex()
+            .gap_4()
+            .text_color(rgb(theme::text_body()))
+            .child(
+                div()
+                    .w(px(156.0))
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .pr_3()
+                    .border_r_1()
+                    .border_color(theme::divider())
+                    .child(
+                        div()
+                            .mb_2()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme::text_primary()))
+                            .child(server.server.name.clone()),
+                    )
+                    .children(
+                        [
+                            ("overview", "Overview"),
+                            ("channels", "Channels"),
+                            ("members", "Members & roles"),
+                            ("invites", "Invites"),
+                            ("danger", "Danger zone"),
+                        ]
+                        .into_iter()
+                        .filter(|(key, _)| *key != "danger" || owner)
+                        .map(|(key, label)| {
+                            div()
+                                .id(format!("server-settings-tab-{key}"))
+                                .px_2()
+                                .py_2()
+                                .rounded_md()
+                                .text_sm()
+                                .cursor_pointer()
+                                .when(self.server_settings_tab == key, |tab| {
+                                    tab.bg(rgb(theme::bg_active()))
+                                })
+                                .hover(|style| style.bg(rgb(theme::bg_hover())))
+                                .child(label)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.server_settings_tab = key;
+                                    this.server_delete_armed = false;
+                                    cx.notify();
+                                }))
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .id("server-settings-content")
+                    .flex_1()
+                    .min_w_0()
+                    .h((window.viewport_size().height - px(118.0)).clamp(px(280.0), px(450.0)))
+                    .overflow_y_scroll()
+                    .pr_2()
+                    .child(content),
+            )
     }
 
     fn render_modal(&mut self, cx: &mut Context<Self>, window: &Window) -> impl IntoElement {
@@ -6467,7 +7300,7 @@ impl RootView {
                         .id("settings-scroll")
                         .flex_1()
                         .min_w_0()
-                        .h(px(452.0))
+                        .h((window.viewport_size().height - px(108.0)).clamp(px(280.0), px(540.0)))
                         .overflow_y_scroll()
                         .flex()
                         .flex_col()
@@ -6628,7 +7461,7 @@ impl RootView {
                     } else if self.settings_tab == "voice" {
                         let ptt_on = self.local_settings.ptt_enabled;
                         let vad_pct = self.local_settings.vad_percent;
-                        let threshold_idx = (vad_pct / 60.0 * 25.0).round() as i32;
+
                         content = content
                             .child(label("INPUT DEVICE (MICROPHONE)"))
                             .child(self.settings_device_list(
@@ -6834,28 +7667,7 @@ impl RootView {
                                                         .child(format!("{}%", vad_pct.round() as i64)),
                                                 ),
                                         )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_row()
-                                                .gap_1()
-                                                .h(px(14.0))
-                                                .children((0..25).map(|i| {
-                                                    let lit = (i as f32) / 25.0 < self.mic_level;
-                                                    let at_threshold = i == threshold_idx;
-                                                    div()
-                                                        .flex_1()
-                                                        .h_full()
-                                                        .rounded_sm()
-                                                        .bg(rgb(if at_threshold {
-                                                            theme::amber()
-                                                        } else if lit {
-                                                            theme::green()
-                                                        } else {
-                                                            theme::bg_main()
-                                                        }))
-                                                })),
-                                        )
+                                        .child(self.noise_gate_slider(cx))
                                         .child(
                                             div()
                                                 .flex()
@@ -6864,7 +7676,7 @@ impl RootView {
                                                 .gap_2()
                                                 .child(self.settings_small_btn(cx, "vad-minus", "−", false, |this, cx| {
                                                     this.local_settings.vad_percent =
-                                                        (this.local_settings.vad_percent - 2.0).clamp(2.0, 60.0);
+                                                        (this.local_settings.vad_percent - 1.0).clamp(2.0, 60.0);
                                                     this.persist_local_settings();
                                                     this.apply_voice_settings();
                                                     cx.notify();
@@ -6875,22 +7687,16 @@ impl RootView {
                                                         .min_w_0()
                                                         .text_xs()
                                                         .text_color(rgb(theme::text_faint()))
-                                                        .child("Lower = more sensitive. Amber segment marks the gate."),
+                                                        .child("Lower values pick up quieter sounds."),
                                                 )
                                                 .child(self.settings_small_btn(cx, "vad-plus", "+", false, |this, cx| {
                                                     this.local_settings.vad_percent =
-                                                        (this.local_settings.vad_percent + 2.0).clamp(2.0, 60.0);
+                                                        (this.local_settings.vad_percent + 1.0).clamp(2.0, 60.0);
                                                     this.persist_local_settings();
                                                     this.apply_voice_settings();
                                                     cx.notify();
                                                 })),
                                         )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(rgb(theme::text_faint()))
-                                                .child("Join a voice channel to test your mic — the meter is live while connected."),
-                                        ),
                                 )
                             })
                             .child(
@@ -7156,7 +7962,7 @@ impl RootView {
                                 div()
                                     .text_xs()
                                     .text_color(rgb(theme::text_muted()))
-                                    .child("Pick the whole app's color identity. Every theme is free here — no Nitro required. Changes apply instantly."),
+                                    .child("Choose a theme for the desktop app. Changes apply instantly."),
                             )
                             .child(
                                 div()
@@ -7445,11 +8251,6 @@ impl RootView {
                 {
                     let mut body = div().flex().flex_col().gap_3();
                     if let Some(user) = self.profile_user.clone() {
-                        let role_label = self
-                            .servers
-                            .iter()
-                            .find_map(|s| top_role(s, &user.id))
-                            .map(|r| r.name.clone());
                         let viewer_owner = self
                             .active_server
                             .and_then(|i| self.servers.get(i))
@@ -7495,18 +8296,6 @@ impl RootView {
                             prof_friendship.as_ref().map(|f| f.id.clone());
                         let prof_blocked =
                             self.blocked_users.iter().any(|u| u.id == user.id);
-                        let mutual_count = self
-                            .servers
-                            .iter()
-                            .filter(|srv| {
-                                srv.members.iter().any(|m| m.id == user.id)
-                                    && self
-                                        .user
-                                        .as_ref()
-                                        .map(|me| srv.members.iter().any(|m| m.id == me.id))
-                                        .unwrap_or(false)
-                            })
-                            .count();
                         let prof_manageable: Vec<ServerDetailDto> = self
                             .servers
                             .iter()
@@ -7533,114 +8322,7 @@ impl RootView {
                             })
                             .cloned()
                             .collect();
-                        body = body
-                            .child(
-                                div()
-                                    .h(px(56.0))
-                                    .rounded_md()
-                                    .overflow_hidden()
-                                    .bg(rgb(parse_hex_color(&user.avatar_color)))
-                                    .child(
-                                        if let Some(banner) = user
-                                            .banner_url
-                                            .as_ref()
-                                            .filter(|b| !b.is_empty())
-                                        {
-                                            gpui::img(format!(
-                                                "{}{}",
-                                                self.base_url.trim_end_matches('/'),
-                                                banner
-                                            ))
-                                            .size_full()
-                                            .into_any()
-                                        } else {
-                                            div().into_any()
-                                        },
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_3()
-                                    .mt(px(-28.0))
-                                    .ml_4()
-                                    .child(
-                                        div()
-                                            .size(px(64.0))
-                                            .flex_none()
-                                            .rounded_2xl()
-                                            .border_4()
-                                            .border_color(rgb(theme::bg_elevated()))
-                                            .bg(rgb(parse_hex_color(&user.avatar_color)))
-                                            .overflow_hidden()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_lg()
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(gpui::white())
-                                            .child(if let Some(url) = user.avatar_url.as_ref().filter(|au| !au.is_empty()) { gpui::img(format!("{}{}", self.base_url.trim_end_matches('/'), url)).size_full().into_any() } else { div().child(user.display_name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_string())).into_any() }),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .min_w_0()
-                                            .child(div().truncate().text_xl().font_weight(FontWeight::BOLD).text_color(rgb(theme::text_primary())).child(user.display_name.clone()))
-                                            .child(div().truncate().text_sm().text_color(rgb(theme::text_faint())).child(match &role_label {
-                                                Some(role) => format!("@{} · {}", user.username, role),
-                                                None => format!("@{}", user.username),
-                                            })),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .size(px(8.0))
-                                            .rounded_2xl()
-                                            .bg(rgb(presence_color(&user.presence))),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(rgb(theme::text_muted()))
-                                            .child(if user.presence.is_empty() {
-                                                "offline".to_string()
-                                            } else {
-                                                user.presence.clone()
-                                            }),
-                                    )
-                                    .when(!user.status_text.is_empty(), |r| {
-                                        r.child(
-                                            div()
-                                                .truncate()
-                                                .text_sm()
-                                                .text_color(rgb(theme::text_faint()))
-                                                .child(format!("· {}", user.status_text)),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(theme::text_faint()))
-                                    .child(format!("Member since {}", fmt_date(user.created_at))),
-                            )
-                            .when(mutual_count > 0, |b| {
-                                b.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(theme::text_faint()))
-                                        .child(format!("{mutual_count} mutual server(s)")),
-                                )
-                            })
+                        body = body.child(self.profile_card(&user))
                             .when(viewer_owner && !profile_roles.is_empty(), |b| {
                                 b.child(
                                     div()
@@ -8817,6 +9499,12 @@ impl RootView {
             Modal::QuickSwitch => {
                 let query = self.quick_input.read(cx).text().to_string();
                 let entries = self.quick_entries(&query);
+                let section_title = match query.trim().chars().next() {
+                    Some('@') => "PEOPLE",
+                    Some('#') => "CHANNELS",
+                    Some('*') => "SERVERS",
+                    _ => "LAST CHANNELS",
+                };
                 (
                     "Quick Switch",
                     div()
@@ -8826,12 +9514,27 @@ impl RootView {
                         .child(self.quick_input.clone())
                         .child(
                             div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme::text_faint()))
+                                .child(section_title),
+                        )
+                        .child(
+                            div()
                                 .id("quick-results")
                                 .h(px(320.0))
                                 .overflow_y_scroll()
                                 .flex()
                                 .flex_col()
                                 .gap_1()
+                                .when(entries.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(theme::text_faint()))
+                                            .child("No results — start a new search."),
+                                    )
+                                })
                                 .children(entries.iter().enumerate().map(|(ix, e)| {
                                     let entry = e.clone();
                                     div()
@@ -8868,9 +9571,28 @@ impl RootView {
                         )
                         .child(
                             div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
                                 .text_xs()
-                                .text_color(rgb(theme::text_faint()))
-                                .child("↑↓ navigate • Enter opens • Esc closes"),
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(theme::green()))
+                                        .child("HERE'S A TIP:"),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(rgb(theme::text_faint()))
+                                        .child("@, # or * to limit results"),
+                                )
+                                .child(div().flex_1())
+                                .child(
+                                    div()
+                                        .text_color(rgb(theme::text_faint()))
+                                        .child("↑↓ navigate • Enter opens • Esc closes"),
+                                ),
                         ),
                 )
             }
@@ -9033,133 +9755,13 @@ impl RootView {
                             .child(self.modal_cancel_button(cx)),
                     ),
             ),
-            Modal::ServerSettings => (
-                "Server Settings",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(theme::text_faint()))
-                            .child("SERVER NAME"),
-                    )
-                    .child(self.server_settings_name.clone())
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(theme::text_faint()))
-                            .child("ICON COLOR"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap_2()
-                            .children(
-                                ["#5865F2", "#EB459E", "#FEE75C", "#57F287", "#ED4245", "#FAA61A", "#9B59B6", "#1ABC9C"]
-                                    .iter()
-                                    .map(|c| {
-                                        let c = *c;
-                                        let selected = self.server_settings_color == c;
-                                        div()
-                                            .id(format!("srvset-swatch-{c}"))
-                                            .size(px(28.0))
-                                            .rounded_2xl()
-                                            .cursor_pointer()
-                                            .bg(rgb(parse_hex_color(c)))
-                                            .when(selected, |b| {
-                                                b.border_3().border_color(gpui::white())
-                                            })
-                                            .when(!selected, |b| {
-                                                b.border_3().border_color(rgb(theme::bg_elevated()))
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.server_settings_color = c.to_string();
-                                                cx.notify();
-                                            }))
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .justify_end()
-                            .items_center()
-                            .gap_2()
-                            .child(self.modal_cancel_button(cx))
-                            .child(self.modal_primary_button(
-                                "modal-server-settings-save",
-                                "Save Server",
-                                cx,
-                                Self::submit_server_settings,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .rounded_lg()
-                            .border_1()
-                            .border_color(rgb(theme::red()))
-                            .bg(rgb(theme::bg_sidebar()))
-                            .p_3()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(theme::red()))
-                                    .child("DANGER ZONE"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(theme::text_muted()))
-                                    .child("Deleting this server permanently removes every channel, message, and member role. This cannot be undone."),
-                            )
-                            .child(
-                                div()
-                                    .id("server-delete-btn")
-                                    .rounded_md()
-                                    .px_3()
-                                    .py_2()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .cursor_pointer()
-                                    .bg(rgb(theme::red()))
-                                    .text_color(gpui::white())
-                                    .hover(|s| s.bg(rgb(theme::red_hover())))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if this.server_delete_armed {
-                                            this.submit_delete_server(cx);
-                                        } else {
-                                            this.server_delete_armed = true;
-                                            cx.notify();
-                                        }
-                                    }))
-                                    .child(if self.server_delete_armed {
-                                        "Confirm delete permanently"
-                                    } else {
-                                        "Delete Server"
-                                    }),
-                            ),
-                    ),
-            ),
+            Modal::ServerSettings => ("Server Settings", self.render_server_settings(cx, window)),
             Modal::None => ("", div()),
         };
 
         // GPUI flex centering misplaces fixed panels in this layout, so
         // position the panel explicitly from the viewport size.
-        // NOTE: viewport_size() is in physical px on GPUI 0.3/Windows
-        // (measured 1585x937 @125% for a 1268x750 logical client) —
-        // always divide by scale_factor() for layout math.
-        let vw = window.viewport_size().width / window.scale_factor();
-        let vh = window.viewport_size().height / window.scale_factor();
+        let (vw, vh) = logical_client_size(window);
         let est_h = match self.modal {
             Modal::Settings => 620.0,
             Modal::Profile => 520.0,
@@ -9175,10 +9777,11 @@ impl RootView {
             Modal::Invite => 480.0,
             _ => 220.0,
         };
+        let panel_top = ((vh - px(est_h)) / 2.0).max(px(12.0));
         let panel_w = match self.modal {
-            Modal::Settings | Modal::Lightbox => px(780.0),
-            _ => px(440.0),
-        };
+            Modal::Settings | Modal::ServerSettings | Modal::Lightbox => px(780.0),
+            _ => px(512.0),
+        }.min(vw - px(24.0));
         div()
             .id("modal-overlay")
             .absolute()
@@ -9188,10 +9791,9 @@ impl RootView {
             .bottom_0()
             .w_full()
             .h_full()
-            .bg(gpui::hsla(0.0, 0.0, 0.0, 0.55))
+            .bg(gpui::hsla(0.0, 0.0, 0.0, 0.8))
             .on_click(cx.listener(|this, _, _, cx| {
-                this.modal = Modal::None;
-                cx.notify();
+                this.close_modal(cx);
             }))
             .child(
                 div()
@@ -9200,31 +9802,60 @@ impl RootView {
                         cx.stop_propagation();
                     }))
                     .absolute()
-                    .left((vw / 2.0 - panel_w / 2.0).max(px(8.0)))
-                    .top((vh / 2.0 - px(est_h / 2.0)).max(px(8.0)))
+                    .left((vw - panel_w) / 2.0)
+                    .top(panel_top)
                     .w(panel_w)
+                    .max_h(vh - panel_top - px(12.0))
+                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .gap_4()
-                    .p_5()
-                    .rounded_lg()
+                    .p_6()
+                    .rounded_xl()
                     .border_1()
-                    .border_color(rgb(theme::bg_active()))
+                    .border_color(theme::surface_edge())
                     .shadow_lg()
-                    .bg(rgb(theme::bg_elevated()))
+                    .bg(theme::raised_background())
+                    .when(self.modal != Modal::QuickSwitch, |d| {
+                        d.child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(theme::text_primary()))
+                                .child(title),
+                        )
+                    })
+                    .child(body)
                     .child(
                         div()
-                            .text_lg()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(theme::text_primary()))
-                            .child(title),
+                            .id("modal-close")
+                            .absolute()
+                            .top(px(16.0))
+                            .right(px(16.0))
+                            .size(px(24.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .opacity(0.7)
+                            .hover(|s| s.opacity(1.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.close_modal(cx);
+                            }))
+                            .child(icon("x", 16.0, theme::text_muted())),
                     )
-                    .child(body),
+                    .with_animation(
+                        "modal-enter",
+                        gpui::Animation::new(std::time::Duration::from_millis(180))
+                            .with_easing(gpui::ease_out_quint()),
+                        |el, progress| el.opacity(progress),
+                    ),
             )
     }
 
     fn render_toasts(&mut self, cx: &mut Context<Self>, window: &Window) -> impl IntoElement {
-        let vw = window.viewport_size().width / window.scale_factor();
+        let vw = logical_client_size(window).0;
         div()
             .id("toasts")
             .absolute()
@@ -9243,11 +9874,12 @@ impl RootView {
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .rounded_md()
+                    .rounded_xl()
                     .p_3()
-                    .bg(rgb(theme::bg_elevated()))
+                    .bg(theme::raised_background())
+                    .shadow_md()
                     .border_1()
-                    .border_color(rgb(theme::accent()))
+                    .border_color(theme::surface_edge())
                     .when(target.is_some(), |d| {
                         d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                             this.notifications
@@ -9307,6 +9939,12 @@ impl RootView {
                             }))
                             .child("✕"),
                     )
+                    .with_animation(
+                        format!("toast-enter-{expires}"),
+                        gpui::Animation::new(std::time::Duration::from_millis(160))
+                            .with_easing(gpui::ease_out_quint()),
+                        |toast, progress| toast.opacity(progress),
+                    )
             }))
     }
 
@@ -9314,7 +9952,7 @@ impl RootView {
     /// stream, live-stream cards, and participant tiles. Rendered as an
     /// absolute overlay over the main pane while `arena_open`.
     fn render_arena(&mut self, cx: &mut Context<Self>, window: &Window) -> impl IntoElement {
-        let viewport_h = window.viewport_size().height / window.scale_factor();
+        let viewport_h = logical_client_size(window).1;
         let self_id = self.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
         let participants = self.voice_participants.clone();
         let me = participants.iter().find(|p| p.user_id == self_id).cloned();
@@ -9410,18 +10048,19 @@ impl RootView {
         let mut root = div()
             .id("voice-arena")
             .absolute()
-            .left(px(312.0))
+            .left(px(theme::PAGE_X))
             .top_0()
             .right_0()
             .bottom_0()
             .flex()
             .flex_col()
-            .bg(rgb(theme::bg_main()))
+            .bg(theme::workspace_background())
             .border_l_1()
-            .border_color(rgb(theme::bg_hover()))
+            .border_color(theme::divider())
             .child(
                 div()
-                    .h(px(48.0))
+                    .h(px(theme::HEADER_H))
+                    .bg(theme::pane_background(theme::bg_sidebar()))
                     .flex_none()
                     .flex()
                     .flex_row()
@@ -9429,7 +10068,7 @@ impl RootView {
                     .gap_2()
                     .px_4()
                     .border_b_1()
-                    .border_color(rgb(theme::bg_hover()))
+                    .border_color(theme::divider())
                     .child(
                         div()
                             .text_sm()
@@ -9746,7 +10385,7 @@ impl RootView {
         // Theater (letterboxed: preserve the stream aspect instead of
         // stretching it across the ultra-wide 340px-tall panel)
         let theater_box_w =
-            (window.viewport_size().width / window.scale_factor() - px(312.0 + 32.0)).max(px(320.0));
+            (logical_client_size(window).0 - px(theme::PAGE_X + 32.0)).max(px(320.0));
         let theater_box_h = px(340.0);
         let (fit_w, fit_h) = theater_image
             .as_ref()
@@ -10695,14 +11334,6 @@ impl RootView {
                     .unwrap_or(false)
             })
             .unwrap_or(false);
-        let can_manage_server_view = active_server
-            .map(|s| {
-                self.user
-                    .as_ref()
-                    .map(|u| effective_perms(s, &u.id, None) & 32 != 0)
-                    .unwrap_or(false)
-            })
-            .unwrap_or(false);
         let can_manage_channels_view = active_server
             .map(|s| {
                 self.user
@@ -10723,14 +11354,20 @@ impl RootView {
         // composer wrapper py_3=24; card py_2=16 + gap 4; text field 38;
         // action row ~26 (base zone 132 with slack). Voice bar: py_2 16 +
         // status box ~48 + gap 8 + glyph row ~40 = ~112 (budget 118).
-        // NOTE: viewport_size() returns PHYSICAL px on GPUI 0.3/Windows
-        // (measured 1585x937 @125% for a 1268x750 logical client), while
-        // layout is logical — budgets MUST divide by scale_factor, or at
-        // 125% scaling every budget overflows the window by 25% and the
-        // composer/footer fall below the fold.
-        let viewport_h = window.viewport_size().height / window.scale_factor();
-        let right_w: f32 = if self.show_members && !self.show_friends {
+        let (viewport_w, viewport_h) = logical_client_size(window);
+        let show_member_panel = self.show_members && !self.show_friends && active_server.is_some();
+        let dm_peer = self.active_dm.as_ref().filter(|_| self.show_friends).and_then(|(channel_id, peer_id, _)| {
+            self.dm_threads.iter().find(|thread| &thread.channel_id == channel_id)
+                .map(|thread| &thread.peer)
+                .or_else(|| self.friends.iter().find(|friend| &friend.user.id == peer_id).map(|friend| &friend.user))
+                .cloned()
+        });
+        let show_dm_profile = self.show_dm_profile && dm_peer.is_some();
+        let dm_panel_width = px(264.0);
+        let right_w = if show_member_panel {
             232.0
+        } else if show_dm_profile {
+            f32::from(dm_panel_width)
         } else {
             0.0
         };
@@ -10741,20 +11378,20 @@ impl RootView {
             px(0.0)
         };
         let channels_h = (viewport_h - px(48.0) - px(54.0) - voice_bar_h).max(px(120.0));
-        let mut composer_zone_h = px(132.0);
-        if self.replying_to.is_some() {
+        let mut composer_zone_h = if friends_mgmt { px(0.0) } else { px(132.0) };
+        if self.replying_to.is_some() && !friends_mgmt {
             composer_zone_h += px(28.0);
         }
-        if self.editing_message.is_some() {
+        if self.editing_message.is_some() && !friends_mgmt {
             composer_zone_h += px(28.0);
         }
-        if self.emoji_open {
+        if self.emoji_open && !friends_mgmt {
             composer_zone_h += px(32.0);
         }
-        if !self.pending_attachments.is_empty() {
+        if !self.pending_attachments.is_empty() && !friends_mgmt {
             composer_zone_h += px(28.0);
         }
-        if !self.mention_suggestions.is_empty() {
+        if !self.mention_suggestions.is_empty() && !friends_mgmt {
             composer_zone_h += px(8.0 + 32.0 * self.mention_suggestions.len() as f32);
         }
         let messages_h = (viewport_h
@@ -10771,11 +11408,10 @@ impl RootView {
                 px(0.0)
             })
         .max(px(120.0));
-        // Main column laid out wider than the window (right-side buttons
-        // pushed off-screen); pin its width from the viewport instead of
-        // flex_1 basis sizing.
+        // Main column width pinned from the logical viewport (flex basis
+        // sizing overflowed with scroll content in GPUI 0.3).
         let main_w =
-            (window.viewport_size().width / window.scale_factor() - px(312.0 + right_w)).max(px(320.0));
+            (viewport_w - px(theme::PAGE_X + right_w)).max(px(320.0));
         // Letterbox fit for the in-chat stream panel (same 340px box issue
         // as the arena theater: never stretch the frame).
         let (screen_fit_w, screen_fit_h) = self
@@ -10792,6 +11428,14 @@ impl RootView {
             .unwrap_or(((main_w - px(32.0)).max(px(320.0)), px(340.0)));
 
         let has_incoming = self.friends.iter().any(|f| f.status == "pending_incoming");
+        let friend_search_query = self
+            .friend_search_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_lowercase();
+        let friend_input_empty = self.friend_input.read(cx).text().trim().is_empty();
+        let vw_logical_w = f32::from(viewport_w);
         let has_outgoing = self.friends.iter().any(|f| f.status == "pending_outgoing");
         let has_accepted = self.friends.iter().any(|f| f.status == "accepted");
         let slowmode_remaining = self.slowmode_remaining_ms();
@@ -11009,7 +11653,6 @@ impl RootView {
                                                     .unwrap_or(false);
                                                 let del_cid = cid.clone();
                                                 let lock_cid = cid.clone();
-                                                let rename_cid = cid.clone();
                                                 let row = div()
                                                     .id(format!("channel-{cid}"))
                                                     .relative()
@@ -11100,44 +11743,16 @@ impl RootView {
                                                                     cx.stop_propagation();
                                                                     this.delete_channel(del_cid.clone(), cx);
                                                                 }))
-                                                                .child("✕"),
+                                                                .child(icon("x", 12.0, theme::text_faint())),
                                                         )
                                                     })
-                                                    .when(is_owner_row, |d| {
-                                                        d.child(
-                                                            div()
-                                                                .id(format!("lock-{lock_cid}"))
-                                                                .flex_none()
-                                                                .text_xs()
-                                                                .cursor_pointer()
-                                                                .text_color(rgb(theme::text_faint()))
-                                                                .hover(|s| s.text_color(rgb(theme::text_primary())))
-                                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                                    cx.stop_propagation();
-                                                                    this.toggle_channel_lock(lock_cid.clone(), !c.is_locked, cx);
-                                                                }))
-                                                                .child(if c.is_locked { "🔒" } else { "🔓" }),
-                                                        )
-                                                    })
-                                                    .when(is_owner_row, |d| {
-                                                        d.child(
-                                                            div()
-                                                                .id(format!("rename-{rename_cid}"))
-                                                                .flex_none()
-                                                                .text_xs()
-                                                                .cursor_pointer()
-                                                                .text_color(rgb(theme::text_faint()))
-                                                                .hover(|s| s.text_color(rgb(theme::text_primary())))
-                                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                                    cx.stop_propagation();
-                                                                    this.open_rename_channel(
-                                                                        rename_cid.clone(),
-                                                                        cx,
-                                                                    );
-                                                                }))
-                                                                .child("✏️"),
-                                                        )
-                                                    });
+                                                    .when(is_owner_row, |row| {
+                                                    row.on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.channel_menu = Some((lock_cid.clone(), event.position));
+                                                        cx.notify();
+                                                    }))
+                                                });
                                             if !collapsed {
                                                 out.push(row);
                                             }
@@ -11152,11 +11767,12 @@ impl RootView {
             .flex_row()
             .flex_nowrap()
             .overflow_hidden()
-            .bg(rgb(theme::bg_main()))
+            .bg(theme::workspace_background())
             // Server rail
             .child(
                 div()
-                    .w(px(72.0))
+                    .id("server-rail")
+                    .w(px(theme::RAIL_W))
                     .h_full()
                     .flex_none()
                     .flex()
@@ -11164,7 +11780,10 @@ impl RootView {
                     .items_center()
                     .gap_2()
                     .p_2()
-                    .bg(rgb(theme::bg_rail()))
+                    .bg(theme::pane_background(theme::bg_rail()))
+                    .border_r_1()
+                    .border_color(theme::divider())
+                    .overflow_y_scroll()
                     .child(
                         div()
                             .id("nav-logo")
@@ -11176,7 +11795,11 @@ impl RootView {
                             })
                             .size(px(48.0))
                             .relative()
-                            .rounded_xl()
+                            .rounded_full()
+                            .hover(|s| s.rounded(px(15.0)))
+                            .when(self.show_friends && self.active_dm.is_none(), |d| {
+                                d.rounded(px(15.0))
+                            })
                             .flex()
                             .items_center()
                             .justify_center()
@@ -11208,25 +11831,9 @@ impl RootView {
                                 d.child(
                                     div()
                                         .absolute()
-                                        .top(px(-6.0))
-                                        .right(px(-6.0))
-                                        .rounded_2xl()
-                                        .px_1()
-                                        .py_0()
-                                        .bg(rgb(theme::red()))
-                                        .border_2()
-                                        .border_color(rgb(theme::bg_rail()))
-                                        .text_color(gpui::white())
-                                        .text_xs()
-                                        .font_weight(FontWeight::BOLD)
-                                        .child(format!(
-                                            "{}",
-                                            if dm_unread_total > 99 {
-                                                "99+".to_string()
-                                            } else {
-                                                dm_unread_total.to_string()
-                                            }
-                                        )),
+                                        .bottom(px(-4.0))
+                                        .right(px(-4.0))
+                                        .child(count_badge(dm_unread_total, theme::bg_rail())),
                                 )
                             })
                             .child("🦄"),
@@ -11265,15 +11872,19 @@ impl RootView {
                             })
                             .size(px(48.0))
                             .relative()
-                            .rounded_xl()
+                            .rounded_full()
+                            .hover(|s| s.rounded(px(15.0)))
+                            .when(!self.show_friends && self.active_server == Some(ix), |d| {
+                                d.rounded(px(15.0))
+                            })
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .bg(if self.active_server == Some(ix) {
-                                rgb(theme::accent())
+                            .bg(if !self.show_friends && self.active_server == Some(ix) {
+                                gpui::rgba((theme::accent() << 8) | 0xFF)
                             } else {
-                                rgb(parse_hex_color(&s.server.icon_color))
+                                gpui::rgba((parse_hex_color(&s.server.icon_color) << 8) | 0x75)
                             })
                             .text_color(gpui::white())
                             .font_weight(FontWeight::BOLD)
@@ -11282,7 +11893,7 @@ impl RootView {
                                 this.select_server(ix, cx);
                             }))
                             .child(initials)
-                            .when(self.active_server == Some(ix), |d| {
+                            .when(!self.show_friends && self.active_server == Some(ix), |d| {
                                 d.child(
                                     div()
                                         .absolute()
@@ -11298,29 +11909,9 @@ impl RootView {
                                 d.child(
                                     div()
                                         .absolute()
-                                        .bottom_0()
-                                        .right_0()
-                                        .min_w(px(18.0))
-                                        .h(px(18.0))
-                                        .px_1()
-                                        .rounded_2xl()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .bg(rgb(theme::red()))
-                                        .border_2()
-                                        .border_color(rgb(theme::bg_rail()))
-                                        .text_color(gpui::white())
-                                        .text_xs()
-                                        .font_weight(FontWeight::BOLD)
-                                        .child(format!(
-                                            "{}",
-                                            if server_mentions > 99 {
-                                                "99+".to_string()
-                                            } else {
-                                                server_mentions.to_string()
-                                            }
-                                        )),
+                                        .bottom(px(-4.0))
+                                        .right(px(-4.0))
+                                        .child(count_badge(server_mentions, theme::bg_rail())),
                                 )
                             })
                             .when(server_mentions == 0 && server_unread, |d| {
@@ -11341,7 +11932,7 @@ impl RootView {
                         div()
                             .id("nav-create-server")
                             .size(px(48.0))
-                            .rounded_xl()
+                            .rounded_full()
                             .flex()
                             .items_center()
                             .justify_center()
@@ -11349,7 +11940,7 @@ impl RootView {
                             .bg(rgb(theme::bg_elevated()))
                             .text_color(rgb(theme::text_muted()))
                             .text_base()
-                            .hover(|s| s.bg(rgb(theme::bg_hover())).text_color(rgb(theme::text_body())))
+                            .hover(|s| s.bg(rgb(theme::bg_hover())).rounded(px(15.0)).text_color(rgb(theme::text_body())))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_create_server(cx);
                             }))
@@ -11359,7 +11950,7 @@ impl RootView {
                         div()
                             .id("nav-join-server")
                             .size(px(48.0))
-                            .rounded_xl()
+                            .rounded_full()
                             .flex()
                             .items_center()
                             .justify_center()
@@ -11367,7 +11958,7 @@ impl RootView {
                             .bg(rgb(theme::bg_elevated()))
                             .text_color(rgb(theme::text_muted()))
                             .text_xs()
-                            .hover(|s| s.bg(rgb(theme::bg_hover())).text_color(rgb(theme::text_body())))
+                            .hover(|s| s.bg(rgb(theme::bg_hover())).rounded(px(15.0)).text_color(rgb(theme::text_body())))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_join_server(cx);
                             }))
@@ -11377,111 +11968,92 @@ impl RootView {
             // Channel sidebar
             .child(
                 div()
-                    .w(px(240.0))
+                    .w(px(theme::SIDEBAR_W))
                     .h_full()
                     .min_h_0()
                     .flex_none()
                     .flex()
                     .flex_col()
-                    .bg(rgb(theme::bg_sidebar()))
+                    .relative()
+                    .bg(theme::pane_background(theme::bg_sidebar()))
+                    .border_r_1()
+                    .border_color(theme::divider())
                     .child(
                         div()
-                            .h(px(48.0))
+                            .h(px(theme::HEADER_H))
                             .flex_none()
                             .flex()
                             .items_center()
                             .px_4()
                             .border_b_1()
-                            .border_color(rgb(theme::bg_hover()))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_base()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(theme::text_body()))
-                                    .truncate()
-                                    .child(if self.show_friends {
-                                        "Direct Messages".to_string()
-                                    } else {
-                                        active_server
-                                            .map(|s| s.server.name.clone())
-                                            .unwrap_or_default()
-                                    }))
-                            .when(!self.show_friends && !invite_code.is_empty(), |d| {
-                                let code_for_clip = invite_code.clone();
-                                let label = "🔑".to_string();
-                                d.child(
+                            .border_color(theme::divider())
+                            .when(self.show_friends, |d| {
+                                d.px_2().child(
                                     div()
-                                        .id("server-invite")
-                                        .rounded_2xl()
+                                        .id("find-chat")
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .rounded(px(2.0))
                                         .px_2()
-                                        .py_0()
-                                        .text_xs()
+                                        .py_1()
                                         .cursor_pointer()
-                                        .bg(rgb(theme::bg_main()))
-                                        .text_color(rgb(theme::text_faint()))
-                                        .hover(|s| s.text_color(rgb(theme::text_primary())))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let _ = code_for_clip;
-                                            this.open_invite(cx);
-                                        }))
-                                        .child(label),
-                                )
-                            })
-
-                            .when(!self.show_friends && can_manage_server_view, |d| {
-                                d.child(
-                                    div()
-                                        .id("nav-roles")
-                                        .rounded_2xl()
-                                        .px_2()
-                                        .py_0()
-                                        .text_xs()
-                                        .cursor_pointer()
-                                        .bg(rgb(theme::bg_main()))
-                                        .text_color(rgb(theme::text_faint()))
-                                        .hover(|s| s.text_color(rgb(theme::text_primary())))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.open_roles(cx);
-                                        }))
-                                        .child("Roles"),
-                                )
-                            })
-                            .when(!self.show_friends && can_manage_server_view, |d| {
-                                d.child(
-                                    div()
-                                        .id("nav-server-settings")
-                                        .rounded_2xl()
-                                        .px_2()
-                                        .py_0()
-                                        .text_xs()
-                                        .cursor_pointer()
-                                        .bg(rgb(theme::bg_main()))
-                                        .text_color(rgb(theme::text_faint()))
-                                        .hover(|s| s.text_color(rgb(theme::text_primary())))
+                                        .bg(rgb(theme::bg_input()))
+                                        .hover(|s| s.bg(rgb(theme::bg_hover())))
                                         .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_server_settings(window, cx);
+                                            this.open_quick_switch(window, cx);
                                         }))
-                                        .child("⚙"),
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(rgb(theme::text_placeholder()))
+                                                .child("Find your friends & chats"),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .rounded(px(2.0))
+                                                .px_1()
+                                                .bg(rgb(theme::bg_active()))
+                                                .text_color(rgb(theme::text_muted()))
+                                                .text_xs()
+                                                .child("Ctrl K"),
+                                        ),
                                 )
                             })
                             .when(!self.show_friends, |d| {
                                 d.child(
                                     div()
-                                        .id("nav-create-channel")
-                                        .size(px(28.0))
-                                        .rounded_md()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .text_color(rgb(theme::text_muted()))
-                                        .hover(|s| s.bg(rgb(theme::bg_hover())).text_color(rgb(theme::text_body())))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.open_create_channel(cx);
-                                        }))
-                                        .child("+"),
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_base()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(theme::text_body()))
+                                        .truncate()
+                                        .child(
+                                            active_server
+                                                .map(|s| s.server.name.clone())
+                                                .unwrap_or_default(),
+                                        ),
+                                )
+                            })
+                            .when(!self.show_friends && active_server.is_some(), |header| {
+                                header.on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.server_menu = Some(event.position);
+                                    cx.notify();
+                                }))
+                            })
+                            .when(!self.show_friends && !invite_code.is_empty(), |header| {
+                                header.child(
+                                    rounded_icon_btn("server-invite", "users", theme::text_body(), 30.0, 17.0)
+                                        .tooltip(|_, cx| cx.new(|_| TextTip { label: "Invite people".into() }).into())
+                                        .on_click(cx.listener(|this, _, _, cx| this.open_invite(cx))),
                                 )
                             }),
                     )
@@ -11503,37 +12075,92 @@ impl RootView {
                                         .flex_col()
                                         .gap_1()
                                         .child(
-                                            div()
-                                                .id("nav-friends-list")
-                                                .rounded_md()
-                                                .px_2()
-                                                .py_1()
-                                                .text_sm()
-                                                .cursor_pointer()
-                                                .when(friends_mgmt, |r| {
-                                                    r.bg(rgb(theme::bg_active()))
-                                                        .text_color(rgb(theme::text_primary()))
-                                                })
-                                                .when(!friends_mgmt, |r| {
-                                                    r.text_color(rgb(theme::text_muted()))
-                                                })
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.active_dm = None;
-                                                    cx.notify();
-                                                }))
-                                                .child(format!(
-                                                    "Friends · {} online",
-                                                    friends_online_count
-                                                )),
+                                            crate::components::list_item::row(
+                                                "nav-friends-list".to_string(),
+                                                friends_mgmt,
+                                                6.0,
+                                            )
+                                            .child(icon(
+                                                "users",
+                                                20.0,
+                                                if friends_mgmt {
+                                                    theme::text_primary()
+                                                } else {
+                                                    theme::text_muted()
+                                                },
+                                            ))
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(if friends_mgmt {
+                                                        rgb(theme::text_primary())
+                                                    } else {
+                                                        rgb(theme::text_muted())
+                                                    })
+                                                    .child("Friends"),
+                                            )
+                                            .child(count_badge(
+                                                self.friends
+                                                    .iter()
+                                                    .filter(|f| f.status == "pending_incoming")
+                                                    .count() as u32,
+                                                theme::bg_sidebar(),
+                                            ))
+                                            .child(div().flex_1())
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .text_xs()
+                                                    .text_color(rgb(theme::text_faint()))
+                                                    .child(format!("{friends_online_count} online")),
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.active_dm = None;
+                                                this.dm_create_open = false;
+                                                cx.notify();
+                                            })),
                                         )
                                         .child(
                                             div()
-                                                .px_2()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .justify_between()
+                                                .px_3()
                                                 .pt_3()
-                                                .text_xs()
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_color(rgb(theme::text_faint()))
-                                                .child("DIRECT MESSAGES"),
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(rgb(theme::text_faint()))
+                                                        .child("DIRECT MESSAGES"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id("dm-create-btn")
+                                                        .size(px(22.0))
+                                                        .flex_none()
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .rounded_md()
+                                                        .cursor_pointer()
+                                                        .text_color(rgb(theme::text_muted()))
+                                                        .hover(|s| s.text_color(rgb(theme::text_body())))
+                                                        .tooltip(|_, cx| {
+                                                            cx.new(|_| TextTip {
+                                                                label: "Create DM".to_string(),
+                                                            })
+                                                            .into()
+                                                        })
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.dm_create_open = !this.dm_create_open;
+                                                            cx.notify();
+                                                        }))
+                                                        .child(icon("plus", 16.0, theme::text_muted())),
+                                                ),
                                         )
                                         .children(self.dm_threads.iter().map(|t| {
                                             let cid = t.channel_id.clone();
@@ -11547,17 +12174,12 @@ impl RootView {
                                                 .as_ref()
                                                 .map(|(c, _, _)| c == &cid)
                                                 .unwrap_or(false);
-                                            div()
-                                                .id(format!("dm-{cid}"))
-                                                .flex()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap_2()
-                                                .rounded_md()
-                                                .px_2()
-                                                .py_1()
-                                                .cursor_pointer()
-                                                .when(is_active, |r| r.bg(rgb(theme::bg_active())))
+                                            crate::components::list_item::row(
+                                                format!("dm-{cid}"),
+                                                is_active,
+                                                6.0,
+                                            )
+                                                .group(format!("dm-row-{cid}"))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.open_dm_channel(
                                                         cid.clone(),
@@ -11572,54 +12194,23 @@ impl RootView {
                                                         this.open_user_menu(u2.clone(), event.position, cx);
                                                     })
                                                 })
-                                                .child(
-                                                    div()
-                                                        .size(px(32.0))
-                                                        .flex_none()
-                                                        .rounded_2xl()
-                                                        .bg(rgb(parse_hex_color(
-                                                            &t.peer.avatar_color,
-                                                        )))
-                                                        .overflow_hidden()
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .text_xs()
-                                                        .font_weight(FontWeight::BOLD)
-                                                        .text_color(gpui::white())
-                                                        .child(
-                                                            if let Some(url) = t
-                                                                .peer
-                                                                .avatar_url
-                                                                .as_ref()
-                                                                .filter(|u| !u.is_empty())
-                                                            {
-                                                                gpui::img(format!(
-                                                                    "{}{}",
-                                                                    self.base_url
-                                                                        .trim_end_matches('/'),
-                                                                    url
-                                                                ))
-                                                                .size_full()
-                                                                .into_any()
-                                                            } else {
-                                                                div()
-                                                                    .child(
-                                                                        t.peer
-                                                                            .display_name
-                                                                            .chars()
-                                                                            .next()
-                                                                            .map(|c| {
-                                                                                c.to_string()
-                                                                            })
-                                                                            .unwrap_or_else(|| {
-                                                                                "?".to_string()
-                                                                            }),
-                                                                    )
-                                                                    .into_any()
-                                                            },
-                                                        ),
-                                                )
+                                                .child(avatar_with_status(
+                                                    t.peer.avatar_url
+                                                        .as_ref()
+                                                        .filter(|u| !u.is_empty())
+                                                        .map(|u| {
+                                                            format!(
+                                                                "{}{}",
+                                                                self.base_url.trim_end_matches('/'),
+                                                                u
+                                                            )
+                                                        }),
+                                                    &t.peer.display_name,
+                                                    parse_hex_color(&t.peer.avatar_color),
+                                                    32.0,
+                                                    theme::bg_sidebar(),
+                                                    &t.peer.presence,
+                                                ))
                                                 .child(
                                                     div()
                                                         .flex()
@@ -11630,7 +12221,18 @@ impl RootView {
                                                             div()
                                                                 .truncate()
                                                                 .text_sm()
-                                                                .text_color(rgb(theme::text_body()))
+                                                                .font_weight(if thread_unread > 0 {
+                                                                    FontWeight::SEMIBOLD
+                                                                } else {
+                                                                    FontWeight::NORMAL
+                                                                })
+                                                                .text_color(rgb(
+                                                                    if is_active || thread_unread > 0 {
+                                                                        theme::text_body()
+                                                                    } else {
+                                                                        theme::text_muted()
+                                                                    },
+                                                                ))
                                                                 .child(t.peer.display_name.clone()),
                                                         )
                                                         .child(
@@ -11646,31 +12248,13 @@ impl RootView {
                                                         ),
                                                 )
                                                 .when(thread_unread > 0, |d| {
-                                                    d.child(
-                                                        div()
-                                                            .flex_none()
-                                                            .rounded_2xl()
-                                                            .px_2()
-                                                            .py_0()
-                                                            .bg(rgb(theme::red()))
-                                                            .text_color(gpui::white())
-                                                            .text_xs()
-                                                            .font_weight(FontWeight::BOLD)
-                                                            .child(format!("{thread_unread}")),
-                                                    )
+                                                    d.child(count_badge(thread_unread, theme::bg_sidebar()))
                                                 })
-                                                .child(
-                                                    div()
-                                                        .size(px(8.0))
-                                                        .flex_none()
-                                                        .rounded_2xl()
-                                                        .bg(rgb(presence_color(&t.peer.presence))),
-                                                )
                                         }))
                                         .when(self.dm_threads.is_empty(), |r| {
                                             r.child(
                                                 div()
-                                                    .px_2()
+                                                    .px_3()
                                                     .py_1()
                                                     .text_xs()
                                                     .text_color(rgb(theme::text_faint()))
@@ -11693,7 +12277,45 @@ impl RootView {
                                             .text_xs()
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(rgb(theme::text_faint()))
-                                            .child(
+                                            .when(
+                                self.user.is_some()
+                                    && self.servers.is_empty()
+                                    && !self.servers_loaded
+                                    && !self.show_friends,
+                                |d| {
+                                    d.child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_2()
+                                            .px_2()
+                                            .pt_2()
+                                            .pb_4()
+                                            .children((0..6).map(|ix| {
+                                                div()
+                                                    .id(format!("skel-ch-{ix}"))
+                                                    .h(px(16.0))
+                                                    .rounded_md()
+                                                    .bg(rgb(theme::bg_hover()))
+                                                    .when(ix % 3 == 0, |b| b.w(px(200.0)))
+                                                    .when(ix % 3 == 1, |b| b.w(px(160.0)))
+                                                    .when(ix % 3 == 2, |b| b.w(px(110.0)))
+                                                    .with_animation(
+                                                        format!("skel-pulse-{ix}"),
+                                                        gpui::Animation::new(
+                                                            std::time::Duration::from_millis(900),
+                                                        )
+                                                        .repeat(),
+                                                        |el, delta| {
+                                                            let v = 1.0 - (delta * 2.0 - 1.0).abs();
+                                                            el.opacity(0.45 + 0.55 * v)
+                                                        },
+                                                    )
+                                            }).collect::<Vec<_>>()),
+                                    )
+                                },
+                            )
+                            .child(
                                                 if self.show_friends
                                                     || sidebar_server
                                                         .map(|s| !s.categories.is_empty())
@@ -11760,7 +12382,6 @@ impl RootView {
                                                 let lock_cid = cid.clone();
                                                 let drop_cid = cid.clone();
                                                 let drag_cid = cid.clone();
-                                                let lock_now = c.is_locked;
                                                 let is_owner_row = self
                                                     .active_server
                                                     .and_then(|i| self.servers.get(i))
@@ -11870,23 +12491,15 @@ impl RootView {
                                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                                             this.delete_channel(del_cid.clone(), cx);
                                                                         }))
-                                                                        .child("✕"),
+                                                                        .child(icon("x", 12.0, theme::text_faint())),
                                                                 )
                                                             })
-                                                            .when(is_owner_row, |d| {
-                                                                d.child(
-                                                                    div()
-                                                                        .id(format!("lockv-{lock_cid}"))
-                                                                        .flex_none()
-                                                                        .text_xs()
-                                                                        .cursor_pointer()
-                                                                        .text_color(rgb(theme::text_faint()))
-                                                                        .hover(|s| s.text_color(rgb(theme::text_primary())))
-                                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                                            this.toggle_channel_lock(lock_cid.clone(), !lock_now, cx);
-                                                                        }))
-                                                                        .child(if c.is_locked { "🔒" } else { "🔓" }),
-                                                                )
+                                                            .when(is_owner_row, |row| {
+                                                    row.on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.channel_menu = Some((lock_cid.clone(), event.position));
+                                                        cx.notify();
+                                                    }))
                                                             }),
                                                     );
                                                 let occupants_list: Vec<VoiceParticipantDto> =
@@ -12191,6 +12804,151 @@ impl RootView {
                                     }).unwrap_or_default()),
                             ),
                     )
+                    .when(self.dm_create_open && self.show_friends, |d| {
+                        d.child(
+                            div()
+                                .id("dm-create-catcher")
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.dm_create_open = false;
+                                        cx.notify();
+                                    }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("dm-create-popover")
+                                .absolute()
+                                .left(px(12.0))
+                                .top(px(108.0))
+                                .w(px(360.0))
+                                .max_h(px(360.0))
+                                .overflow_y_scroll()
+                                .flex()
+                                .flex_col()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(rgb(theme::bg_active()))
+                                .bg(rgb(theme::bg_main()))
+                                .shadow_lg()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .px_4()
+                                        .pt_4()
+                                        .child(
+                                            div()
+                                                .text_base()
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(rgb(theme::text_primary()))
+                                                .child("Choose friends"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(theme::text_muted()))
+                                                .child("Choose a friend to start a conversation."),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .h(px(1.0))
+                                        .mt_3()
+                                        .mb_2()
+                                        .bg(rgb(theme::bg_hover())),
+                                )
+                                .child(div().px_2().pb_1())
+                                .children(
+                                    self.friends
+                                        .iter()
+                                        .filter(|f| f.status == "accepted")
+                                        .map(|f| {
+                                            let peer = f.user.clone();
+                                            let peer_id = peer.id.clone();
+                                            div()
+                                                .id(format!("dm-create-{peer_id}"))
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap_2()
+                                                .rounded_md()
+                                                .px_2()
+                                                .py_1()
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(rgb(theme::bg_hover())))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.dm_create_open = false;
+                                                    this.open_dm_with_peer(peer_id.clone(), cx);
+                                                }))
+                                                .child(avatar_with_status(
+                                                    peer.avatar_url
+                                                        .as_ref()
+                                                        .filter(|u| !u.is_empty())
+                                                        .map(|u| {
+                                                            format!(
+                                                                "{}{}",
+                                                                self.base_url.trim_end_matches('/'),
+                                                                u
+                                                            )
+                                                        }),
+                                                    &peer.display_name,
+                                                    parse_hex_color(&peer.avatar_color),
+                                                    32.0,
+                                                    theme::bg_main(),
+                                                    &peer.presence,
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .min_w_0()
+                                                        .child(
+                                                            div()
+                                                                .truncate()
+                                                                .text_sm()
+                                                                .text_color(rgb(theme::text_body()))
+                                                                .child(peer.display_name.clone()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .truncate()
+                                                                .text_xs()
+                                                                .text_color(rgb(theme::text_faint()))
+                                                                .child(format!("@{}", peer.username)),
+                                                        ),
+                                                )
+                                        })
+                                        .collect::<Vec<_>>(),
+                                )
+                                .when(
+                                    !self.friends.iter().any(|f| f.status == "accepted"),
+                                    |d| {
+                                        d.child(
+                                            div()
+                                                .px_4()
+                                                .pb_4()
+                                                .pt_2()
+                                                .text_sm()
+                                                .text_color(rgb(theme::text_muted()))
+                                                .child("No friends found with this name — add some from the Friends page."),
+                                        )
+                                    },
+                                ),
+                        )
+                    })
                     .when(self.voice_channel_id.is_some(), |d| {
                         d.child(
                             div()
@@ -12492,166 +13250,175 @@ impl RootView {
                                 ),
                         )
                     })
-                    // Self footer + logout
+                    // Self footer: avatar + name/status opens the profile
+                    // popover; mic/headphones/gear are real voice actions.
+                    // (Log out lives in Settings \u2192 Account.)
                     .child(
                         div()
                             .h(px(54.0))
                             .flex_none()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .px_3()
-                            .bg(rgb(theme::bg_elevated()))
+                            .gap_1()
+                            .px_2()
+                            .bg(rgb(theme::bg_rail()))
+                            .border_t_1()
+                            .border_color(rgb(theme::bg_hover()))
                             .child(
                                 div()
-                                    .size(px(28.0))
-                                    .flex_none()
-                                    .rounded_2xl()
-                                    .bg(rgb(self.user.as_ref().map(|u| parse_hex_color(&u.avatar_color)).unwrap_or(theme::accent())))
-                                    .overflow_hidden()
+                                    .id("footer-user")
                                     .flex()
+                                    .flex_row()
                                     .items_center()
-                                    .justify_center()
-                                    .text_xs()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(gpui::white())
-                                    .child(
-                                        if let Some(url) = self
-                                            .user
-                                            .as_ref()
-                                            .and_then(|u| u.avatar_url.as_ref())
-                                            .filter(|u| !u.is_empty())
-                                        {
-                                            gpui::img(format!(
-                                                "{}{}",
-                                                self.base_url.trim_end_matches('/'),
-                                                url
-                                            ))
-                                            .size_full()
-                                            .into_any()
-                                        } else {
-                                            div()
-                                                .child(
-                                                    self.user
-                                                        .as_ref()
-                                                        .and_then(|u| {
-                                                            u.display_name.chars().next()
-                                                        })
-                                                        .map(|c| c.to_string())
-                                                        .unwrap_or_else(|| "?".to_string()),
-                                                )
-                                                .into_any()
-                                        },
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
+                                    .gap_2()
                                     .flex_1()
                                     .min_w_0()
+                                    .rounded_md()
+                                    .px_1()
+                                    .py_1()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(theme::bg_hover())))
+                                    .tooltip(|_, cx| {
+                                        cx.new(|_| TextTip {
+                                            label: "My profile".to_string(),
+                                        })
+                                        .into()
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(u) = this.user.clone() {
+                                            this.open_profile(u, cx);
+                                        }
+                                    }))
                                     .child(
-                                        div()
-                                            .truncate()
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(theme::text_body()))
-                                            .child(self.user.as_ref().map(|u| u.display_name.clone()).unwrap_or_default()),
+                                        avatar_with_status(
+                                            self.user.as_ref().and_then(|u| {
+                                                u.avatar_url
+                                                    .as_ref()
+                                                    .filter(|url| !url.is_empty())
+                                                    .map(|url| {
+                                                        format!(
+                                                            "{}{}",
+                                                            self.base_url.trim_end_matches('/'),
+                                                            url
+                                                        )
+                                                    })
+                                            }),
+                                            &self
+                                                .user
+                                                .as_ref()
+                                                .map(|u| u.display_name.clone())
+                                                .unwrap_or_default(),
+                                            self.user
+                                                .as_ref()
+                                                .map(|u| parse_hex_color(&u.avatar_color))
+                                                .unwrap_or_else(theme::accent),
+                                            32.0,
+                                            theme::bg_rail(),
+                                            &self
+                                                .user
+                                                .as_ref()
+                                                .map(|u| u.presence.clone())
+                                                .unwrap_or_default(),
+                                        ),
                                     )
                                     .child(
                                         div()
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(rgb(theme::text_faint()))
-                                            .child(self.user.as_ref().map(|u| format!("@{}", u.username)).unwrap_or_default()),
+                                            .flex()
+                                            .flex_col()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(theme::text_body()))
+                                                    .child(self.user.as_ref().map(|u| u.display_name.clone()).unwrap_or_default()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_xs()
+                                                    .text_color(rgb(theme::text_faint()))
+                                                    .child(
+                                                        self.user
+                                                            .as_ref()
+                                                            .map(|u| {
+                                                                if !u.status_text.is_empty() {
+                                                                    u.status_text.clone()
+                                                                } else {
+                                                                    match u.presence.as_str() {
+                                                                        "online" => "Online".to_string(),
+                                                                        "idle" => "Idle".to_string(),
+                                                                        "dnd" => "Do Not Disturb".to_string(),
+                                                                        _ => "Offline".to_string(),
+                                                                    }
+                                                                }
+                                                            })
+                                                            .unwrap_or_default(),
+                                                    ),
+                                            ),
                                     ),
                             )
                             .child(
-                                div()
-                                    .id("footer-mute")
-                                    .tooltip(|_, cx| {
-                                        cx.new(|_| TextTip {
-                                            label: "Mute / Unmute".to_string(),
-                                        })
-                                        .into()
+                                voice_btn(
+                                    "footer-mute",
+                                    if self.voice_muted || self.voice_deafened {
+                                        "mic-off"
+                                    } else {
+                                        "mic"
+                                    },
+                                    if self.voice_muted || self.voice_deafened {
+                                        theme::red()
+                                    } else {
+                                        theme::text_muted()
+                                    },
+                                )
+                                .tooltip(|_, cx| {
+                                    cx.new(|_| TextTip {
+                                        label: "Mute / Unmute".to_string(),
                                     })
-                                    .rounded_md()
-                                    .px_2()
-                                    .py_1()
-                                    .text_base()
-                                    .cursor_pointer()
-                                    .when(self.voice_muted, |b| {
-                                        b.bg(rgb(theme::red())).text_color(gpui::white())
-                                    })
-                                    .when(!self.voice_muted, |b| {
-                                        b.text_color(rgb(theme::text_muted()))
-                                    })
-                                    .hover(|s| s.bg(rgb(theme::bg_hover())))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_mute(cx);
-                                    }))
-                                    .child(if self.voice_muted { "🎙✕" } else { "🎙" }),
+                                    .into()
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_mute(cx);
+                                })),
                             )
                             .child(
-                                div()
-                                    .id("footer-deafen")
-                                    .tooltip(|_, cx| {
-                                        cx.new(|_| TextTip {
-                                            label: "Deafen / Undeafen".to_string(),
-                                        })
-                                        .into()
+                                voice_btn(
+                                    "footer-deafen",
+                                    if self.voice_deafened {
+                                        "headphones-off"
+                                    } else {
+                                        "headphones"
+                                    },
+                                    if self.voice_deafened {
+                                        theme::red()
+                                    } else {
+                                        theme::text_muted()
+                                    },
+                                )
+                                .tooltip(|_, cx| {
+                                    cx.new(|_| TextTip {
+                                        label: "Deafen / Undeafen".to_string(),
                                     })
-                                    .rounded_md()
-                                    .px_2()
-                                    .py_1()
-                                    .text_base()
-                                    .cursor_pointer()
-                                    .when(self.voice_deafened, |b| {
-                                        b.bg(rgb(theme::red())).text_color(gpui::white())
-                                    })
-                                    .when(!self.voice_deafened, |b| {
-                                        b.text_color(rgb(theme::text_muted()))
-                                    })
-                                    .hover(|s| s.bg(rgb(theme::bg_hover())))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_deafen(cx);
-                                    }))
-                                    .child(if self.voice_deafened { "🎧✕" } else { "🎧" }),
+                                    .into()
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_deafen(cx);
+                                })),
                             )
                             .child(
-                                div()
-                                    .id("nav-settings")
+                                voice_btn("nav-settings", "gear", theme::text_muted())
                                     .tooltip(|_, cx| {
                                         cx.new(|_| TextTip {
                                             label: "Settings".to_string(),
                                         })
                                         .into()
                                     })
-                                    .rounded_md()
-                                    .px_2()
-                                    .py_1()
-                                    .text_base()
-                                    .cursor_pointer()
-                                    .text_color(rgb(theme::text_muted()))
-                                    .hover(|s| s.bg(rgb(theme::bg_hover())).text_color(rgb(theme::text_body())))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.open_settings(cx);
-                                    }))
-                                    .child("⚙"),
-                            )
-                            .child(
-                                div()
-                                    .id("logout")
-                                    .rounded_md()
-                                    .px_1()
-                                    .py_1()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme::red()))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(rgb(theme::red_hover())).text_color(gpui::white()))
-                                    .on_click(cx.listener(|this, _, _, cx| this.logout(cx)))
-                                    .child("Log out"),
+                                    })),
                             ),
                     ),
             )
@@ -12681,20 +13448,20 @@ impl RootView {
                     .flex()
                     .flex_col()
                     .relative()
-                    .bg(rgb(theme::bg_main()))
                     .child(
                         div()
-                            .h(px(48.0))
+                            .h(px(theme::HEADER_H))
+                            .bg(theme::pane_background(theme::bg_sidebar()))
                             .flex_none()
                             .flex()
                             .items_center()
                             .gap_2()
                             .px_4()
                             .border_b_1()
-                            .border_color(rgb(theme::bg_hover()))
+                            .border_color(theme::divider())
                             .text_sm()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(theme::text_body()))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme::text_primary()))
                             .child(header_label.clone())
                             .when(!channel_topic.is_empty(), |d| {
                                 d.child(
@@ -12727,7 +13494,7 @@ impl RootView {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.open_pins(cx);
                                     }))
-                                    .child("📌"),
+                                    .child(icon("pin", 17.0, theme::text_muted())),
                             )
                             .child(
                                 div()
@@ -12748,9 +13515,9 @@ impl RootView {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_search(window, cx);
                                     }))
-                                    .child("🔍"),
+                                    .child(icon("search", 17.0, theme::text_muted())),
                             )
-                            .when(!self.show_friends, |d| {
+                            .when(!self.show_friends && active_server.is_some(), |d| {
                                 d.child(
                                     div()
                                         .id("nav-members")
@@ -12776,7 +13543,24 @@ impl RootView {
                                             this.show_members = !this.show_members;
                                             cx.notify();
                                         }))
-                                        .child("👥"),
+                                        .child(icon("users", 17.0, theme::text_muted())),
+                                )
+                            })
+                            .when(dm_peer.is_some(), |header| {
+                                header.child(
+                                    rounded_icon_btn("dm-profile-toggle", "users", theme::text_body(), 30.0, 17.0)
+                                        .when(show_dm_profile, |button| button.bg(rgb(theme::bg_active())))
+                                        .tooltip(move |_, cx| {
+                                            cx.new(move |_| TextTip { label: if show_dm_profile {
+                                                "Hide profile".into()
+                                            } else {
+                                                "Show profile".into()
+                                            }}).into()
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.show_dm_profile = !this.show_dm_profile;
+                                            cx.notify();
+                                        }))
                                 )
                             })
                             .when(self.active_dm.is_some(), |d| {
@@ -12932,467 +13716,718 @@ impl RootView {
                                 d.child(
                                     div()
                                         .flex()
-                                        .flex_col()
-                                        .gap_5()
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_row()
-                                                .gap_2()
-                                                .children({
-                                                    let online_n = self
-                                                        .friends
-                                                        .iter()
-                                                        .filter(|f| {
-                                                            f.status == "accepted"
-                                                                && f.user.presence == "online"
-                                                        })
-                                                        .count();
-                                                    [
-                                                        ("online", format!("Online · {online_n}")),
-                                                        ("all", "All".to_string()),
-                                                        ("pending", "Pending".to_string()),
-                                                        ("blocked", "Blocked".to_string()),
-                                                        ("add", "Add Friend".to_string()),
-                                                    ]
-                                                    .iter()
-                                                    .map(|(key, label)| {
-                                                        let key = *key;
-                                                        let selected = self.friends_tab == key;
-                                                        div()
-                                                            .id(format!("friends-tab-{key}"))
-                                                            .rounded_md()
-                                                            .px_3()
-                                                            .py_1()
-                                                            .text_sm()
-                                                            .cursor_pointer()
-                                                            .when(selected, |b| {
-                                                                b.bg(rgb(theme::accent()))
-                                                                    .text_color(gpui::white())
-                                                            })
-                                                            .when(!selected, |b| {
-                                                                b.bg(rgb(theme::bg_main()))
-                                                                    .text_color(rgb(theme::text_muted()))
-                                                                    .hover(|s| s.bg(rgb(theme::bg_hover())))
-                                                            })
-                                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                                this.friends_tab = key.to_string();
-                                                                cx.notify();
-                                                            }))
-                                                            .child(label.clone())
-                                                    })
-                                                    .collect::<Vec<_>>()
-                                                }),
-                                        )
+                                        .flex_row()
+                                        .items_start()
+                                        .gap_6()
                                         .child(
                                             div()
                                                 .flex()
                                                 .flex_col()
-                                                .gap_2()
-                                                .child(self.friend_input.clone())
+                                                .gap_5()
+                                                .flex_1()
+                                                .min_w_0()
                                                 .child(
                                                     div()
                                                         .flex()
                                                         .flex_row()
-                                                        .justify_end()
-                                                        .child(
-                                                            div()
-                                                                .id("friend-send")
-                                                                .rounded_md()
-                                                                .px_3()
-                                                                .py_2()
-                                                                .text_sm()
-                                                                .font_weight(FontWeight::SEMIBOLD)
-                                                                .cursor_pointer()
-                                                                .bg(rgb(theme::green()))
-                                                                .text_color(gpui::white())
-                                                                .hover(|s| s.bg(rgb(theme::green_hover())))
-                                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                                    this.send_friend_request_from_input(cx);
-                                                                }))
-                                                                .child("Send Friend Request"),
-                                                        ),
-                                                ),
-                                        )
-                                        .when(has_incoming && show_pending_tab, |s| {
-                                            s.child(
-                                                div()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .gap_2()
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .font_weight(FontWeight::BOLD)
-                                                            .text_color(rgb(theme::text_faint()))
-                                                            .child("INCOMING REQUESTS"),
-                                                    )
-                                                    .children(
-                                                        self.friends
+                                                        .flex_wrap()
+                                                        .items_center()
+                                                        .gap_4()
+                                                        .children({
+                                                            let online_n = self
+                                                                .friends
+                                                                .iter()
+                                                                .filter(|f| {
+                                                                    f.status == "accepted"
+                                                                        && f.user.presence == "online"
+                                                                })
+                                                                .count();
+                                                            let pending_n = self
+                                                                .friends
+                                                                .iter()
+                                                                .filter(|f| f.status == "pending_incoming")
+                                                                .count() as u32;
+                                                            [
+                                                                ("online", format!("Online · {online_n}")),
+                                                                ("all", "All".to_string()),
+                                                                ("pending", "Pending".to_string()),
+                                                                ("blocked", "Blocked".to_string()),
+                                                                ("add", "Add Friend".to_string()),
+                                                            ]
                                                             .iter()
-                                                            .filter(|f| f.status == "pending_incoming")
-                                                            .map(|f| {
-                                                                let fid = f.id.clone();
-                                                                let fid_accept = fid.clone();
-                                                                let fid_decline = fid.clone();
-                                                                let in_profile = f.user.clone();
+                                                            .map(|(key, label)| {
+                                                                let key = *key;
+                                                                let selected = self.friends_tab == key;
+                                                                let is_add = key == "add";
                                                                 div()
-                                                                    .id(format!("friend-in-{}", f.user.id))
+                                                                    .id(format!("friends-tab-{key}"))
                                                                     .flex()
                                                                     .flex_row()
                                                                     .items_center()
-                                                                    .gap_3()
-                                                                    .on_mouse_down(gpui::MouseButton::Right, {
-                                                                        let u2 = in_profile.clone();
-                                                                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                                                                            this.open_user_menu(u2.clone(), event.position, cx);
-                                                                        })
-                                                                    })
-                                                                    .child(
-                                                                        div()
-                                                                            .size(px(36.0))
-                                                                            .flex_none()
-                                                                            .rounded_2xl()
-                                                                            .bg(rgb(parse_hex_color(&f.user.avatar_color)))
-                                                .overflow_hidden()
-                                                                            .flex()
-                                                                            .items_center()
-                                                                            .justify_center()
-                                                                            .text_xs()
-                                                                            .font_weight(FontWeight::BOLD)
+                                                                    .gap_1()
+                                                                    .rounded(px(4.0))
+                                                                    .px_2()
+                                                                    .py(px(2.0))
+                                                                    .text_sm()
+                                                                    .cursor_pointer()
+                                                                    .when(is_add, |b| {
+                                                                        b.bg(rgb(theme::green()))
                                                                             .text_color(gpui::white())
-                                                                            .child(if let Some(url) = f.user.avatar_url.as_ref().filter(|u| !u.is_empty()) { gpui::img(format!("{}{}", self.base_url.trim_end_matches('/'), url)).size_full().into_any() } else { div().child(f.user.display_name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_string())).into_any() }),
-                                                                    )
+                                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                                    })
+                                                                    .when(!is_add && selected, |b| {
+                                                                        b.bg(rgb(theme::bg_active()))
+                                                                            .text_color(rgb(theme::text_body()))
+                                                                    })
+                                                                    .when(!is_add && !selected, |b| {
+                                                                        b.text_color(rgb(theme::text_muted()))
+                                                                            .hover(|s| {
+                                                                                s.bg(rgb(theme::bg_hover()))
+                                                                                    .text_color(rgb(theme::text_body()))
+                                                                            })
+                                                                    })
+                                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                                        this.friends_tab = key.to_string();
+                                                                        cx.notify();
+                                                                    }))
+                                                                    .child(label.clone())
+                                                                    .when(key == "pending", |b| {
+                                                                        b.child(count_badge(
+                                                                            pending_n,
+                                                                            if selected {
+                                                                                theme::bg_active()
+                                                                            } else {
+                                                                                theme::bg_main()
+                                                                            },
+                                                                        ))
+                                                                    })
+                                                            })
+                                                            .collect::<Vec<_>>()
+                                                        }),
+                                                )
+                                                .when(self.friends_tab == "add", |s| {
+                                                    s.child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap_2()
+                                                            .child(
+                                                                div()
+                                                                    .text_base()
+                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                    .text_color(rgb(theme::text_primary()))
+                                                                    .child("Add Friend"),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_sm()
+                                                                    .text_color(rgb(theme::text_muted()))
+                                                                    .child("You can add friends with their username."),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .flex()
+                                                                    .flex_row()
+                                                                    .items_center()
+                                                                    .gap_2()
+                                                                    .mt_1()
                                                                     .child(
                                                                         div()
-                                                                            .flex()
-                                                                            .flex_col()
-                                                                            .min_w_0()
                                                                             .flex_1()
-                                                                            .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text_body())).child(f.user.display_name.clone()))
-                                                                            .child(div().truncate().text_xs().text_color(rgb(theme::text_faint())).child(format!("@{} · {}", f.user.username, f.user.presence))),
+                                                                            .min_w_0()
+                                                                            .child(self.friend_input.clone()),
                                                                     )
                                                                     .child(
                                                                         div()
-                                                                            .id(format!("friend-accept-{fid}"))
+                                                                            .id("friend-send")
+                                                                            .flex_none()
                                                                             .rounded_md()
                                                                             .px_3()
-                                                                            .py_1()
-                                                                            .text_xs()
+                                                                            .py(px(6.0))
+                                                                            .text_sm()
                                                                             .font_weight(FontWeight::SEMIBOLD)
                                                                             .cursor_pointer()
                                                                             .bg(rgb(theme::green()))
                                                                             .text_color(gpui::white())
+                                                                            .hover(|s| s.bg(rgb(theme::green_hover())))
+                                                                            .when(friend_input_empty, |b| {
+                                                                                b.opacity(0.5)
+                                                                            })
+                                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                                this.send_friend_request_from_input(cx);
+                                                                            }))
+                                                                            .child("Send Friend Request"),
+                                                                    ),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .min_h(px(20.0))
+                                                                    .text_sm()
+                                                                    .text_color(rgb(match &self.friend_add_result {
+                                                                        Some((_, true)) => theme::green(),
+                                                                        Some((_, false)) => theme::red(),
+                                                                        None => theme::text_faint(),
+                                                                    }))
+                                                                    .child(
+                                                                        self.friend_add_result
+                                                                            .as_ref()
+                                                                            .map(|(m, _)| m.clone())
+                                                                            .unwrap_or_default(),
+                                                                    ),
+                                                            ),
+                                                    )
+                                                })
+                                                .when(self.friends_tab != "add", |s| {
+                                                    s.child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .gap_2()
+                                                            .px_2()
+                                                            .pb(px(20.0))
+                                                            .child(
+                                                                div()
+                                                                    .flex_1()
+                                                                    .min_w_0()
+                                                                    .child(self.friend_search_input.clone()),
+                                                            )
+                                                            .when(friend_search_query.is_empty(), |x| {
+                                                                x.child(
+                                                                    div()
+                                                                        .flex_none()
+                                                                        .size(px(28.0))
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .justify_center()
+                                                                        .child(icon(
+                                                                            "search",
+                                                                            18.0,
+                                                                            theme::text_muted(),
+                                                                        )),
+                                                                )
+                                                            })
+                                                            .when(!friend_search_query.is_empty(), |x| {
+                                                                x.child(
+                                                                    div()
+                                                                        .id("friend-search-clear")
+                                                                        .flex_none()
+                                                                        .size(px(28.0))
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .justify_center()
+                                                                        .rounded_md()
+                                                                        .cursor_pointer()
+                                                                        .text_color(rgb(theme::text_muted()))
+                                                                        .hover(|s| s.bg(rgb(theme::bg_hover())))
+                                                                        .tooltip(|_, cx| {
+                                                                            cx.new(|_| TextTip {
+                                                                                label: "Clear search".to_string(),
+                                                                            })
+                                                                            .into()
+                                                                        })
+                                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                                            this.friend_search_input.update(cx, |field, cx| {
+                                                                                field.clear(cx)
+                                                                            });
+                                                                            cx.notify();
+                                                                        }))
+                                                                        .child(icon("x", 16.0, theme::text_muted())),
+                                                                )
+                                                            }),
+                                                    )
+                                                })
+                                                .when(show_pending_tab, |s| {
+                                                    let q = friend_search_query.clone();
+                                                    let matches_q = |f: &FriendEntryDto| {
+                                                        q.is_empty()
+                                                            || f.user
+                                                                .display_name
+                                                                .to_lowercase()
+                                                                .contains(&q)
+                                                            || f.user.username.to_lowercase().contains(&q)
+                                                    };
+                                                    let incoming: Vec<&FriendEntryDto> = self
+                                                        .friends
+                                                        .iter()
+                                                        .filter(|f| f.status == "pending_incoming" && matches_q(f))
+                                                        .collect();
+                                                    let outgoing: Vec<&FriendEntryDto> = self
+                                                        .friends
+                                                        .iter()
+                                                        .filter(|f| f.status == "pending_outgoing" && matches_q(f))
+                                                        .collect();
+                                                    s.child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap_2()
+                                                            .when(!incoming.is_empty(), |sec| {
+                                                                sec.child(
+                                                                    div()
+                                                                        .text_xs()
+                                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                                        .text_color(rgb(theme::text_faint()))
+                                                                        .child(format!(
+                                                                            "PENDING REQUESTS — {}",
+                                                                            incoming.len()
+                                                                        )),
+                                                                )
+                                                                .children(incoming.iter().map(|f| {
+                                                                    let fid = f.id.clone();
+                                                                    let fid_accept = fid.clone();
+                                                                    let fid_decline = fid.clone();
+                                                                    let in_profile = f.user.clone();
+                                                                    let row_name = format!("friend-row-in-{}", f.user.id);
+                                                                    div()
+                                                                        .id(format!("friend-in-{}", f.user.id))
+                                                                        .group(row_name.clone())
+                                                                        .flex()
+                                                                        .flex_row()
+                                                                        .items_center()
+                                                                        .gap_3()
+                                                                        .w_full()
+                                                                        .border_t_1()
+                                                                        .border_color(rgb(theme::bg_hover()))
+                                                                        .py(px(10.0))
+                                                                        .px_3()
+                                                                        .hover(|s| s.bg(rgb(theme::bg_hover())))
+                                                                        .on_mouse_down(gpui::MouseButton::Right, {
+                                                                            let u2 = in_profile.clone();
+                                                                            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                                                this.open_user_menu(u2.clone(), event.position, cx);
+                                                                            })
+                                                                        })
+                                                                        .child(avatar_plain(
+                                                                            f.user.avatar_url.as_ref().filter(|u| !u.is_empty()).map(|u| format!("{}{}", self.base_url.trim_end_matches('/'), u)),
+                                                                            &f.user.display_name,
+                                                                            parse_hex_color(&f.user.avatar_color),
+                                                                            32.0,
+                                                                        ))
+                                                                        .child(
+                                                                            div()
+                                                                                .flex()
+                                                                                .flex_col()
+                                                                                .min_w_0()
+                                                                                .flex_1()
+                                                                                .child(
+                                                                                    div()
+                                                                                        .flex()
+                                                                                        .flex_row()
+                                                                                        .items_baseline()
+                                                                                        .gap_2()
+                                                                                        .child(
+                                                                                            div()
+                                                                                                .truncate()
+                                                                                                .text_sm()
+                                                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                                                .text_color(rgb(theme::text_body()))
+                                                                                                .child(f.user.display_name.clone()),
+                                                                                        )
+                                                                                        .child(
+                                                                                            div()
+                                                                                                .truncate()
+                                                                                                .text_xs()
+                                                                                                .text_color(rgb(theme::text_faint()))
+                                                                                                .opacity(0.0)
+                                                                                                .group_hover(row_name.clone(), |s| s.opacity(1.0))
+                                                                                                .child(format!("@{}", f.user.username)),
+                                                                                        ),
+                                                                                )
+                                                                                .child(
+                                                                                    div()
+                                                                                        .truncate()
+                                                                                        .text_xs()
+                                                                                        .text_color(rgb(theme::text_muted()))
+                                                                                        .child("Incoming Friend Request"),
+                                                                                ),
+                                                                        )
+                                                                        .child(
+                                                                            rounded_icon_btn(
+                                                                                &format!("friend-accept-{fid}"),
+                                                                                "check",
+                                                                                theme::green(),
+                                                                                32.0,
+                                                                                18.0,
+                                                                            )
+                                                                            .tooltip(|_, cx| {
+                                                                                cx.new(|_| TextTip {
+                                                                                    label: "Accept".to_string(),
+                                                                                })
+                                                                                .into()
+                                                                            })
                                                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                                                 let fid_accept = fid_accept.clone();
                                                                                 this.run_social_action(cx, move |client| client.respond_friend(&fid_accept, true));
-                                                                            }))
-                                                                            .child("Accept"),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .id(format!("friend-decline-{fid}"))
-                                                                            .rounded_md()
-                                                                            .px_3()
-                                                                            .py_1()
-                                                                            .text_xs()
-                                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                                            .cursor_pointer()
-                                                                            .bg(rgb(theme::bg_elevated()))
-                                                                            .text_color(rgb(theme::red()))
+                                                                            })),
+                                                                        )
+                                                                        .child(
+                                                                            rounded_icon_btn(
+                                                                                &format!("friend-decline-{fid}"),
+                                                                                "x",
+                                                                                theme::red(),
+                                                                                32.0,
+                                                                                18.0,
+                                                                            )
+                                                                            .tooltip(|_, cx| {
+                                                                                cx.new(|_| TextTip {
+                                                                                    label: "Decline".to_string(),
+                                                                                })
+                                                                                .into()
+                                                                            })
                                                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                                                 let fid_decline = fid_decline.clone();
                                                                                 this.run_social_action(cx, move |client| client.respond_friend(&fid_decline, false));
-                                                                            }))
-                                                                            .child("Decline"),
-                                                                    )
+                                                                            })),
+                                                                        )
+                                                                }).collect::<Vec<_>>())
                                                             })
-                                                            .collect::<Vec<_>>(),
-                                                    ),
-                                            )
-                                        })
-                                        .when(has_outgoing && show_pending_tab, |s| {
-                                            s.child(
-                                                div()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .gap_2()
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .font_weight(FontWeight::BOLD)
-                                                            .text_color(rgb(theme::text_faint()))
-                                                            .child("OUTGOING REQUESTS"),
+                                                            .when(!outgoing.is_empty(), |sec| {
+                                                                sec.child(
+                                                                    div()
+                                                                        .mt_4()
+                                                                        .text_xs()
+                                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                                        .text_color(rgb(theme::text_faint()))
+                                                                        .child(format!(
+                                                                            "OUTGOING REQUESTS — {}",
+                                                                            outgoing.len()
+                                                                        )),
+                                                                )
+                                                                .children(outgoing.iter().map(|f| {
+                                                                    let pid = f.user.id.clone();
+                                                                    let out_profile = f.user.clone();
+                                                                    let row_name = format!("friend-row-out-{}", f.user.id);
+                                                                    div()
+                                                                        .id(format!("friend-out-{}", f.user.id))
+                                                                        .group(row_name.clone())
+                                                                        .flex()
+                                                                        .flex_row()
+                                                                        .items_center()
+                                                                        .gap_3()
+                                                                        .w_full()
+                                                                        .border_t_1()
+                                                                        .border_color(rgb(theme::bg_hover()))
+                                                                        .py(px(10.0))
+                                                                        .px_3()
+                                                                        .hover(|s| s.bg(rgb(theme::bg_hover())))
+                                                                        .on_mouse_down(gpui::MouseButton::Right, {
+                                                                            let u2 = out_profile.clone();
+                                                                            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                                                this.open_user_menu(u2.clone(), event.position, cx);
+                                                                            })
+                                                                        })
+                                                                        .child(avatar_plain(
+                                                                            f.user.avatar_url.as_ref().filter(|u| !u.is_empty()).map(|u| format!("{}{}", self.base_url.trim_end_matches('/'), u)),
+                                                                            &f.user.display_name,
+                                                                            parse_hex_color(&f.user.avatar_color),
+                                                                            32.0,
+                                                                        ))
+                                                                        .child(
+                                                                            div()
+                                                                                .flex()
+                                                                                .flex_col()
+                                                                                .min_w_0()
+                                                                                .flex_1()
+                                                                                .child(
+                                                                                    div()
+                                                                                        .flex()
+                                                                                        .flex_row()
+                                                                                        .items_baseline()
+                                                                                        .gap_2()
+                                                                                        .child(
+                                                                                            div()
+                                                                                                .truncate()
+                                                                                                .text_sm()
+                                                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                                                .text_color(rgb(theme::text_body()))
+                                                                                                .child(f.user.display_name.clone()),
+                                                                                        )
+                                                                                        .child(
+                                                                                            div()
+                                                                                                .truncate()
+                                                                                                .text_xs()
+                                                                                                .text_color(rgb(theme::text_faint()))
+                                                                                                .opacity(0.0)
+                                                                                                .group_hover(row_name.clone(), |s| s.opacity(1.0))
+                                                                                                .child(format!("@{}", f.user.username)),
+                                                                                        ),
+                                                                                )
+                                                                                .child(
+                                                                                    div()
+                                                                                        .truncate()
+                                                                                        .text_xs()
+                                                                                        .text_color(rgb(theme::text_muted()))
+                                                                                        .child("Outgoing Friend Request"),
+                                                                                ),
+                                                                        )
+                                                                        .child(
+                                                                            rounded_icon_btn(
+                                                                                &format!("friend-cancel-{pid}"),
+                                                                                "x",
+                                                                                theme::red(),
+                                                                                32.0,
+                                                                                18.0,
+                                                                            )
+                                                                            .tooltip(|_, cx| {
+                                                                                cx.new(|_| TextTip {
+                                                                                    label: "Cancel Request".to_string(),
+                                                                                })
+                                                                                .into()
+                                                                            })
+                                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                let pid = pid.clone();
+                                                                                this.run_social_action(cx, move |client| client.remove_friend(&pid));
+                                                                            })),
+                                                                        )
+                                                                }).collect::<Vec<_>>())
+                                                            })
+                                                            .when(incoming.is_empty() && outgoing.is_empty() && friends_tab == "pending", |sec| {
+                                                                sec.child(
+                                                                    div()
+                                                                        .flex()
+                                                                        .flex_col()
+                                                                        .items_center()
+                                                                        .gap_3()
+                                                                        .py_10()
+                                                                        .px_4()
+                                                                        .child(icon("inbox", 44.0, theme::text_faint()))
+                                                                        .child(
+                                                                            div()
+                                                                                .text_sm()
+                                                                                .text_color(rgb(theme::text_muted()))
+                                                                                .text_center()
+                                                                                .child(if friend_search_query.is_empty() {
+                                                                                    "No pending requests — you're all caught up."
+                                                                                } else {
+                                                                                    "No matches for that search."
+                                                                                }),
+                                                                        ),
+                                                                )
+                                                            }),
                                                     )
-                                                    .children(
-                                                        self.friends
-                                                            .iter()
-                                                            .filter(|f| f.status == "pending_outgoing")
-                                                            .map(|f| {
-                                                                let pid = f.user.id.clone();
-                                                                let out_profile = f.user.clone();
+                                                })
+                                                .when(show_friends_tab, |s| {
+                                                    let q = friend_search_query.clone();
+                                                    let filtered: Vec<&FriendEntryDto> = self
+                                                        .friends
+                                                        .iter()
+                                                        .filter(|f| {
+                                                            f.status == "accepted"
+                                                                && (friends_tab != "online"
+                                                                    || (f.user.presence != "offline"
+                                                                        && !f.user.presence.is_empty()))
+                                                                && (q.is_empty()
+                                                                    || f.user.display_name.to_lowercase().contains(&q)
+                                                                    || f.user.username.to_lowercase().contains(&q))
+                                                        })
+                                                        .collect();
+                                                    let title = if friends_tab == "online" {
+                                                        "ONLINE"
+                                                    } else {
+                                                        "ALL FRIENDS"
+                                                    };
+                                                    s.child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap_2()
+                                                            .child(
                                                                 div()
-                                                                    .id(format!("friend-out-{}", f.user.id))
+                                                                    .mt_2()
+                                                                    .text_xs()
+                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                    .text_color(rgb(theme::text_faint()))
+                                                                    .child(format!("{} — {}", title, filtered.len())),
+                                                            )
+                                                            .children(filtered.iter().map(|f| {
+                                                                let pid = f.user.id.clone();
+                                                                let pid_call = pid.clone();
+                                                                let pid_msg = pid.clone();
+                                                                let ok_profile = f.user.clone();
+                                                                let row_name = format!("friend-row-{}", f.user.id);
+                                                                div()
+                                                                    .id(format!("friend-ok-{}", f.user.id))
+                                                                    .group(row_name.clone())
                                                                     .flex()
                                                                     .flex_row()
                                                                     .items_center()
                                                                     .gap_3()
-                                                                    .on_mouse_down(gpui::MouseButton::Right, {
-                                                                        let u2 = out_profile.clone();
-                                                                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                                                                            this.open_user_menu(u2.clone(), event.position, cx);
-                                                                        })
-                                                                    })
-                                                                    .child(
-                                                                        div()
-                                                                            .size(px(36.0))
-                                                                            .flex_none()
-                                                                            .rounded_2xl()
-                                                                            .bg(rgb(parse_hex_color(&f.user.avatar_color)))
-                                                .overflow_hidden()
-                                                                            .flex()
-                                                                            .items_center()
-                                                                            .justify_center()
-                                                                            .text_xs()
-                                                                            .font_weight(FontWeight::BOLD)
-                                                                            .text_color(gpui::white())
-                                                                            .child(if let Some(url) = f.user.avatar_url.as_ref().filter(|u| !u.is_empty()) { gpui::img(format!("{}{}", self.base_url.trim_end_matches('/'), url)).size_full().into_any() } else { div().child(f.user.display_name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_string())).into_any() }),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .flex()
-                                                                            .flex_col()
-                                                                            .min_w_0()
-                                                                            .flex_1()
-                                                                            .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text_body())).child(f.user.display_name.clone()))
-                                                                            .child(div().truncate().text_xs().text_color(rgb(theme::text_faint())).child(format!("@{} · pending", f.user.username))),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .id(format!("friend-cancel-{pid}"))
-                                                                            .rounded_md()
-                                                                            .px_3()
-                                                                            .py_1()
-                                                                            .text_xs()
-                                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                                            .cursor_pointer()
-                                                                            .bg(rgb(theme::bg_elevated()))
-                                                                            .text_color(rgb(theme::red()))
-                                                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                                                let pid = pid.clone();
-                                                                                this.run_social_action(cx, move |client| client.remove_friend(&pid));
-                                                                            }))
-                                                                            .child("Cancel"),
-                                                                    )
-                                                            })
-                                                            .collect::<Vec<_>>(),
-                                                    ),
-                                            )
-                                        })
-                                        .when(has_accepted && show_friends_tab, |s| {
-                                            s.child(
-                                                div()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .gap_2()
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .font_weight(FontWeight::BOLD)
-                                                            .text_color(rgb(theme::text_faint()))
-                                                            .child("FRIENDS"),
-                                                    )
-                                                    .children(
-                                                        self.friends
-                                                            .iter()
-                                                            .filter(|f| {
-                                                                f.status == "accepted"
-                                                                    && (friends_tab != "online"
-                                                                        || (f.user.presence != "offline"
-                                                                            && !f.user.presence.is_empty()))
-                                                            })
-                                                            .map(|f| {
-                                                                let pid = f.user.id.clone();
-                                                                let pid_call = pid.clone();
-                                                                let pid_msg = pid.clone();
-                                                                let pid_remove = pid.clone();
-                                                                let pid_block = pid.clone();
-                                                                let ok_profile = f.user.clone();
-                                                                div()
-                                                                    .id(format!("friend-ok-{}", f.user.id))
+                                                                    .w_full()
+                                                                    .border_t_1()
+                                                                    .border_color(rgb(theme::bg_hover()))
+                                                                    .py(px(10.0))
+                                                                    .px_3()
+                                                                    .hover(|s| s.bg(rgb(theme::bg_hover())))
                                                                     .on_mouse_down(gpui::MouseButton::Right, {
                                                                         let u2 = ok_profile.clone();
                                                                         cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                                                                             this.open_user_menu(u2.clone(), event.position, cx);
                                                                         })
                                                                     })
-                                                                    .w_full()
-                                                                    .flex()
-                                                                    .flex_row()
-                                                                    .items_center()
-                                                                    .gap_3()
-                                                                    .child(
-                                                                        div()
-                                                                            .size(px(36.0))
-                                                                            .flex_none()
-                                                                            .rounded_2xl()
-                                                                            .relative()
-                                                                            .bg(rgb(parse_hex_color(&f.user.avatar_color)))
-                                                                            .overflow_hidden()
-                                                                            .flex()
-                                                                            .items_center()
-                                                                            .justify_center()
-                                                                            .text_xs()
-                                                                            .font_weight(FontWeight::BOLD)
-                                                                            .text_color(gpui::white())
-                                                                            .child(if let Some(url) = f.user.avatar_url.as_ref().filter(|u| !u.is_empty()) { gpui::img(format!("{}{}", self.base_url.trim_end_matches('/'), url)).size_full().into_any() } else { div().child(f.user.display_name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_string())).into_any() })
-                                                                            .child(
-                                                                                div()
-                                                                                    .absolute()
-                                                                                    .bottom_0()
-                                                                                    .right_0()
-                                                                                    .size(px(10.0))
-                                                                                    .rounded_2xl()
-                                                                                    .bg(rgb(presence_color(&f.user.presence)))
-                                                                                    .border_2()
-                                                                                    .border_color(rgb(theme::bg_main())),
-                                                                            ),
-                                                                    )
+                                                                    .child(avatar_with_status(
+                                                                        f.user.avatar_url.as_ref().filter(|u| !u.is_empty()).map(|u| format!("{}{}", self.base_url.trim_end_matches('/'), u)),
+                                                                        &f.user.display_name,
+                                                                        parse_hex_color(&f.user.avatar_color),
+                                                                        32.0,
+                                                                        theme::bg_main(),
+                                                                        &f.user.presence,
+                                                                    ))
                                                                     .child(
                                                                         div()
                                                                             .flex()
                                                                             .flex_col()
                                                                             .min_w_0()
                                                                             .flex_1()
-                                                                            .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text_body())).child(f.user.display_name.clone()))
-                                                                            .child(div().truncate().text_xs().text_color(rgb(theme::text_faint())).child(format!("@{} · {}", f.user.username, f.user.presence))),
+                                                                            .child(
+                                                                                div()
+                                                                                    .flex()
+                                                                                    .flex_row()
+                                                                                    .items_baseline()
+                                                                                    .gap_2()
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .truncate()
+                                                                                            .text_sm()
+                                                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                                                            .text_color(rgb(theme::text_body()))
+                                                                                            .child(f.user.display_name.clone()),
+                                                                                    )
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .truncate()
+                                                                                            .text_xs()
+                                                                                            .text_color(rgb(theme::text_faint()))
+                                                                                            .opacity(0.0)
+                                                                                            .group_hover(row_name.clone(), |s| s.opacity(1.0))
+                                                                                            .child(format!("@{}", f.user.username)),
+                                                                                    ),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .truncate()
+                                                                                    .text_xs()
+                                                                                    .text_color(rgb(theme::text_muted()))
+                                                                                    .child(if !f.user.status_text.is_empty() {
+                                                                                        f.user.status_text.clone()
+                                                                                    } else {
+                                                                                        presence_label(&f.user.presence).to_string()
+                                                                                    }),
+                                                                            ),
                                                                     )
                                                                     .child(
                                                                         div()
-                                                                            .id(format!("friend-call-{pid}"))
-                                                                            .rounded_md()
-                                                                            .px_3()
-                                                                            .py_1()
-                                                                            .text_xs()
-                                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                                            .cursor_pointer()
-                                                                            .bg(rgb(theme::green()))
-                                                                            .text_color(gpui::white())
-                                                                            .hover(|s| s.bg(rgb(theme::green_hover())))
-                                                                            .on_click(cx.listener({
-                                                                                let pid_call = pid_call.clone();
-                                                                                move |this, _, _, cx| {
+                                                                            .flex()
+                                                                            .flex_row()
+                                                                            .items_center()
+                                                                            .gap_2()
+                                                                            .flex_none()
+                                                                            .child(
+                                                                                rounded_icon_btn(
+                                                                                    &format!("friend-call-{pid}"),
+                                                                                    "phone",
+                                                                                    theme::text_muted(),
+                                                                                    40.0,
+                                                                                    20.0,
+                                                                                )
+                                                                                .tooltip(|_, cx| {
+                                                                                    cx.new(|_| TextTip {
+                                                                                        label: "Voice Call".to_string(),
+                                                                                    })
+                                                                                    .into()
+                                                                                })
+                                                                                .on_click(cx.listener(move |this, _, _, cx| {
                                                                                     this.ctx_open_dm_call(pid_call.clone(), cx);
-                                                                                }
-                                                                            }))
-                                                                            .child("📞 Call"),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .id(format!("friend-msg-{pid}"))
-                                                                            .rounded_md()
-                                                                            .px_3()
-                                                                            .py_1()
-                                                                            .text_xs()
-                                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                                            .cursor_pointer()
-                                                                            .bg(rgb(theme::accent()))
-                                                                            .text_color(gpui::white())
-                                                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                                                this.open_dm_with_peer(pid_msg.clone(), cx);
-                                                                            }))
-                                                                            .child("Message"),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .id(format!("friend-remove-{pid}"))
-                                                                            .rounded_md()
-                                                                            .px_3()
-                                                                            .py_1()
-                                                                            .text_xs()
-                                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                                            .cursor_pointer()
-                                                                            .bg(rgb(theme::bg_elevated()))
-                                                                            .text_color(rgb(theme::text_body()))
-                                                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                                                let pid_remove = pid_remove.clone();
-                                                                                if this.confirm_friend_action.as_ref()
-                                                                                    == Some(&("remove".to_string(), pid_remove.clone()))
-                                                                                {
-                                                                                    this.confirm_friend_action = None;
-                                                                                    this.run_social_action(cx, move |client| client.remove_friend(&pid_remove));
-                                                                                } else {
-                                                                                    this.confirm_friend_action =
-                                                                                        Some(("remove".to_string(), pid_remove));
-                                                                                    cx.notify();
-                                                                                }
-                                                                            }))
+                                                                                })),
+                                                                            )
                                                                             .child(
-                                                                                if self.confirm_friend_action.as_ref()
-                                                                                    == Some(&("remove".to_string(), pid.clone()))
-                                                                                {
-                                                                                    "Confirm?"
-                                                                                } else {
-                                                                                    "Remove"
-                                                                                },
+                                                                                rounded_icon_btn(
+                                                                                    &format!("friend-msg-{pid}"),
+                                                                                    "chat",
+                                                                                    theme::text_muted(),
+                                                                                    40.0,
+                                                                                    20.0,
+                                                                                )
+                                                                                .tooltip(|_, cx| {
+                                                                                    cx.new(|_| TextTip {
+                                                                                        label: "Message".to_string(),
+                                                                                    })
+                                                                                    .into()
+                                                                                })
+                                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                    this.open_dm_with_peer(pid_msg.clone(), cx);
+                                                                                })),
+                                                                            )
+                                                                            .child(
+                                                                                rounded_icon_btn(
+                                                                                    &format!("friend-more-{pid}"),
+                                                                                    "dots",
+                                                                                    theme::text_muted(),
+                                                                                    40.0,
+                                                                                    20.0,
+                                                                                )
+                                                                                .tooltip(|_, cx| {
+                                                                                    cx.new(|_| TextTip {
+                                                                                        label: "More".to_string(),
+                                                                                    })
+                                                                                    .into()
+                                                                                })
+                                                                                .on_mouse_down(gpui::MouseButton::Left, {
+                                                                                    let u2 = ok_profile.clone();
+                                                                                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                                                        this.open_user_menu(u2.clone(), event.position, cx);
+                                                                                    })
+                                                                                }),
                                                                             ),
                                                                     )
-                                                                    .child(
-                                                                        div()
-                                                                            .id(format!("friend-block-{pid}"))
-                                                                            .rounded_md()
-                                                                            .px_3()
-                                                                            .py_1()
-                                                                            .text_xs()
-                                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                                            .cursor_pointer()
-                                                                            .bg(rgb(theme::bg_elevated()))
-                                                                            .text_color(rgb(theme::red()))
-                                                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                                                let pid_block = pid_block.clone();
-                                                                                if this.confirm_friend_action.as_ref()
-                                                                                    == Some(&("block".to_string(), pid_block.clone()))
-                                                                                {
-                                                                                    this.confirm_friend_action = None;
-                                                                                    this.run_social_action(cx, move |client| client.block_user(&pid_block));
+                                                            }).collect::<Vec<_>>())
+                                                            .when(filtered.is_empty(), |sec| {
+                                                                sec.child(
+                                                                    div()
+                                                                        .flex()
+                                                                        .flex_col()
+                                                                        .items_center()
+                                                                        .gap_3()
+                                                                        .py_10()
+                                                                        .px_4()
+                                                                        .child(icon(
+                                                                            if q.is_empty() { "users" } else { "search" },
+                                                                            44.0,
+                                                                            theme::text_faint(),
+                                                                        ))
+                                                                        .child(
+                                                                            div()
+                                                                                .text_sm()
+                                                                                .text_color(rgb(theme::text_muted()))
+                                                                                .text_center()
+                                                                                .child(if !q.is_empty() {
+                                                                                    "No one matches that search."
+                                                                                } else if friends_tab == "online" {
+                                                                                    "No friends online right now — check back soon."
                                                                                 } else {
-                                                                                    this.confirm_friend_action =
-                                                                                        Some(("block".to_string(), pid_block));
-                                                                                    cx.notify();
-                                                                                }
-                                                                            }))
-                                                                            .child(
-                                                                                if self.confirm_friend_action.as_ref()
-                                                                                    == Some(&("block".to_string(), pid.clone()))
-                                                                                {
-                                                                                    "Confirm?"
-                                                                                } else {
-                                                                                    "Block"
-                                                                                },
-                                                                            ),
-                                                                    )
-                                                            })
-                                                            .collect::<Vec<_>>(),
-                                                    ),
-                                            )
-                                        })
-                                        .when(!self.blocked_users.is_empty() && show_blocked_tab, |s| {
-                                            s.child(
-                                                div()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .gap_2()
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .font_weight(FontWeight::BOLD)
-                                                            .text_color(rgb(theme::text_faint()))
-                                                            .child("BLOCKED"),
+                                                                                    "No friends here yet — add some with the Add Friend tab."
+                                                                                }),
+                                                                        ),
+                                                                )
+                                                            }),
                                                     )
-                                                    .children(
-                                                        self.blocked_users
-                                                            .iter()
-                                                            .map(|u| {
+                                                })
+                                                .when(show_blocked_tab, |s| {
+                                                    let n = self.blocked_users.len();
+                                                    s.child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap_2()
+                                                            .child(
+                                                                div()
+                                                                    .mt_2()
+                                                                    .text_xs()
+                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                    .text_color(rgb(theme::text_faint()))
+                                                                    .child(format!("BLOCKED — {n}")),
+                                                            )
+                                                            .children(self.blocked_users.iter().map(|u| {
                                                                 let pid = u.id.clone();
                                                                 div()
                                                                     .id(format!("blocked-{}", u.id))
@@ -13400,33 +14435,44 @@ impl RootView {
                                                                     .flex_row()
                                                                     .items_center()
                                                                     .gap_3()
-                                                                    .child(
-                                                                        div()
-                                                                            .size(px(36.0))
-                                                                            .flex_none()
-                                                                            .rounded_2xl()
-                                                                            .bg(rgb(parse_hex_color(&u.avatar_color)))
-                                                                            .overflow_hidden()
-                                                                            .flex()
-                                                                            .items_center()
-                                                                            .justify_center()
-                                                                            .text_xs()
-                                                                            .font_weight(FontWeight::BOLD)
-                                                                            .text_color(gpui::white())
-                                                                            .child(if let Some(url) = u.avatar_url.as_ref().filter(|au| !au.is_empty()) { gpui::img(format!("{}{}", self.base_url.trim_end_matches('/'), url)).size_full().into_any() } else { div().child(u.display_name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".to_string())).into_any() }),
-                                                                    )
+                                                                    .w_full()
+                                                                    .border_t_1()
+                                                                    .border_color(rgb(theme::bg_hover()))
+                                                                    .py(px(10.0))
+                                                                    .px_3()
+                                                                    .hover(|s| s.bg(rgb(theme::bg_hover())))
+                                                                    .child(avatar_plain(
+                                                                        u.avatar_url.as_ref().filter(|au| !au.is_empty()).map(|au| format!("{}{}", self.base_url.trim_end_matches('/'), au)),
+                                                                        &u.display_name,
+                                                                        parse_hex_color(&u.avatar_color),
+                                                                        32.0,
+                                                                    ))
                                                                     .child(
                                                                         div()
                                                                             .flex()
                                                                             .flex_col()
                                                                             .min_w_0()
                                                                             .flex_1()
-                                                                            .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text_body())).child(u.display_name.clone()))
-                                                                            .child(div().truncate().text_xs().text_color(rgb(theme::text_faint())).child(format!("@{}", u.username))),
+                                                                            .child(
+                                                                                div()
+                                                                                    .truncate()
+                                                                                    .text_sm()
+                                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                                    .text_color(rgb(theme::text_body()))
+                                                                                    .child(u.display_name.clone()),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .truncate()
+                                                                                    .text_xs()
+                                                                                .text_color(rgb(theme::text_faint()))
+                                                                                .child(format!("@{}", u.username)),
+                                                                            ),
                                                                     )
                                                                     .child(
                                                                         div()
                                                                             .id(format!("unblock-{pid}"))
+                                                                            .flex_none()
                                                                             .rounded_md()
                                                                             .px_3()
                                                                             .py_1()
@@ -13435,23 +14481,171 @@ impl RootView {
                                                                             .cursor_pointer()
                                                                             .bg(rgb(theme::bg_elevated()))
                                                                             .text_color(rgb(theme::text_body()))
+                                                                            .hover(|s| s.bg(rgb(theme::bg_hover())))
                                                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                                                 let pid = pid.clone();
                                                                                 this.run_social_action(cx, move |client| client.unblock_user(&pid));
                                                                             }))
                                                                             .child("Unblock"),
                                                                     )
-                                                            })
-                                                            .collect::<Vec<_>>(),
-                                                    ),
-                                            )
-                                        })
-                                        .when(self.friends.is_empty() && self.blocked_users.is_empty(), |s| {
-                                            s.child(
+                                                            }).collect::<Vec<_>>())
+                                                            .when(self.blocked_users.is_empty(), |sec| {
+                                                                sec.child(
+                                                                    div()
+                                                                        .flex()
+                                                                        .flex_col()
+                                                                        .items_center()
+                                                                        .gap_3()
+                                                                        .py_10()
+                                                                        .px_4()
+                                                                        .child(icon("users", 44.0, theme::text_faint()))
+                                                                        .child(
+                                                                            div()
+                                                                                .text_sm()
+                                                                                .text_color(rgb(theme::text_muted()))
+                                                                                .text_center()
+                                                                                .child("You haven't blocked anyone."),
+                                                                        ),
+                                                                )
+                                                            }),
+                                                    )
+                                                }),
+                                        )
+                                        .when(vw_logical_w >= 1024.0, |x| {
+                                            let voice_by_user: std::collections::HashMap<String, String> = self
+                                                .voice_participants
+                                                .iter()
+                                                .map(|p| {
+                                                    let ch_name = self
+                                                        .servers
+                                                        .iter()
+                                                        .flat_map(|srv| srv.channels.iter())
+                                                        .find(|c| c.id == p.channel_id)
+                                                        .map(|c| c.name.clone())
+                                                        .unwrap_or_else(|| "Voice".to_string());
+                                                    (p.user_id.clone(), ch_name)
+                                                })
+                                                .collect();
+                                            let active: Vec<&FriendEntryDto> = self
+                                                .friends
+                                                .iter()
+                                                .filter(|f| {
+                                                    f.status == "accepted"
+                                                        && (matches!(
+                                                            f.user.presence.as_str(),
+                                                            "online" | "idle" | "dnd"
+                                                        ) || voice_by_user.contains_key(&f.user.id))
+                                                })
+                                                .collect();
+                                            let has_cards = !active.is_empty();
+                                            x.child(
                                                 div()
-                                                    .text_sm()
-                                                    .text_color(rgb(theme::text_faint()))
-                                                    .child("No friends yet — add someone by username above."),
+                                                    .w(px(360.0))
+                                                    .flex_none()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .px_1()
+                                                            .text_sm()
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(rgb(theme::text_body()))
+                                                            .child("Active Now"),
+                                                    )
+                                                    .children(active.iter().map(|f| {
+                                                        let pid = f.user.id.clone();
+                                                        let pid_msg = pid.clone();
+                                                        let card_profile = f.user.clone();
+                                                        let voice_ch = voice_by_user.get(&f.user.id).cloned();
+                                                        div()
+                                                            .id(format!("activenow-{}", f.user.id))
+                                                            .flex()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .gap_3()
+                                                            .w_full()
+                                                            .rounded_lg()
+                                                            .border_1()
+                                                            .border_color(rgb(theme::bg_hover()))
+                                                            .bg(rgb(theme::bg_sidebar()))
+                                                            .p_4()
+                                                            .cursor_pointer()
+                                                            .hover(|s| s.bg(rgb(theme::bg_hover())))
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                this.open_dm_with_peer(pid_msg.clone(), cx);
+                                                            }))
+                                                            .on_mouse_down(gpui::MouseButton::Right, {
+                                                                let u2 = card_profile.clone();
+                                                                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                                    this.open_user_menu(u2.clone(), event.position, cx);
+                                                                })
+                                                            })
+                                                            .child(avatar_with_status(
+                                                                f.user.avatar_url.as_ref().filter(|u| !u.is_empty()).map(|u| format!("{}{}", self.base_url.trim_end_matches('/'), u)),
+                                                                &f.user.display_name,
+                                                                parse_hex_color(&f.user.avatar_color),
+                                                                32.0,
+                                                                theme::bg_sidebar(),
+                                                                &f.user.presence,
+                                                            ))
+                                                            .child(
+                                                                div()
+                                                                    .flex()
+                                                                    .flex_col()
+                                                                    .min_w_0()
+                                                                    .flex_1()
+                                                                    .child(
+                                                                        div()
+                                                                            .truncate()
+                                                                            .text_sm()
+                                                                            .text_color(rgb(theme::text_body()))
+                                                                            .child(f.user.display_name.clone()),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .truncate()
+                                                                            .text_xs()
+                                                                            .text_color(rgb(theme::text_faint()))
+                                                                            .child(match &voice_ch {
+                                                                                Some(ch) => format!("In voice · {ch}"),
+                                                                                None => presence_label(&f.user.presence).to_string(),
+                                                                            }),
+                                                                    ),
+                                                            )
+                                                            .when(voice_ch.is_some(), |card| {
+                                                                card.child(icon("volume-2", 20.0, theme::text_muted()))
+                                                            })
+                                                    }).collect::<Vec<_>>())
+                                                    .when(!has_cards, |col| {
+                                                        col.child(
+                                                            div()
+                                                                .rounded_lg()
+                                                                .border_1()
+                                                                .border_color(rgb(theme::bg_hover()))
+                                                                .bg(rgb(theme::bg_sidebar()))
+                                                                .p_4()
+                                                                .flex()
+                                                                .flex_col()
+                                                                .items_center()
+                                                                .gap_2()
+                                                                .child(
+                                                                    div()
+                                                                        .text_sm()
+                                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                                        .text_color(rgb(theme::text_body()))
+                                                                        .text_center()
+                                                                        .child("It's quiet for now"),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .text_xs()
+                                                                        .text_color(rgb(theme::text_muted()))
+                                                                        .text_center()
+                                                                        .child("When friends come online or jump into voice, they'll hang out here."),
+                                                                ),
+                                                        )
+                                                    }),
                                             )
                                         }),
                                 )
@@ -13555,6 +14749,146 @@ impl RootView {
                                         ),
                                 )
                             })
+                            .when(self.active_dm.is_some() && !friends_mgmt, |d| {
+                                let dm = self.active_dm.clone().unwrap();
+                                let peer = self
+                                    .dm_threads
+                                    .iter()
+                                    .find(|t| t.channel_id == dm.0)
+                                    .map(|t| t.peer.clone())
+                                    .or_else(|| {
+                                        self.friends
+                                            .iter()
+                                            .find(|f| f.user.id == dm.1)
+                                            .map(|f| f.user.clone())
+                                    });
+                                match peer {
+                                    Some(peer) => {
+                                        let is_friend = self
+                                            .friends
+                                            .iter()
+                                            .any(|f| f.user.id == peer.id && f.status == "accepted");
+                                        let pid = peer.id.clone();
+                                        let pid_block = pid.clone();
+                                        let username = peer.username.clone();
+                                        let pname = peer.display_name.clone();
+                                        d.child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_2()
+                                                .px_4()
+                                                .pt_4()
+                                                .pb_4()
+                                                .child(avatar_with_status(
+                                                    peer.avatar_url
+                                                        .as_ref()
+                                                        .filter(|u| !u.is_empty())
+                                                        .map(|u| {
+                                                            format!(
+                                                                "{}{}",
+                                                                self.base_url.trim_end_matches('/'),
+                                                                u
+                                                            )
+                                                        }),
+                                                    &peer.display_name,
+                                                    parse_hex_color(&peer.avatar_color),
+                                                    48.0,
+                                                    theme::bg_main(),
+                                                    &peer.presence,
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(22.0))
+                                                        .line_height(px(26.0))
+                                                        .font_weight(FontWeight::BOLD)
+                                                        .text_color(rgb(theme::text_primary()))
+                                                        .child(pname.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_sm()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(rgb(theme::text_muted()))
+                                                        .child(format!("@{username}")),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_base()
+                                                        .text_color(rgb(theme::text_muted()))
+                                                        .child("Direct message"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .gap_4()
+                                                        .mt_2()
+                                                        .when(is_friend, |row| {
+                                                            row.child(
+                                                                div()
+                                                                    .id("hero-delete-friend")
+                                                                    .rounded(px(4.0))
+                                                                    .px_3()
+                                                                    .py(px(2.0))
+                                                                    .text_sm()
+                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                    .cursor_pointer()
+                                                                    .bg(rgb(theme::bg_elevated()))
+                                                                    .text_color(rgb(theme::text_body()))
+                                                                    .hover(|s| s.bg(rgb(theme::bg_hover())))
+                                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                                        let pid = pid.clone();
+                                                                        this.run_social_action(cx, move |client| client.remove_friend(&pid));
+                                                                    }))
+                                                                    .child("Delete Friend"),
+                                                            )
+                                                        })
+                                                        .when(!is_friend, |row| {
+                                                            row.child(
+                                                                div()
+                                                                    .id("hero-add-friend")
+                                                                    .rounded(px(4.0))
+                                                                    .px_3()
+                                                                    .py(px(2.0))
+                                                                    .text_sm()
+                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                    .cursor_pointer()
+                                                                    .bg(rgb(theme::accent()))
+                                                                    .text_color(gpui::white())
+                                                                    .hover(|s| s.bg(rgb(theme::accent_hover())))
+                                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                                        let username = username.clone();
+                                                                        this.run_social_action(cx, move |client| client.send_friend_request(&username));
+                                                                    }))
+                                                                    .child("Add Friend"),
+                                                            )
+                                                        })
+                                                        .child(
+                                                            div()
+                                                                .id("hero-block")
+                                                                .rounded(px(4.0))
+                                                                .px_3()
+                                                                .py(px(2.0))
+                                                                .text_sm()
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .cursor_pointer()
+                                                                .bg(rgb(theme::bg_elevated()))
+                                                                .text_color(rgb(theme::red()))
+                                                                .hover(|s| s.bg(rgb(theme::bg_hover())))
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    let pid_block = pid_block.clone();
+                                                                    this.run_social_action(cx, move |client| client.block_user(&pid_block));
+                                                                }))
+                                                                .child("Block"),
+                                                        ),
+                                                ),
+                                        )
+                                    }
+                                    None => d,
+                                }
+                            })
                             .when(!friends_mgmt, |d| {
                                 d.children(self.messages.iter().enumerate().flat_map(|(ix, m)| {
                                 let date_changed = ix == 0
@@ -13653,6 +14987,13 @@ impl RootView {
                                     .gap_3()
                                     .when(!grouped && ix > 0, |d| d.mt_4())
                                     .hover(|s| s.bg(rgb(theme::bg_hover())))
+                                    .on_mouse_down(gpui::MouseButton::Right, {
+                                        let msg_c = m.clone();
+                                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                            this.message_menu = Some((msg_c.clone(), event.position));
+                                            cx.notify();
+                                        })
+                                    })
                                     .when(is_own, |d| {
                                         d.on_mouse_down(
                                             gpui::MouseButton::Left,
@@ -13703,6 +15044,7 @@ impl RootView {
                                                 .on_mouse_down(gpui::MouseButton::Right, {
                                                     let u2 = maid.clone();
                                                     cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                        cx.stop_propagation();
                                                         this.open_user_menu(u2.clone(), event.position, cx);
                                                     })
                                                 })
@@ -13781,6 +15123,7 @@ impl RootView {
                                                                 .on_mouse_down(gpui::MouseButton::Right, {
                                                                     let u2 = maid_name.clone();
                                                                     cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                                        cx.stop_propagation();
                                                                         this.open_user_menu(u2.clone(), event.position, cx);
                                                                     })
                                                                 })
@@ -13840,6 +15183,7 @@ impl RootView {
                                                     .flex()
                                                     .flex_col()
                                                     .gap_1()
+                                                    .max_w(px(780.0))
                                                     .children(
                                                         parse_markdown(&m.content)
                                                             .into_iter()
@@ -14220,7 +15564,7 @@ impl RootView {
                         div()
                             .flex_none()
                             .border_t_1()
-                            .border_color(rgb(theme::bg_hover()))
+                            .border_color(theme::divider())
                             .child(
                                 div()
                                     .h(px(20.0))
@@ -14294,7 +15638,7 @@ impl RootView {
                             })
                             .child(
                                 div()
-                                    .px_4()
+                                    .px_6()
                                     .py_3()
                                     .when(locked_for_me && !friends_mgmt, |d| {
                                         d.child(
@@ -14337,9 +15681,9 @@ impl RootView {
                                                 .flex_col()
                                                 .gap_1()
                                                 .rounded_xl()
-                                                .bg(rgb(theme::bg_elevated()))
+                                                .bg(theme::raised_background())
                                                 .border_1()
-                                                .border_color(rgb(theme::bg_hover()))
+                                                .border_color(theme::surface_edge())
                                                 .when(self.file_drag_over, |d| {
                                                     d.border_color(rgb(theme::accent()))
                                                 })
@@ -14572,8 +15916,30 @@ impl RootView {
                             ),
                     )
             )
+                    .when_some(dm_peer.as_ref().filter(|_| show_dm_profile), |workspace, peer| {
+                        let user = peer.clone();
+                        workspace.child(
+                            div().id("dm-profile-sidebar").w(dm_panel_width).h_full()
+                                .flex_none().flex().flex_col().border_l_1().border_color(theme::divider())
+                                .bg(theme::pane_background(theme::bg_sidebar()))
+                                .child(div().h(px(theme::HEADER_H)).flex_none().flex().items_center()
+                                    .px_3().gap_2().border_b_1().border_color(theme::divider())
+                                    .child(div().flex_1().text_sm().font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(theme::text_primary())).child("Profile"))
+                                    .child(rounded_icon_btn("dm-profile-close", "x", theme::text_muted(), 26.0, 14.0)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.show_dm_profile = false;
+                                            cx.notify();
+                                        }))))
+                                .child(div().id("dm-profile-scroll").h((viewport_h - px(theme::HEADER_H)).max(px(0.0)))
+                                    .overflow_y_scroll().p_3().flex().flex_col().gap_3()
+                                    .child(self.profile_card(peer))
+                                    .child(crate::components::buttons::primary_btn("dm-full-profile", "View full profile")
+                                        .on_click(cx.listener(move |this, _, _, cx| this.open_profile(user.clone(), cx)))))
+                        )
+                    })
                     .when(
-                        self.show_members && !self.show_friends && active_server.is_some(),
+                        show_member_panel,
                         |d| {
                             d.child(
                                 div()
@@ -14583,9 +15949,9 @@ impl RootView {
                                     .h_full()
                                     .flex()
                                     .flex_col()
-                                    .bg(rgb(theme::bg_sidebar()))
+                                    .bg(theme::pane_background(theme::bg_sidebar()))
                                     .border_l_1()
-                                    .border_color(rgb(theme::bg_hover()))
+                                    .border_color(theme::divider())
                                     .child(
                                         div()
                                             .flex()
@@ -14593,9 +15959,10 @@ impl RootView {
                                             .items_center()
                                             .gap_2()
                                             .px_3()
-                                            .py_2()
+                                            .h(px(theme::HEADER_H))
+                                            .flex_none()
                                             .border_b_1()
-                                            .border_color(rgb(theme::bg_hover()))
+                                            .border_color(theme::divider())
                                             .child(
                                                 div()
                                                     .text_xs()
@@ -14897,6 +16264,14 @@ impl gpui::Render for RootView {
         } else {
             base_title
         };
+        #[cfg(windows)]
+        {
+            let color = theme::bg_rail();
+            if self.caption_color != Some(color) {
+                theme::apply_window_chrome(window, color);
+                self.caption_color = Some(color);
+            }
+        }
         if desired_title != self.window_title_cache {
             window.set_window_title(&desired_title);
             self.window_title_cache = desired_title;
@@ -14918,6 +16293,16 @@ impl gpui::Render for RootView {
                     }
                     return;
                 }
+                if key == "escape" && (this.input_devices_open || this.output_devices_open) {
+                    this.input_devices_open = false;
+                    this.output_devices_open = false;
+                    cx.notify();
+                    return;
+                }
+                if key == "escape" && (this.channel_menu.take().is_some() || this.server_menu.take().is_some()) {
+                    cx.notify();
+                    return;
+                }
                 if key == "escape" && this.context_menu.is_some() {
                     this.context_menu = None;
                     cx.notify();
@@ -14936,6 +16321,16 @@ impl gpui::Render for RootView {
                     if this.modal != Modal::Search {
                         this.open_search(window, cx);
                     }
+                    return;
+                }
+                if key == "escape" && this.message_menu.is_some() {
+                    this.message_menu = None;
+                    cx.notify();
+                    return;
+                }
+                if key == "escape" && this.dm_create_open {
+                    this.dm_create_open = false;
+                    cx.notify();
                     return;
                 }
                 if key == "escape" && this.modal != Modal::None && this.modal != Modal::QuickSwitch {
@@ -15024,6 +16419,11 @@ impl gpui::Render for RootView {
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     let mut changed = false;
+                    if this.vad_dragging {
+                        this.vad_dragging = false;
+                        this.persist_local_settings();
+                        changed = true;
+                    }
                     if this.drag_over_channel.is_some() {
                         this.drag_over_channel = None;
                         changed = true;
@@ -15049,8 +16449,13 @@ impl gpui::Render for RootView {
                 self.screen == Screen::Workspace && self.modal != Modal::None,
                 |d| d.child(self.render_modal(cx, window)),
             )
+            .when(self.server_menu.is_some(), |d| d.child(self.render_server_menu(cx, window)))
+            .when(self.channel_menu.is_some(), |d| d.child(self.render_channel_menu(cx, window)))
             .when(self.context_menu.is_some(), |d| {
                 d.child(self.render_user_menu(cx, window))
+            })
+            .when(self.message_menu.is_some(), |d| {
+                d.child(self.render_message_menu(cx, window))
             })
             .when(
                 self.incoming_call.is_some() || self.outgoing_call.is_some(),

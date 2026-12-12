@@ -17,6 +17,11 @@ export interface ThemeDef {
 
 export const THEMES: ThemeDef[] = [
   {
+    id: 'liquid-glass',
+    name: 'Glacier',
+    swatch: { rail: '#101629', sidebar: '#151e33', main: '#131b2e', accent: '#485ad0', horn: '#afc8ff' }
+  },
+  {
     id: 'slate',
     name: 'Classic Slate',
     swatch: { rail: '#1e1f22', sidebar: '#2b2d31', main: '#313338', accent: '#5865f2', horn: '#fee75c' }
@@ -59,7 +64,7 @@ export const THEMES: ThemeDef[] = [
 ];
 
 const STORAGE_KEY = 'unicorn-theme';
-export const DEFAULT_THEME = 'slate';
+export const DEFAULT_THEME = 'liquid-glass';
 
 export function getStoredTheme(): string {
   try {

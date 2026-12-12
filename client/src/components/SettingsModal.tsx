@@ -20,7 +20,6 @@ export function SettingsModal() {
     audioPrefs,
     streamDefaults,
     iceSettings,
-    micLevel,
     serverNetworkInfo,
     hostSecurity,
     setActiveModal,
@@ -299,6 +298,7 @@ export function SettingsModal() {
                       Input Device (Microphone)
                     </label>
                     <select
+                      aria-label="Input device (microphone)"
                       value={audioPrefs.inputDeviceId}
                       onChange={(e) => updateAudioPrefs({ inputDeviceId: e.target.value })}
                       className="w-full rounded-lg bg-[var(--nx-bg-rail)] px-3 py-2 text-sm text-white outline-none ring-1 ring-white/10"
@@ -316,6 +316,7 @@ export function SettingsModal() {
                       Output Device (Headset / Speakers)
                     </label>
                     <select
+                      aria-label="Output device (speakers)"
                       value={audioPrefs.outputDeviceId}
                       onChange={(e) => updateAudioPrefs({ outputDeviceId: e.target.value })}
                       className="w-full rounded-lg bg-[var(--nx-bg-rail)] px-3 py-2 text-sm text-white outline-none ring-1 ring-white/10"
@@ -362,26 +363,29 @@ export function SettingsModal() {
                         <span>Noise Gate Threshold</span>
                         <span>{audioPrefs.vadThreshold}%</span>
                       </div>
-                      <div className="relative h-3 w-full overflow-hidden rounded-full bg-[var(--nx-bg-rail)]">
-                        <div
-                          className="h-full bg-[var(--nx-green)] transition-all duration-75"
-                          style={{ width: `${micLevel}%` }}
-                        />
-                        <div
-                          className="absolute top-0 bottom-0 w-0.5 bg-[var(--nx-amber)]"
-                          style={{ left: `${audioPrefs.vadThreshold}%` }}
-                        />
-                      </div>
                       <input
                         type="range"
+                        aria-label="Noise gate threshold"
                         min={2}
                         max={60}
+                        step={1}
                         value={audioPrefs.vadThreshold}
                         onChange={(e) =>
                           updateAudioPrefs({ vadThreshold: Number(e.target.value) })
                         }
                         className="w-full accent-[var(--nx-accent)]"
                       />
+                      <div className="flex items-center gap-2 text-xs text-[var(--nx-text-muted)]">
+                        <button type="button" aria-label="Decrease noise gate threshold"
+                          className="rounded-md bg-[var(--nx-bg-input)] px-3 py-1.5 hover:bg-[var(--nx-bg-hover)]"
+                          disabled={audioPrefs.vadThreshold <= 2}
+                          onClick={() => updateAudioPrefs({ vadThreshold: Math.max(2, audioPrefs.vadThreshold - 1) })}>−</button>
+                        <span className="flex-1">Lower values pick up quieter sounds.</span>
+                        <button type="button" aria-label="Increase noise gate threshold"
+                          className="rounded-md bg-[var(--nx-bg-input)] px-3 py-1.5 hover:bg-[var(--nx-bg-hover)]"
+                          disabled={audioPrefs.vadThreshold >= 60}
+                          onClick={() => updateAudioPrefs({ vadThreshold: Math.min(60, audioPrefs.vadThreshold + 1) })}>+</button>
+                      </div>
                     </div>
                   )}
                 </div>

@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState, type MouseEvent } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ChevronDown,
   Hash,
@@ -17,7 +18,8 @@ import {
   Users,
   Video,
   VideoOff,
-  Volume2
+  Volume2,
+  X
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
@@ -92,12 +94,91 @@ export function ChannelSidebar() {
   const [dragOverChannelId, setDragOverChannelId] = useState<string | null>(null);
   const [confirmDeleteCategoryId, setConfirmDeleteCategoryId] = useState<string | null>(null);
 
+  const [menu, setMenu] = useState<{ x: number; y: number; channel?: Channel } | null>(null);
+  const canManageChannels = Boolean(permInput && user && hasPermission(permInput, user.id, PERMISSIONS.MANAGE_CHANNELS));
+
+  useEffect(() => { setMenu(null); }, [activeServerId, viewMode]);
+  useEffect(() => {
+    if (!menu) return;
+    const close = (event: KeyboardEvent) => { if (event.key === 'Escape') setMenu(null); };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, [menu]);
+
+  function openServerMenu(event: MouseEvent, channel?: Channel) {
+    if (channel && !canManageChannels) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const bounds = event.currentTarget.getBoundingClientRect();
+    setMenu({
+      x: event.clientX || bounds.left,
+      y: event.clientY || bounds.bottom,
+      channel
+    });
+  }
+
+  function deleteControl(channel: Channel) {
+    return isServerOwner && (
+      <button type="button" aria-label={'Delete ' + channel.name} title="Delete channel"
+        onClick={() => openChannelSettings(channel.id, true)}
+        className="shrink-0 rounded p-1 text-[var(--nx-text-faint)] hover:text-[var(--nx-red-bright)]">
+        <X className="h-3.5 w-3.5" />
+      </button>
+    );
+  }
+
+  async function toggleChannelLock(channel: Channel) {
+    try {
+      await api.updateChannel(channel.id, { isLocked: !channel.isLocked });
+      await refreshWorkspace();
+      showToast(channel.isLocked ? 'Channel unlocked' : 'Channel locked');
+    } catch (error) {
+      showToast((error as Error).message, 'error');
+    }
+  }
+
+  function menuAction(label: string, action: () => void) {
+    return <button type="button"
+      className="w-full rounded-md px-3 py-2 text-left text-sm text-[var(--nx-text-body)] hover:bg-[var(--nx-bg-hover)]"
+      onClick={() => { setMenu(null); action(); }}>{label}</button>;
+  }
+
+  function renderMenu() {
+    if (!menu || !currentServer) return null;
+    const channel = menu.channel;
+    return createPortal(
+      <div className="fixed inset-0 z-40" onClick={() => setMenu(null)}
+        onContextMenu={(event) => { event.preventDefault(); setMenu(null); }}>
+        <div className="nx-glass nx-toast-in absolute w-56 rounded-xl border p-1.5 shadow-xl"
+          aria-label={channel ? 'Channel actions' : 'Server actions'}
+          onClick={(event) => event.stopPropagation()}
+          style={{ left: Math.max(8, Math.min(menu.x, window.innerWidth - 232)), top: Math.max(8, Math.min(menu.y, window.innerHeight - 200)) }}>
+          <div className="truncate px-3 py-1 text-xs text-[var(--nx-text-muted)]">{channel?.name ?? currentServer.server.name}</div>
+          {channel ? <>
+            {menuAction('Edit channel', () => openChannelSettings(channel.id))}
+            {menuAction(channel.isLocked ? 'Unlock channel' : 'Lock channel', () => void toggleChannelLock(channel))}
+          </> : <>
+            {currentServer.server.inviteCode && menuAction('Copy invite code', () => {
+              if (!navigator.clipboard) { setActiveModal('invite'); return; }
+              void navigator.clipboard.writeText(currentServer.server.inviteCode)
+                .then(() => showToast('Invite code copied'))
+                .catch(() => setActiveModal('invite'));
+            })}
+            {canManageServer && menuAction('Roles & permissions', () => setActiveModal('serverSettings', 'members'))}
+            {canManageServer && menuAction('Server settings', () => setActiveModal('serverSettings'))}
+            {canManageChannels && menuAction('Create channel', () => openCreateChannel())}
+          </>}
+        </div>
+      </div>, document.body
+    );
+  }
+
   function renderTextChannel(ch: Channel) {
     const isActive = activeTextChannelId === ch.id && !showVoiceStage;
     const unread = unreadChannels[ch.id] ?? 0;
     const mentions = mentionCounts[ch.id] ?? 0;
     return (
-      <div key={ch.id} className="group flex items-center gap-0.5">
+      <div key={ch.id} className="group flex items-center gap-0.5" onContextMenu={(event) => openServerMenu(event, ch)}>
         <button
           type="button"
           onClick={() => void selectChannel(ch.id)}
@@ -127,16 +208,7 @@ export function ChannelSidebar() {
             </span>
           )}
         </button>
-        {isServerOwner && (
-          <button
-            type="button"
-            onClick={() => openChannelSettings(ch.id)}
-            title="Channel Settings"
-            className="shrink-0 rounded p-1 text-[var(--nx-text-faint)] opacity-0 group-hover:opacity-100 hover:text-white cursor-pointer"
-          >
-            <Settings className="h-3.5 w-3.5" />
-          </button>
-        )}
+        {deleteControl(ch)}
       </div>
     );
   }
@@ -169,7 +241,7 @@ export function ChannelSidebar() {
           }
         }}
       >
-        <div className="group flex items-center gap-0.5">
+        <div className="group flex items-center gap-0.5" onContextMenu={(event) => openServerMenu(event, ch)}>
           <button
             type="button"
             onClick={() => void joinVoiceChannel(ch)}
@@ -199,16 +271,7 @@ export function ChannelSidebar() {
               <span className="text-[11px] text-[var(--nx-text-faint)]">{participants.length}</span>
             )}
           </button>
-          {isServerOwner && (
-            <button
-              type="button"
-              onClick={() => openChannelSettings(ch.id)}
-              title="Channel Settings"
-              className="shrink-0 rounded p-1 text-[var(--nx-text-faint)] opacity-0 group-hover:opacity-100 hover:text-white cursor-pointer"
-            >
-              <Settings className="h-3.5 w-3.5" />
-            </button>
-          )}
+          {deleteControl(ch)}
         </div>
 
         {participants.length > 0 && (
@@ -274,39 +337,25 @@ export function ChannelSidebar() {
   }
 
   return (
-    <aside className="flex h-full w-60 shrink-0 flex-col bg-[var(--nx-bg-sidebar)] select-none">
+    <aside className="nx-pane flex h-full w-36 shrink-0 flex-col border-r select-none sm:w-60">
+      {renderMenu()}
       {/* Header */}
       {viewMode === 'server' && currentServer ? (
-        <div className="flex h-12 shrink-0 items-center justify-between border-b border-[var(--nx-bg-deep)] px-4">
-          <h2 className="truncate text-[15px] font-bold text-white">
-            {currentServer.server.name}
-          </h2>
+        <div onContextMenu={(event) => openServerMenu(event)} className="nx-pane flex h-12 shrink-0 items-center justify-between border-b px-3">
+          <button type="button" title="Server actions" aria-haspopup="true"
+            onClick={(event) => openServerMenu(event)}
+            className="flex min-w-0 items-center gap-1 rounded text-left text-[15px] font-bold text-white">
+            <span className="truncate">{currentServer.server.name}</span>
+            <ChevronDown aria-hidden className="h-3.5 w-3.5 shrink-0 text-[var(--nx-text-muted)]" />
+          </button>
           <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={() => setActiveModal('invite')}
-              title="Invite Friends"
+              title="Invite people" aria-label="Invite people"
               className="rounded p-1 text-[var(--nx-text-muted)] hover:bg-white/10 hover:text-white cursor-pointer"
             >
               <UserPlus className="h-4 w-4" />
-            </button>
-            {canManageServer && (
-              <button
-                type="button"
-                onClick={() => setActiveModal('serverSettings')}
-                title="Server Settings — Roles & Permissions"
-                className="rounded p-1 text-[var(--nx-text-muted)] hover:bg-white/10 hover:text-white cursor-pointer"
-              >
-                <Settings className="h-4 w-4" />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => openCreateChannel()}
-              title="Create Channel"
-              className="rounded p-1 text-[var(--nx-text-muted)] hover:bg-white/10 hover:text-white cursor-pointer"
-            >
-              <Plus className="h-4 w-4" />
             </button>
           </div>
         </div>

@@ -55,6 +55,8 @@ function loadVolumeMap(key: string): Record<string, number> {
   }
 }
 
+export type ServerSettingsTab = 'overview' | 'channels' | 'members' | 'invites' | 'danger';
+
 export type ActiveModal =
   | null
   | 'goLive'
@@ -97,6 +99,9 @@ interface AppState {
   activeTextChannelId: string | null;
   showVoiceStage: boolean;
   showMemberList: boolean;
+  showDmProfile: boolean;
+  serverSettingsTab: ServerSettingsTab;
+  confirmChannelDeleteOnOpen: boolean;
 
   servers: ServerDetail[];
   friends: FriendEntry[];
@@ -159,8 +164,10 @@ interface AppState {
   selectChannel: (channelId: string) => Promise<void>;
   setShowVoiceStage: (show: boolean) => void;
   toggleMemberList: () => void;
-  setActiveModal: (modal: ActiveModal) => void;
-  openChannelSettings: (channelId: string) => void;
+  setActiveModal: (modal: ActiveModal, tab?: ServerSettingsTab) => void;
+  toggleDmProfile: () => void;
+  setServerSettingsTab: (tab: ServerSettingsTab) => void;
+  openChannelSettings: (channelId: string, confirmDelete?: boolean) => void;
   openCreateChannel: (categoryId?: string | null) => void;
   openUserProfile: (userId: string) => void;
   closeUserProfile: () => void;
@@ -742,6 +749,9 @@ export const useAppStore = create<AppState>((set, get) => {
     activeTextChannelId: null,
     showVoiceStage: false,
     showMemberList: true,
+    showDmProfile: typeof window !== 'undefined' && window.matchMedia('(min-width: 768px)').matches,
+    serverSettingsTab: 'overview',
+    confirmChannelDeleteOnOpen: false,
 
     servers: [],
     friends: [],
@@ -978,9 +988,11 @@ export const useAppStore = create<AppState>((set, get) => {
 
     setShowVoiceStage: (show) => set({ showVoiceStage: show }),
     toggleMemberList: () => set((s) => ({ showMemberList: !s.showMemberList })),
-    setActiveModal: (modal) => set({ activeModal: modal }),
-    openChannelSettings: (channelId) =>
-      set({ channelSettingsId: channelId, activeModal: 'channelSettings' }),
+    setActiveModal: (modal, tab = 'overview') => set({ activeModal: modal, serverSettingsTab: tab }),
+    toggleDmProfile: () => set((state) => ({ showDmProfile: !state.showDmProfile })),
+    setServerSettingsTab: (tab) => set({ serverSettingsTab: tab }),
+    openChannelSettings: (channelId, confirmDelete = false) =>
+      set({ channelSettingsId: channelId, confirmChannelDeleteOnOpen: confirmDelete, activeModal: 'channelSettings' }),
     openCreateChannel: (categoryId) =>
       set({ createChannelCategoryId: categoryId ?? null, activeModal: 'createChannel' }),
     openUserProfile: (userId) => set({ profileUserId: userId }),

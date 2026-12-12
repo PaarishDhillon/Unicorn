@@ -301,9 +301,9 @@ export function VoiceStage() {
   }
 
   return (
-    <div className="flex h-full flex-1 flex-col bg-[#1a1b1e]">
+    <div className="flex h-full min-w-0 flex-1 flex-col">
       {/* Header */}
-      <header className="flex h-12 shrink-0 items-center justify-between border-b border-white/10 bg-[var(--nx-bg-sidebar)] px-4">
+      <header className="flex h-12 shrink-0 items-center justify-between nx-pane border-b px-4">
         <div className="flex items-center gap-2.5">
           <Radio className="h-4 w-4 text-[var(--nx-green)]" />
           <span className="font-bold text-white">{voiceChannelName ?? 'Voice Channel'}</span>

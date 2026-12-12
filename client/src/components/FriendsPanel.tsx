@@ -119,7 +119,7 @@ export function FriendsPanel() {
   const list = tab === 'online' ? online : tab === 'all' ? accepted : pending;
 
   return (
-    <div className="flex h-full flex-1 flex-col bg-[var(--nx-bg-main)]">
+    <div className="flex h-full min-w-0 flex-1 flex-col">
       <header className="flex h-12 shrink-0 items-center gap-4 border-b border-[var(--nx-bg-deep)] px-5">
         <div className="flex items-center gap-2 font-bold text-white">
           <Users className="h-5 w-5 text-[var(--nx-text-faint)]" />

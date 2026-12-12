@@ -4,6 +4,7 @@ import { audioEngine } from './webrtc/audioEngine';
 import { ServerConnectScreen } from './components/ServerConnectScreen';
 import { ServerRail } from './components/ServerRail';
 import { ChannelSidebar } from './components/ChannelSidebar';
+import { DmProfileSidebar } from './components/ProfileCard';
 import { ChatArea } from './components/ChatArea';
 import { VoiceStage } from './components/VoiceStage';
 import { FriendsPanel } from './components/FriendsPanel';
@@ -99,6 +100,10 @@ export function App() {
     };
   }, [toggleMute]);
 
+  const dmProfile = useAppStore((state) => state.viewMode === 'home' && state.showDmProfile
+    ? state.dmThreads.find((thread) => thread.channelId === state.activeTextChannelId)?.peer
+    : undefined);
+
   if (initializing) {
     return (
       <div className="flex h-full w-full items-center justify-center bg-[var(--nx-bg-rail)] text-sm text-[var(--nx-text-faint)]">
@@ -112,7 +117,7 @@ export function App() {
   }
 
   return (
-    <div className="flex h-full w-full flex-col bg-[var(--nx-bg-rail)] text-[var(--nx-text-body)]">
+    <div className="nx-workspace flex h-full w-full flex-col text-[var(--nx-text-body)]">
       {isElectron && (
         <div className="app-drag-region flex h-8 shrink-0 items-center justify-between border-b border-black/30 bg-[var(--nx-bg-rail)] px-4 text-xs font-medium text-[var(--nx-text-faint)]">
           <div className="flex items-center gap-2">
@@ -132,7 +137,7 @@ export function App() {
         <ServerRail />
         <ChannelSidebar />
 
-        <main className="flex min-w-0 flex-1 overflow-hidden">
+        <main className="relative flex min-w-0 flex-1 overflow-hidden">
           {showVoiceStage && voiceChannelId ? (
             <VoiceStage />
           ) : viewMode === 'home' && !activeTextChannelId ? (
@@ -141,6 +146,7 @@ export function App() {
             <ChatArea />
           )}
 
+          {dmProfile && !showVoiceStage && <DmProfileSidebar profile={dmProfile} />}
           {viewMode === 'server' && showMemberList && !showVoiceStage && <MemberList />}
         </main>
       </div>

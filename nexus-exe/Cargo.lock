@@ -6985,6 +6985,7 @@ dependencies = [
  "nnnoiseless",
  "nokhwa",
  "opus",
+ "raw-window-handle",
  "reqwest",
  "ringbuf",
  "rtc",

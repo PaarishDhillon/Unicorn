@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { MonitorPlay, Server, Wifi, Sparkles, CheckCircle2, AlertCircle } from 'lucide-react';
+import { CheckCircle2, AlertCircle } from 'lucide-react';
+import unicornMark from '../../../nexus-exe/assets/icons/horn.svg?url';
 import { api } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
 
@@ -134,45 +135,23 @@ export function ServerConnectScreen() {
   }
 
   return (
-    <div className="flex h-full w-full flex-col bg-[var(--nx-bg-rail)] text-[var(--nx-text-body)]">
+    <div className="nx-workspace flex h-full w-full flex-col text-[var(--nx-text-body)]">
       {isElectron && (
         <div className="app-drag-region flex h-8 shrink-0 items-center justify-between bg-[var(--nx-bg-deep)] px-4 text-xs font-medium text-[var(--nx-text-faint)]">
           <span>Unicorn Desktop</span>
         </div>
       )}
 
-      <div className="flex flex-1 items-center justify-center overflow-y-auto p-4">
-        <div className="grid w-full max-w-4xl grid-cols-1 overflow-hidden rounded-2xl border border-white/10 bg-[var(--nx-bg-sidebar)] shadow-2xl md:grid-cols-5">
-          {/* Left Hero Column */}
-          <div className="flex flex-col justify-between bg-gradient-to-br from-[var(--nx-accent)] via-[var(--nx-accent-hover)] to-[#2c3284] p-7 text-white md:col-span-2">
-            <div>
-              <div className="mb-4 inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold backdrop-blur">
-                <Sparkles className="h-3.5 w-3.5" />
-                100% Free • Local GPU • Zero Bloat
-              </div>
-              <h1 className="text-2xl font-bold tracking-tight">Unicorn</h1>
-              <p className="mt-2 text-sm text-white/85 leading-relaxed">
-                Stream your games &amp; desktop to friends at{' '}
-                <span className="font-semibold text-white">Native Source Quality</span> at a smooth{' '}
-                <span className="font-semibold text-white">60 FPS</span> — powered directly by your
-                PC and P2P WebRTC.
-              </p>
+      <div className="flex min-h-0 flex-1 items-start justify-center overflow-y-auto p-4 sm:items-center">
+        <div className="nx-glass grid w-full max-w-4xl grid-cols-1 overflow-hidden rounded-2xl border shadow-2xl md:grid-cols-5">
+          <div className="nx-pane flex flex-col justify-center gap-4 border-b p-7 md:col-span-2 md:border-b-0 md:border-r">
+            <div className="nx-glass flex h-14 w-14 items-center justify-center rounded-xl border text-[var(--nx-horn)]">
+              <span aria-hidden className="h-8 w-8 bg-current" style={{ mask: 'url(' + unicornMark + ') center / contain no-repeat' }} />
             </div>
-
-            <div className="mt-6 space-y-3 text-xs text-white/90">
-              <div className="flex items-start gap-2.5">
-                <MonitorPlay className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>Unthrottled up to 50 Mbps bitrate, stereo system audio &amp; telemetry HUD</span>
-              </div>
-              <div className="flex items-start gap-2.5">
-                <Wifi className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>Self-host on LAN, Tailscale, or port-forward with no cloud paywalls</span>
-              </div>
-              <div className="flex items-start gap-2.5">
-                <Server className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>Full voice channels, DMs, rich chat &amp; 1-on-1 calls — no quests or shop</span>
-              </div>
-            </div>
+            <h1 className="text-3xl font-bold tracking-tight text-white">Unicorn</h1>
+            <p className="text-sm leading-relaxed text-[var(--nx-text-muted)]">
+              Voice, chat, and streaming on your own server.
+            </p>
           </div>
 
           {/* Right Form Column */}

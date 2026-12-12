@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Compass, MessageSquare, Plus } from 'lucide-react';
+import { Compass, Plus } from 'lucide-react';
+import unicornMark from '../../../nexus-exe/assets/icons/horn.svg?url';
 import { useAppStore } from '../store/useAppStore';
 
 export function ServerRail() {
@@ -31,7 +32,7 @@ export function ServerRail() {
   });
 
   return (
-    <nav className="flex h-full w-[72px] shrink-0 flex-col items-center gap-2 bg-[var(--nx-bg-rail)] py-3 select-none overflow-y-auto">
+    <nav className="flex h-full w-[72px] shrink-0 flex-col items-center gap-2 nx-pane border-r py-3 select-none overflow-y-auto">
       {/* Home / DMs button */}
       <div className="relative flex w-full items-center justify-center">
         {viewMode === 'home' && (
@@ -48,7 +49,7 @@ export function ServerRail() {
               : 'rounded-[24px] bg-[var(--nx-bg-main)] text-[var(--nx-text-body)] hover:rounded-2xl hover:bg-[var(--nx-accent)] hover:text-white'
           }`}
         >
-          <MessageSquare className="h-5 w-5" />
+          <span aria-hidden className="h-6 w-6 bg-current" style={{ mask: 'url(' + unicornMark + ') center / contain no-repeat' }} />
           {incomingCount > 0 && (
             <span className="absolute -bottom-1 -right-1 flex h-5 min-w-5 items-center justify-center rounded-full border-2 border-[var(--nx-bg-rail)] bg-[var(--nx-red)] px-1 text-[10px] font-bold text-white">
               {incomingCount}
@@ -84,7 +85,7 @@ export function ServerRail() {
               onClick={() => selectServer(server.id)}
               aria-label={server.name}
               {...tipHandlers(server.name)}
-              style={{ backgroundColor: isActive ? server.iconColor : undefined }}
+              style={{ backgroundColor: isActive ? 'var(--nx-accent)' : 'color-mix(in srgb, ' + server.iconColor + ' 45%, var(--nx-bg-rail))' }}
               className={`relative flex h-12 w-12 items-center justify-center text-sm font-bold text-white transition-all cursor-pointer ${
                 isActive
                   ? 'rounded-2xl shadow-lg'

@@ -94,7 +94,7 @@ function renderInlineMarkdown(text: string): ReactNode[] {
 function RichMessageContent({ content }: { content: string }) {
   const segments = content.split(/(```[\s\S]*?```)/g);
   return (
-    <div className="space-y-1.5 text-[15px] leading-relaxed text-[var(--nx-text-body)] break-words">
+    <div className="max-w-[78ch] space-y-1.5 text-[15px] leading-relaxed text-[var(--nx-text-body)] break-words">
       {segments.map((seg, i) => {
         if (seg.startsWith('```') && seg.endsWith('```')) {
           const inner = seg.slice(3, -3).replace(/^[a-zA-Z0-9_-]+\n/, '');
@@ -139,6 +139,8 @@ export function ChatArea() {
     togglePin,
     emitTyping,
     toggleMemberList,
+    showDmProfile,
+    toggleDmProfile,
     setShowVoiceStage,
     startDirectCall,
     openUserContextMenu,
@@ -417,7 +419,7 @@ export function ChatArea() {
 
   return (
     <div
-      className="relative flex h-full flex-1 flex-col bg-[var(--nx-bg-main)] min-w-0"
+      className="relative flex h-full min-w-0 flex-1 flex-col"
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
@@ -425,7 +427,7 @@ export function ChatArea() {
       }}
     >
       {/* Header */}
-      <header className="flex h-12 shrink-0 items-center justify-between border-b border-[var(--nx-bg-deep)] px-4">
+      <header className="nx-pane flex h-12 shrink-0 items-center justify-between gap-2 border-b px-3 sm:px-4">
         <div className="flex min-w-0 items-center gap-2.5">
           {activeDmThread ? (
             <Avatar user={activeDmThread.peer} size="xs" />
@@ -492,6 +494,13 @@ export function ChatArea() {
           >
             <Search className="h-4 w-4" />
           </button>
+          {activeDmThread && (
+            <button type="button" onClick={toggleDmProfile} aria-pressed={showDmProfile}
+              aria-label={showDmProfile ? 'Hide profile' : 'Show profile'}
+              className={'rounded-lg p-1.5 transition hover:bg-white/10 ' + (showDmProfile ? 'bg-white/10 text-white' : 'text-[var(--nx-text-muted)]')}>
+              <Users className="h-4 w-4" />
+            </button>
+          )}
           {viewMode === 'server' && (
             <button
               type="button"

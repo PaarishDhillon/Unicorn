@@ -6,6 +6,7 @@
 //! switching themes in Settings → Appearance applies instantly. The active
 //! theme id is persisted in settings.json by the root view.
 
+use gpui::{Background, Hsla, linear_color_stop, linear_gradient, rgb, rgba};
 use std::sync::{OnceLock, RwLock};
 
 #[derive(Clone, Copy)]
@@ -40,8 +41,42 @@ pub struct ThemeDef {
 
 pub const FONT_FAMILY: &str = "Segoe UI";
 
-/// Built-in themes (all free). First entry is the default.
+/// Layout geometry (px), shared by rail/sidebar/page shells.
+pub const RAIL_W: f32 = 70.0;
+pub const SIDEBAR_W: f32 = 240.0;
+pub const PAGE_X: f32 = RAIL_W + SIDEBAR_W;
+pub const HEADER_H: f32 = 48.0;
+
+pub const DEFAULT_THEME_ID: &str = "liquid-glass";
+
+/// Built-in themes. The first entry is the default.
 pub const THEMES: &[ThemeDef] = &[
+    ThemeDef {
+        id: DEFAULT_THEME_ID,
+        name: "Glacier",
+        palette: Palette {
+            bg_rail: 0x101629,
+            bg_sidebar: 0x151E33,
+            bg_main: 0x131B2E,
+            bg_elevated: 0x24334E,
+            bg_input: 0x10192C,
+            bg_hover: 0x293753,
+            bg_active: 0x304365,
+            accent: 0x485AD0,
+            accent_hover: 0x5468DF,
+            horn_gold: 0xAFC8FF,
+            green: 0x5EDBB8,
+            green_hover: 0x40BD9A,
+            red: 0xFF7896,
+            red_hover: 0xE96482,
+            amber: 0xF6C77F,
+            text_primary: 0xF6F8FF,
+            text_body: 0xDBE5F7,
+            text_muted: 0xA9B9D4,
+            text_faint: 0x90A3C2,
+            text_placeholder: 0x879AB8,
+        },
+    },
     ThemeDef {
         id: "unicorn",
         name: "Unicorn Night",
@@ -80,7 +115,7 @@ pub const THEMES: &[ThemeDef] = &[
             bg_hover: 0x35373C,
             bg_active: 0x404249,
             accent: 0x5865F2,
-            accent_hover: 0x4752C4,
+            accent_hover: 0x4751BE,
             horn_gold: 0xFEE75C,
             green: 0x23A55A,
             green_hover: 0x1E8E4C,
@@ -254,7 +289,7 @@ pub const THEMES: &[ThemeDef] = &[
 
 fn active() -> &'static RwLock<(String, Palette)> {
     static ACTIVE: OnceLock<RwLock<(String, Palette)>> = OnceLock::new();
-    ACTIVE.get_or_init(|| RwLock::new(("unicorn".to_string(), THEMES[0].palette)))
+    ACTIVE.get_or_init(|| RwLock::new((DEFAULT_THEME_ID.to_string(), THEMES[0].palette)))
 }
 
 pub fn theme_list() -> &'static [ThemeDef] {
@@ -262,7 +297,7 @@ pub fn theme_list() -> &'static [ThemeDef] {
 }
 
 pub fn current_theme_id() -> String {
-    active().read().map(|g| g.0.clone()).unwrap_or_else(|_| "unicorn".to_string())
+    active().read().map(|g| g.0.clone()).unwrap_or_else(|_| DEFAULT_THEME_ID.to_string())
 }
 
 pub fn set_theme(id: &str) {
@@ -296,3 +331,75 @@ pub fn text_body() -> u32 { pal().text_body }
 pub fn text_muted() -> u32 { pal().text_muted }
 pub fn text_faint() -> u32 { pal().text_faint }
 pub fn text_placeholder() -> u32 { pal().text_placeholder }
+
+fn mix(base: u32, tint: u32, percent: u32) -> u32 {
+    let channel = |shift: u32| {
+        (((base >> shift) & 255) * (100 - percent) + ((tint >> shift) & 255) * percent) / 100
+    };
+    (channel(16) << 16) | (channel(8) << 8) | channel(0)
+}
+
+pub fn workspace_background() -> Background {
+    let palette = pal();
+    linear_gradient(
+        135.0,
+        linear_color_stop(rgb(mix(palette.bg_main, palette.accent, 16)), 0.0),
+        linear_color_stop(rgb(palette.bg_rail), 1.0),
+    )
+}
+
+pub fn pane_background(color: u32) -> Background {
+    rgba((color << 8) | 0xB8).into()
+}
+
+pub fn raised_background() -> Background {
+    let palette = pal();
+    linear_gradient(
+        155.0,
+        linear_color_stop(rgba((mix(palette.bg_elevated, palette.text_primary, 13) << 8) | 0xF5), 0.0),
+        linear_color_stop(rgba((palette.bg_elevated << 8) | 0xFC), 1.0),
+    )
+}
+
+pub fn divider() -> Hsla {
+    rgba((text_primary() << 8) | 0x22).into()
+}
+
+pub fn surface_edge() -> Hsla {
+    rgba((text_primary() << 8) | 0x38).into()
+}
+
+#[cfg(windows)]
+pub fn apply_window_chrome(window: &gpui::Window, color: u32) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DwmSetWindowAttribute,
+    };
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = HWND(handle.hwnd.get() as _);
+    // DWM COLORREF uses BGR byte order.
+    let caption = ((color & 0xff) << 16) | (color & 0xff00) | ((color >> 16) & 0xff);
+    for (attribute, value) in [
+        (DWMWA_USE_IMMERSIVE_DARK_MODE, 1u32),
+        (DWMWA_CAPTION_COLOR, caption),
+        (DWMWA_BORDER_COLOR, caption),
+        (DWMWA_TEXT_COLOR, 0x00F8F5EE),
+    ] {
+        // Older Windows builds may reject individual color attributes.
+        let _ = unsafe {
+            DwmSetWindowAttribute(hwnd, attribute, (&value as *const u32).cast(), 4)
+        };
+    }
+}
+
+pub fn link_color() -> u32 {
+    mix(accent(), text_primary(), 55)
+}

@@ -193,6 +193,11 @@ impl TextField {
     }
 
     fn submit(&mut self, _: &Submit, _window: &mut Window, cx: &mut Context<Self>) {
+        // IME guard: Enter while composing confirms the composition —
+        // it must NOT submit (sending mid-composition loses text).
+        if self.marked_range.is_some() {
+            return;
+        }
         cx.emit(TextFieldEvent::EnterPressed);
     }
 
@@ -721,7 +726,7 @@ impl gpui::Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    rgba(0x3311ff30),
+                    rgb(theme::accent()).alpha(0.35),
                 )),
                 None,
             )
@@ -777,7 +782,8 @@ impl gpui::Element for TextElement {
 }
 
 impl gpui::Render for TextField {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let focused = window.is_window_active() && self.focus_handle.is_focused(window);
         div()
             .flex()
             .id(self.id)
@@ -803,9 +809,13 @@ impl gpui::Render for TextField {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
             .rounded_lg()
-            .bg(rgb(0x3A2B66))
+            .bg(rgb(theme::bg_input()))
             .border_1()
-            .border_color(rgb(0x1F2023))
+            .border_color(if focused {
+                rgb(theme::accent_hover()).into()
+            } else {
+                theme::divider()
+            })
             .line_height(px(20.))
             .text_size(px(14.))
             .text_color(rgb(theme::text_body()))

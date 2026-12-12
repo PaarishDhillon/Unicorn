@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Check, Copy, Hash, RefreshCw, ShieldCheck, Volume2, X } from 'lucide-react';
-import { PERMISSION_OPTIONS, PERMISSIONS } from '@unicorn/shared';
+import { hasPermission, PERMISSION_OPTIONS, PERMISSIONS } from '@unicorn/shared';
 import { api } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
 
@@ -22,6 +22,11 @@ export function ServerModals() {
     serverNetworkInfo,
     hostSecurity,
     channelSettingsId,
+    confirmChannelDeleteOnOpen,
+    serverSettingsTab,
+    setServerSettingsTab,
+    openChannelSettings,
+    openCreateChannel,
     createChannelCategoryId,
     setActiveModal,
     refreshWorkspace,
@@ -86,9 +91,9 @@ export function ServerModals() {
       setSettingsSlowmode(ch.slowmodeSeconds ?? 0);
       setSettingsIsStage(ch.isStage ?? false);
       setSettingsIsLocked(ch.isLocked ?? false);
-      setConfirmDeleteChannel(false);
+      setConfirmDeleteChannel(confirmChannelDeleteOnOpen);
     }
-  }, [activeModal, channelSettingsId, servers]);
+  }, [activeModal, channelSettingsId, confirmChannelDeleteOnOpen, servers]);
 
   // When server settings opens, snapshot role drafts from server detail
   useEffect(() => {
@@ -366,8 +371,8 @@ export function ServerModals() {
             {activeModal === 'joinServer' && 'Join a Server'}
             {activeModal === 'createChannel' && 'Create Channel'}
             {activeModal === 'createCategory' && 'Create Category'}
-            {activeModal === 'channelSettings' && 'Channel Settings'}
-            {activeModal === 'serverSettings' && 'Server Settings — Roles'}
+            {activeModal === 'channelSettings' && (confirmChannelDeleteOnOpen ? 'Delete Channel' : 'Channel Settings')}
+            {activeModal === 'serverSettings' && 'Server Settings'}
             {activeModal === 'invite' && `Invite Friends to ${currentServer?.name ?? 'Server'}`}
           </h3>
           <button
@@ -605,7 +610,19 @@ export function ServerModals() {
           </form>
         )}
 
-        {activeModal === 'channelSettings' && settingsChannel && (
+        {activeModal === 'channelSettings' && settingsChannel && confirmChannelDeleteOnOpen && (
+          <div className="space-y-4">
+            <p className="text-sm text-[var(--nx-text-body)]">Delete <strong>{settingsChannel.name}</strong>? This permanently removes the channel and its messages.</p>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setActiveModal(null)}
+                className="rounded-lg px-3 py-2 text-sm hover:bg-white/10">Cancel</button>
+              <button type="button" disabled={submitting} onClick={() => void handleDeleteChannel()}
+                className="rounded-lg bg-[var(--nx-red)] px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">Delete channel</button>
+            </div>
+          </div>
+        )}
+
+        {activeModal === 'channelSettings' && settingsChannel && !confirmChannelDeleteOnOpen && (
           <form onSubmit={(e) => void handleSaveChannelSettings(e)} className="space-y-4">
             <div>
               <label className="mb-1 block text-xs font-bold uppercase text-[var(--nx-text-muted)]">
@@ -805,7 +822,56 @@ export function ServerModals() {
         )}
 
         {activeModal === 'serverSettings' && activeServerDetail && (
-          <div className="space-y-5">
+          <div className="flex flex-col gap-4 sm:flex-row">
+            <nav aria-label="Server settings sections" className="flex shrink-0 flex-wrap gap-1 sm:w-36 sm:flex-col sm:border-r sm:border-white/10 sm:pr-3">
+              {([
+                ['overview', 'Overview'],
+                ['channels', 'Channels'],
+                ['members', 'Members & roles'],
+                ['invites', 'Invites'],
+                ['danger', 'Danger zone']
+              ] as const).map(([tab, label]) => (tab !== 'danger' || activeServerDetail.server.ownerId === user?.id) && (
+                <button key={tab} type="button" aria-current={serverSettingsTab === tab ? 'page' : undefined}
+                  className={'rounded-lg px-3 py-2 text-left text-sm hover:bg-[var(--nx-bg-hover)] ' + (serverSettingsTab === tab ? 'bg-[var(--nx-bg-active)] text-white' : 'text-[var(--nx-text-muted)]')}
+                  onClick={() => { setConfirmDeleteServer(false); setServerSettingsTab(tab); }}>{label}</button>
+              ))}
+            </nav>
+            <section aria-label="Server settings" className="min-w-0 flex-1 space-y-4">
+            {serverSettingsTab === 'channels' && user && (() => {
+              const permissions = { roles: activeServerDetail.roles ?? [], memberRoles: activeServerDetail.memberRoles ?? {},
+                channelOverrides: activeServerDetail.channelOverrides ?? [], isOwner: activeServerDetail.server.ownerId === user.id };
+              const canManage = hasPermission(permissions, user.id, PERMISSIONS.MANAGE_CHANNELS);
+              return <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="font-semibold text-white">Channels</h3>
+                  {canManage && <button type="button" className="rounded-lg bg-[var(--nx-accent)] px-3 py-2 text-sm text-white"
+                      onClick={() => openCreateChannel()}>Create channel</button>}
+                </div>
+                {activeServerDetail.channels.filter((channel) => hasPermission(permissions, user.id, PERMISSIONS.VIEW_CHANNELS, channel.id)).map((channel) =>
+                  <div key={channel.id} className="nx-pane flex items-center gap-2 rounded-lg border px-3 py-2 text-sm">
+                    {channel.type === 'voice' ? <Volume2 size={16} /> : <Hash size={16} />}
+                    <span className="min-w-0 flex-1 truncate">{channel.name}</span>
+                    {channel.isLocked && <span className="text-xs text-[var(--nx-text-muted)]">Locked</span>}
+                    {canManage && <button type="button" className="rounded px-2 py-1 hover:bg-[var(--nx-bg-hover)]"
+                        onClick={() => openChannelSettings(channel.id)}>Edit</button>}
+                  </div>)}
+              </div>;
+            })()}
+            {serverSettingsTab === 'invites' && currentServer && (
+              <div className="nx-pane space-y-3 rounded-xl border p-4">
+                <h3 className="font-semibold text-white">Invites</h3>
+                {currentServer.inviteCode && <div className="flex flex-wrap items-center justify-between gap-2">
+                  <code>{currentServer.inviteCode}</code>
+                  <button type="button" className="rounded-lg bg-[var(--nx-bg-hover)] px-3 py-2 text-sm"
+                    onClick={() => void copyValue(currentServer.inviteCode)}>
+                    {copied === currentServer.inviteCode ? 'Copied' : 'Copy code'}
+                  </button>
+                </div>}
+                <button type="button" className="rounded-lg bg-[var(--nx-accent)] px-3 py-2 text-sm text-white"
+                  onClick={() => setActiveModal('invite')}>Open invite panel</button>
+              </div>
+            )}
+            {serverSettingsTab === 'overview' && (
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
@@ -848,8 +914,9 @@ export function ServerModals() {
                 Save Server
               </button>
             </form>
+            )}
 
-            {activeServerDetail.server.ownerId === user?.id && (
+            {serverSettingsTab === 'danger' && activeServerDetail.server.ownerId === user?.id && (
               <div className="space-y-2 rounded-xl border border-[var(--nx-red)]/40 bg-[var(--nx-bg-rail)] p-3.5">
                 <div className="text-xs font-bold uppercase text-[var(--nx-red)]">Danger Zone</div>
                 <p className="text-xs text-[var(--nx-text-faint)]">
@@ -894,6 +961,7 @@ export function ServerModals() {
               </div>
             )}
 
+            {serverSettingsTab === 'members' && <div className="space-y-4">
             <p className="text-xs text-[var(--nx-text-faint)]">
               Roles decide what members can do. The server owner always has every permission. The
               default Everyone role applies to all members — edit it to lock the whole server down,
@@ -1076,6 +1144,8 @@ export function ServerModals() {
                 );
               })}
             </div>
+            </div>}
+            </section>
           </div>
         )}
 

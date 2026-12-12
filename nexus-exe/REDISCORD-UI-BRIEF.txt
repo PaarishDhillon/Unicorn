@@ -1,0 +1,715 @@
+================================================================================
+UNICORN (Rust/GPUI) — REDISCORD UI IMPLEMENTATION BRIEF FOR YOUR CODING MODEL
+Source study: github.com/igorm84/rediscord (Next.js 16 + Tailwind 3 Discord-UI
+clone, MIT code). Target: nexus-exe/ ONLY (Rust, GPUI 0.3.0). Read this whole
+file first; it is self-contained. Companion docs in this repo:
+  ../docs/reverse-engineering/discord.md          (legacy Electron map)
+  ../docs/reverse-engineering/discord-phoenix.md  (GPUI/CEF/media deep dive)
+  ./AGENT-PHOENIX-INTEGRATION.txt                 (media/voice integration brief)
+  ../llms.txt                                     (GPUI 0.3.0 API dump — CHECK APIS HERE)
+================================================================================
+
+--------------------------------------------------------------------------------
+0. HOW TO USE + HARD RULES
+--------------------------------------------------------------------------------
+Stack reality check (do not fight it):
+  Rediscord:  Next 16 + React 19 + Tailwind CSS 3.4 + Radix primitives
+              (dialog/popover/tooltip/select) + zustand stores + react-icons.
+  Unicorn:    Rust + GPUI 0.3.0 (pinned in Cargo.toml:7-8) + reqwest + serde.
+              UI already lives in src/views/root.rs (13,937 lines, monolith) with
+              src/theme.rs palettes, src/components/text_field.rs, services/.
+You are REIMPLEMENTING rediscord's visual specs as GPUI elements in nexus-exe.
+Nothing from rediscord (code, assets, mock data) is copied at runtime; values
+below are measured specs to rebuild against.
+
+LEGAL/BRAND GUARDRAILS (rediscord README says the same):
+  - MIT covers rediscord's code only. The Discord *design* belongs to Discord.
+  - Implement layout/patterns with UNICORN branding: own name/logo (horn),
+    own copy ("UNICORN MEMBER SINCE", never "DISCORD MEMBER SINCE"), own empty
+    state art. NEVER ship the BsDiscord glyph/logo, Discord name, Nitro/shop
+    upsells, /hashtag.png or other Discord assets.
+  - Icons: bundle Unicorn's own SVG set under assets/icons/ (24x24 viewBox,
+    stroke="currentColor"-style so GPUI tint applies). Lucide (ISC licence)
+    paths or hand-drawn equivalents of generic glyphs (mic, headphones, gear,
+    search, x, check, plus, chevrons, chat, phone, users, inbox, hash,
+    volume, dots) are fine — record the licence per icon in assets/README.
+    react-icons artwork is MIT/Apache per set, but do NOT paste BsDiscord.
+  - No fake UI: every button/menu item must call a real Unicorn action
+    (existing api.rs/voice commands). Dead rediscord items to DROP/adapt are
+    flagged inline (Nitro, Message requests, gift/GIF composer icons, 432 badge).
+
+GPUI GROUND RULES (from ../llms.txt — verify exact names there before coding):
+  - div() is Styled+Interactive+Parent; children can be text/String/SharedString,
+    Entity<V:Render>, img(), svg(), Vec, Option.
+  - Clicks/hover state need a stable .id(...) on the div (Stateful<Div>);
+    ElementId accepts &str/String/usize — use channel/user/server ids in lists.
+  - Mutate entities ONLY inside update closures; ALWAYS cx.notify() afterwards
+    or the frame will not redraw. Background threads -> channels -> cx.spawn.
+  - Hover: .hover(|s| ...) and .group_hover(name, |s| ...) StyleRefinements
+    EXIST in 0.3 (llms.txt InteractiveElement) — use group(name) on rows for
+    trailing-button reveals (the CSS group-hover/list-item pattern ports).
+  - focus_visible refinement exists (keyboard focus ring) — use it instead of
+    manual focus tracking where possible.
+  - Built-in .tooltip(|window,cx| view) exists; rich/offset-critical tooltips
+    (rail, header) may need custom deferred state (see §6).
+  - Lists: uniform_list(id, count, processor) for uniform-height long lists
+    (friends/DMs/members); plain id'd div + overflow_y_scroll() +
+    track_scroll(&ScrollHandle) for variable-height chat history.
+  - Animations: with_animation(id, Animation::new(dur).with_easing(..)) /
+    repeat() for skeleton pulse & live dots; there are NO CSS transitions —
+    hover changes are instant unless you animate values yourself.
+  - Images: gpui::img(url) already used for avatars/banners throughout root.rs
+    (e.g. img(format!("{}{}", base, avatar_url)) root.rs:7564); RenderImage for
+    decoded/local frames. Keep the existing fallback (initial-letter div when
+    avatar_url empty) — it replaces rediscord's Discord-glyph avatar fallback.
+
+--------------------------------------------------------------------------------
+1. STACK CONVERSION TABLE (rediscord concept -> GPUI/Unicorn)
+--------------------------------------------------------------------------------
+  Tailwind spacing (1 unit = 4px)      px() values: w-60=240, h-12=48, p-2.5=10,
+                                       px-4=16, py-1.5=6, gap-2.5=10, mt-6=24...
+  flex / flex-col / justify-between    div().flex().flex_col().justify_between()
+  absolute/fixed positioning           div().absolute().top(px).left(px)
+                                       (parent must be .relative(); negatives ok:
+                                        .left(px(-16.0)))
+  rounded-md/lg/full / [15px]          .rounded_md()/.rounded_lg()/.rounded_full()
+                                       /.rounded(px(15.0))
+  shadow-md/lg/xl                      .shadow_md() etc (GPUI shadows exist;
+                                       verify exact methods in llms.txt Styled)
+  truncate                             .truncate() on text div (needs flex-1 min-w-0 parent)
+  group-hover/list-item:opacity-100    group("row") on <li>-equiv + group_hover(...) on trailing
+  hidden md:block (responsive)         no media queries: branch in render on
+                                       window.viewport_size() width, or
+                                       container_query(..) (llms.txt) — viewport
+                                       check is simpler at our 900px min window
+  Radix Tooltip                        styled div (.tooltip() built-in for simple
+                                       cases; custom deferred tooltip §6 for rail)
+  Radix Popover                        conditional absolute div + click-catcher
+                                       overlay (existing Modal pattern root.rs:5927)
+  Radix Dialog                         same, centred card (spec §4.15)
+  Radix Select                         new components/select.rs (§4.16)
+  zustand stores                       RootView fields + cx.emit/subscribe
+                                       (pattern: ConnectView LoginSuccess,
+                                        connect.rs:125) — NO global UI singletons
+  next/link navigation                 state setters on RootView + cx.notify()
+                                       (active_server/active_channel already exist)
+  next/image (unoptimized, lazy)       gpui::img(url) (async loader built-in);
+                                       sizes via .w(px).h(px).rounded_full()
+  react-icons (Bs/Md/Ai/Cg)            assets/icons/*.svg via svg().path(..)
+                                       tinted by text_color of parent
+  Tailwind animate-pulse               with_animation opacity repeat (§4.17)
+  DemoLoadingGate (1s mock delay)      DO NOT PORT — use real loading flags
+  Open Sans (next/font)                keep theme FONT_FAMILY="Segoe UI"
+                                       (theme.rs:41) — no webfont bundling v1
+
+--------------------------------------------------------------------------------
+2. DESIGN TOKENS (exact values measured from rediscord)
+--------------------------------------------------------------------------------
+2.1 Colour vars — rediscord globals.css `.dark` (RGB triples) -> Unicorn Palette
+(theme.rs:11-33 fields already line up 1:1; "slate" theme values ARE these):
+  background        30 31 34    #1E1F22  -> bg_rail      (slate 0x1E1F22 ✓)
+  semibackground    30 31 34    #1E1F22  -> = bg_rail (same value in rediscord;
+                                                     footer uses it, rail gradient ENDS here)
+  midground         43 45 49    #2B2D31  -> bg_sidebar   (slate 0x2B2D31 ✓)
+  foreground        49 51 56    #313338  -> bg_main      (slate 0x313338 ✓)
+  primary           88 101 242  #5865F2  -> accent       (slate 0x5865F2 ✓)
+  primary hover     #4751BE button.tsx:14 / #4750B8 dm-channel-popover:84
+                    -> accent_hover (slate 0x4752C4 close enough; set 0x4751BE
+                       if you want pixel parity in slate only)
+  black (var)       14 15 16    #0E0F10  -> bg_input-ish (slate bg_input 0x1E1F22;
+                       profile card bg-black: use new token or bg_rail-derived
+                       black — add `bg_deep` field ONLY if needed, keep 8 themes in sync)
+  text base         gray-100 #EDEEF1 -> text_body (slate 0xDBDEE1 close; keep theme's)
+RULE: components call theme::bg_main()/accent()/text_muted() accessors (theme.rs
+279-298) — NEVER hardcode hex in new components, so all 8 free themes keep working.
+Semantic status colours may come from theme green/red/amber fields.
+
+2.2 Rediscord CUSTOM gray scale (tailwind.config.ts:14-26) — these REPLACE stock
+Tailwind grays in every component below. Convert by HEX, never by name memory:
+  gray-50 #F7F8F8 · gray-100 #EDEEF1 · gray-200 #D8DBDF · gray-300 #B6BAC3
+  gray-400 #8E95A2 · gray-500 #6B7280 · gray-600 #5B616E · gray-700 #4A4E5A
+  gray-800 #40444C · gray-900 #383A42 · gray-950 #25272C
+Stock Tailwind colours still used where noted: red-500 #EF4444 (badges/avatars
+muted slash), red-600 #DC2626 (DND), green-600 #16A34A (online), yellow-600
+#CA8A04 (idle), orange-400 #FB923C (avatar fallback bg in rediscord — Unicorn:
+use accent), green-700 #15803D / green-800 #166534 (Add Friend tab),
+green-400 #4ADE80 / red-400 #F87171 (form result text), blue-500 #3B82F6
+(add-friend pill), black/80 overlay, white/10 dividers, white/20 hovers.
+
+2.3 Type scale (Tailwind sizes used): xs=12px, sm=14px, base=16px, lg=18px,
+xl=20px, 3xl=30px; weights: font-semibold=600, font-bold=700. Leading tight
+rows: leading-4 (16px) name blocks, text-[11px]/text-[13px]/text-[15px] custom.
+Letter forms: uppercase section labels are text-xs font-semibold text-gray-400.
+
+2.4 Scrollbars (globals.css:23-70):
+  default: 8px wide, track=midground(#2B2D31), thumb=background(#1E1F22) r=6px.
+  .hidden-scrollbar: rail only (scrollable, NO visible bar).
+  .hover-scrollbar: 6px, thumb transparent until :hover (DM sidebar list).
+  GPUI: overflow_y_scroll() divs render platform scrollbars in 0.3 — first
+  verify what 0.3 draws; hand-rolled overlay thumbs are Phase-2 polish only.
+  The beat: rail MUST not show a bar (accept native if unavoidable, note it).
+
+2.5 Focus: `*:focus-visible { ring-2 primary }` (globals.css:71-76).
+GPUI: .focus_visible(|s| s.border_2().border_color(rgb(theme::accent()))) style.
+
+--------------------------------------------------------------------------------
+3. LAYOUT BLUEPRINT (exact geometry; rediscord + Unicorn deltas)
+--------------------------------------------------------------------------------
+  [Server rail]   fixed left, w=70px, top..bottom. Gradient
+                  semibackground(#1E1F22) -> background(#1E1F22) vertical.
+                  pt=12px, items gap via my-2 (8px vertical margins), bottom
+                  fade overlay h=128px transparent->black/20 (pointer-events-none;
+                  GPUI: absolute bottom gradient div — linear_gradient exists?
+                  verify in llms; else skip fade, it's cosmetic).
+                  UNICORN NOW: w=72px (root.rs:10911) -> change to 70.
+  [Sidebar col]   fixed left=70px, w=240px (w-60), bg=midground #2B2D31,
+                  flex-col: Header(48) / scroll(menus+lists) / user footer.
+                  UNICORN NOW: w=240px (root.rs:11132) ✓ already.
+  [Page]          absolute left=310px (=70+240) right=0 top..bottom,
+                  bg=foreground #313338, shadow-lg shadow-background/5.
+                  flex-col: PageHeader(48px) + PageContent(flex-1).
+                  NOTE: rediscord offsets everything by a 28px demo banner
+                  (top-demo-banner=1.75rem) — DROP that; Unicorn page starts
+                  at window top (GPUI titlebar is the OS/GPUI one at main.rs:26).
+  Heights: header h-12=48px everywhere (page header, sidebar header, server
+  popover rows). PageContent padding md: px-6 pt-4 (24/16), lg: px-8 pt-6.
+Friends page split: content row = [FriendList flex-1 px-6 pt-4] + [ActiveNow
+w=360px, hidden <md]. DM page: PageHeader + scrolling column + composer pinned
+bottom (absolute bottom-0 mx-6 mb-4) over an h-8 foreground fade strip.
+
+--------------------------------------------------------------------------------
+4. COMPONENT SPECS (rediscord behaviour -> GPUI build notes)
+--------------------------------------------------------------------------------
+4.1 ServerRailItem (side-menu-item.tsx)
+  Box 48x48 mx-auto; radius: inactive = full circle, hover OR active = 15px;
+  transition-all (GPUI: group_hover radius refinement — verify corner radii in
+  StyleRefinement, else hovered-id state). bg=foreground when icon-font item.
+  Left pill (SideTip): absolute, left=-16px from item box, w=9px, rounded-lg,
+  bg white; active: top=4 bottom=4 (full height-8); inactive: h=24 centred,
+  scale 0 -> group-hover scale 100. (GPUI scale via .with_animation or just
+  render h=0 vs h=24 by state — do state version v1.)
+  Badge: BorderedBadge (§4.3 style) at -bottom-1 -right-1.
+  Tooltip: right side, offset 15px, text-sm font-semibold server name.
+  DM-home first item: icon 26px; active bg=primary text white, else
+  bg=foreground text gray-300. Unicorn: horn/DM svg 26px, tooltip "Direct messages".
+  Divider under it: w=32px h=2px bg white/10 mx-auto (rediscord Divider w-8).
+  GPUI ids: format!("server-{}", server.id); on_click sets active_server +
+  (DM button -> friends workspace) + cx.notify().
+
+4.2 Avatar + StatusBadge (avatar/index.tsx, badge/status-badge.tsx)
+  Avatar sizes sm=24 md=32 lg=48, rounded-full, relative parent.
+  Fallback (no src): rediscord orange-400 + Discord glyph 18px -> UNICORN:
+  bg=accent (theme) + first letter of name (existing root.rs:7564 pattern) or
+  horn svg 18px. Status badge absolute -bottom-1 -right-1 (offset -4px):
+    base: rounded-full border 3px, border-color = surface BEHIND avatar
+          (midground default; profile popover passes black — parameterise!).
+    online: 15x15 bg green-600 solid.
+    offline: 15x15 bg gray-500 + inner dot 6px bg-midground centred.
+    dnd:     15x15 bg red-600 + inner bar 6x2px bg-midground centred.
+    idle:    15x15 bg yellow-600 + small 8px dot bg=<custom> at -top-0.5 -left-0.5.
+    mobile:  14x18 rounded-sm bg-midground, phone svg 15px text green-600.
+    skeleton: border/bg gray-900 (loading only).
+  GPUI: build `fn avatar(...)` + `fn status_badge(...)` in components/avatar.rs
+  as RenderOnce components (llms.txt) taking size enum + surface colour param.
+  Unicorn presence strings are "online|idle|dnd|offline" (presence_color fn
+  root.rs:945; settings presence selector root.rs:6556) — "mobile" has no
+  server source; map unknown -> render nothing (don't invent a field).
+
+4.3 Count badges (badge/index.tsx + bordered-badge.tsx)
+  Plain: pill bg red-500 px-1 text-[11px] font-bold white; content = count or
+  "99+" if >99; hidden (scale-0 opacity-0) when 0/None.
+  Bordered (rail): min-w-25px, px-4px, border 4px solid background, absolute
+  -bottom-1 -right-1. GPUI: conditional div render (no scale anim needed v1;
+  with_animation scale 0->1 optional).
+
+4.4 Buttons (button.tsx, rounded-button.tsx, hybrid-button.tsx)
+  Primary: rounded(4px) bg primary, hover #4751BE, px-4 py-2.5 (16/10), text
+  white 16px, my-4 default margin (caller overrides often !my-0). Disabled:
+  opacity .5 + not-allowed (GPUI: render muted + ignore clicks).
+  Icon circle (RoundedButton): 40px+ (p-2.5 around ~20px icon), rounded-full,
+  bg midground, hover bg background, icon gray-400 -> hover gray-100, tooltip
+  text-xs below/above per call site.
+  Voice footer buttons (§4.12): 32x32 rounded-md, hover bg gray-700 (#4A4E5A),
+  icon gray-300->200; MUTED state = slash overlay: absolute w-5px h-3/4 (24px)
+  rotate-45 rounded-sm border-2 border semibackground bg red-500.
+  GPUI precaution: rotation of a bordered div — check Styled for rotate in 0.3;
+  the ROBUST port is dedicated mic-off / headphones-off SVG icons (slash is in
+  the artwork), tinted red when muted. Use svg icons, skip rotation math.
+  HybridButton (Link|button duality) -> GPUI: always a div with on_click
+  handler enum; navigation = state change. No hrefs anywhere.
+
+4.5 List + ListItem (ui/list/index.tsx) — the workhorse row
+  Row: flex items-center rounded-md(6px) pl-3(12) pr-2(8), text-[15px],
+  w-full text-left; py-2 (8px) default, noVerticalPadding variant py-1.5 (6px)
+  used by DM rows/headers; hover bg gray-800/50 (#40444C @50%) text gray-100;
+  active-press text white; FOCUS-VISIBLE bg gray-800/50 (no ring offset);
+  ACTIVE ROW: bg gray-700/60 (#4A4E5A@60%) text gray-100; idle text gray-400.
+  Trailing slot (delete X etc): rendered as SIBLING overlay in a relative <li>,
+  never nested inside the clickable (HTML forbids interactive nesting; GPUI
+  click bubbling makes sibling+group_hover the safe port too). When trailing
+  present, row gets pr-9 (36px) on group-hover to avoid text under the X.
+  DM row anatomy: Avatar w-8 flex-none + column flex-1 truncate: name text-sm
+  (gray-100 when active else gray-400) + optional activity line h-4 text-xs
+  leading-3 (capitalize activity type + name + 10px chat glyph inline).
+  Trailing X: absolute right-2 centred, 24px icon, gray-300 hover white,
+  opacity 0 -> 100 on row hover/focus-within, aria-label "Close conversation
+  with {name}". GPUI: group_hover opacity via StyleRefinement opacity —
+  verify refinement field name; else hovered_id state in RootView.
+  Section header row: pl-3 pr-2.5 text-xs font-semibold uppercase gray-400,
+  hover gray-200, "DIRECT MESSAGES" + plus button 22px (tooltip "Create DM").
+
+4.6 Tabs (tab-group + friends-tab-group)
+  Group: flex gap-4(16px). Button: rounded px-2 py-0.5 text-sm; idle text
+  gray-300 hover:bg-gray-800/50 hover:text-gray-200; active bg-gray-800
+  (#40444C solid) text gray-100 cursor-default; press bg-gray-800 text-gray-100.
+  Add Friend tab exception: rounded-lg bg-green-700(#15803D) hover green-800
+  font-semibold text gray-100 px-2 py-0.5.
+  Tab config (friend-tab-prop.ts): Available(title "Online", statuses
+  [online,dnd,mobile,idle]), All("All your Friends"), Pending, Blocked,
+  AddFriend("Add a Friend"). Pending tab carries count Badge ml-1.
+  Unicorn mapping: friends DTO status accepted/pending/blocked (api.rs
+  FriendEntryDto) — Available = accepted && presence != offline (root.rs:10417
+  already filters online-first ranking; reuse that data, restyle chrome).
+
+4.7 Inputs (ui/input + input-field)
+  Input: w-full rounded-md(6) border-0 bg background(#1E1F22) placeholder
+  gray-400; sizes sm px-1.5 py-1.5 text-sm | md px-2.5 py-1.5 text-base |
+  lg px-4 py-5 text-lg. Focus ring ONLY after Tab keyup (showFocusRing state —
+  port conceptually: GPUI text_field.rs already manages focus; add ring via
+  focus_visible refinement on the wrapper, skip the Tab-detection hack).
+  InputField wrapper: relative; startIcon absolute left-2.5 inset-y centre,
+  endIcon right-2.5, both text gray-300.
+  Search field w/ morphing end icon (friend-list:44-63): search glyph rotates/
+  fades out when query non-empty, X button rotates in (click clears). GPUI:
+  conditional icon render by state (animation optional).
+  EXTEND src/components/text_field.rs — do not write a second input. Add:
+  size variants + optional start/end icon slots + bg colour param (default
+  theme bg_input()).
+
+4.8 Find Chat button + Quick Switcher (find-chat-button, search-modal)
+  Button: w-full flex justify-between rounded-sm(2px) bg background(#1E1F22)
+  hover bg background/70, p-1.5(6px), text-xs gray-400, label "Find your
+  friends & chats", right kbd chip: rounded-sm bg gray-800/50 px-1 text-[11px]
+  "Ctrl K". Click and Ctrl/Cmd+K both open the switcher (rediscord uses a DOM
+  CustomEvent; GPUI: direct RootView method open_quick_switch()).
+  Modal: centred Dialog (§4.15) max-w-lg; sr-only title; LARGE input
+  placeholder "Where you want me to take you?"; section "LAST CHANNELS"
+  text-xs font-semibold gray-400 + desc gray-500 "No recent channels. Start a
+  new search."; tip footer text-xs gray-400 with green-400 strong "HERE'S A
+  TIP:" + "@, #, ! or * to limit results".
+  Unicorn: Modal::QuickSwitch EXISTS (root.rs:91) — restyle it to this spec.
+  Prefix filters: implement @ = people, # = channels, * = servers (! unused or
+  =unread-only — document choice in code). Check existing behaviour first;
+  extend, don't replace (users already rely on Ctrl+K).
+
+4.9 PageHeader (layout/page-header.tsx + header/index.tsx)
+  Bar: h-12(48) flex items-center px-4(16) shadow-md; bg transparent over
+  foreground; during call: bg black transition-colors 200ms.
+  Left slot examples: Friends = person icon 22px gray-500 + text-sm semibold +
+  vertical Divider (h-4 w-0.5 bg white/10) + tab group (gap-4 cluster);
+  DM = avatar sm + name, gap-3, text-sm font-semibold.
+  Right cluster: flex items-center gap-6(24px); icon buttons PageHeaderButton:
+  text gray-300 hover gray-200, sizes call=20, chat=18 (hidden <md), inbox=20,
+  help=20. Tooltips side=bottom offset 0 text-sm. The chat icon additionally
+  opens DMChannelPopover at right-20 (see §4.10). Unicorn: phone icon only when
+  DM call possible (existing call flow root.rs:4218 overlay), inbox -> real
+  notifications/pins action if exists else DROP (no dead icons), help -> settings.
+  GPUI: header is a div h(px(48)) flex justify_between items_center px(px(16))
+  border_b_1 border_color(black@25%?) for shadow-md approx — GPUI shadow_md()
+  on the bar is closer; verify both exist, pick shadow.
+
+4.10 Choose-friends popover (dm-channel-popover.tsx) — used from sidebar + header
+  Panel: w-full min-w-[400px], border 1px #242628, bg #313338, rounded-md,
+  px-0; radius/shadow from Popover defaults (w-72 overridden). Anchored
+  left-20 (sidebar +) / right-20 (header) — GPUI: absolute offsets from the
+  relative sidebar/header parent: left = px(80) from trigger container edge…
+  (measure against your trigger positions; pixel-parity here is approximate).
+  Head px-4: h2 font-bold "Choose friends", sub text-[12px] gray-300
+  "Choose a friend to start a conversation."
+  Search InputField mt-4 px-4, placeholder text-[14px] "Enter your friend's
+  username"; typing resets selection.
+  Divider mt-4 h-px bg #242628 full width.
+  Results: h-[200px] max-w-[400px] overflow-y-auto px-2; empty text px-4
+  gray-400 "No friends found who are currently not in this private
+  conversation."; rows: ListItem w/ Avatar(md) + name text-[14px] white ml-2
+  mr-1 whitespace-nowrap + username text-xs gray-500; selected row bg
+  gray-800/50 (click toggles selection, single-select).
+  Foot px-4: divider mb-4 + primary button w-full p-2 text-sm font-semibold
+  hover #4750B8 disabled:opacity-50 "Create private message" — disabled until
+  a selection; confirm = open/create DM via existing api (dm/open)) + close
+  + navigate. GPUI: popover state = Option<popover kind> in RootView +
+  full-window click-catcher layer behind panel; Esc closes (follow root.rs
+  existing modal-dismiss key handling).
+
+4.11 Friends page (friend-list/*, friends-tab-prop.ts, app channels/me page)
+  Header: Friends icon+label, vertical divider, TabGroup (§4.6).
+  Body: scroll column; if data non-empty: search block px-2 pb-5 (InputField
+  md size placeholder "Search") + section header mt-6 text-xs font-semibold
+  uppercase gray-400 "{TAB TITLE} — {count}"; list rows (below); else EmptyBox.
+  Row (friend-list-item): border-t 1px gray-800, py-2.5 px-3, flex justify-
+  between items-center, text-[15px] gray-400, hover bg gray-800/50 text
+  gray-100, group. Left: Avatar md flex-none + gap-3 col: line1 flex gap-1.5:
+  name text-sm font-semibold gray-200 (whole-row click in GPUI; rediscord uses
+  stretched-link) + username text-xs gray-400 hidden until group-hover;
+  line2 text-[13px] gray-300 = status label (i18n: Online/Idle/Don't Disturb/
+  Offline/Mobile) or "Incoming Friend Request" (pending: NO presence badge).
+  Right actions relative z-10 flex gap-2.5: message(chat glyph) + more(dots)
+  RoundedButtons; pending instead: accept(check 23px) + decline(X 23px) in
+  tighter !p-1.5 (6px) rounded buttons, tooltips Accept/Decline.
+  Add Friend tab: h2 text-base font-semibold uppercase gray-100 "Add Friend";
+  label mt-1 text-sm gray-400 "You can add friends with their username.";
+  form mt-4: InputField with endIcon = primary submit "!my-0 py-1.5 text-sm
+  disabled:opacity-50" "Send Friend Request" (disabled until non-empty);
+  input pr-52 (208px right padding so text never under button) placeholder
+  "Enter a username"; result line mt-2 min-h-5 text-sm green-400/red-400
+  aria-live polite. PORT the validation/results from friendRequest-list.ts:
+  trim, strip leading '@', lowercase; regex ^[a-z0-9_.]{2,32}$ msg "Usernames
+  are 2-32 characters: letters, numbers, underscores and periods."; self ->
+  "You can't send a friend request to yourself."; already friend -> "You're
+  already friends with that user!"; already pending -> "That user already sent
+  you a request. Check the Pending tab."; already sent -> "You already sent a
+  friend request to {username}."; ok -> "Success! Your friend request to
+  {username} was sent." (clear input only on success). Write Rust unit tests
+  for this fn (port of rediscord tests/custom-status + friends test style).
+  Empty states (EmptyBox): centred col gap-8 h-full: image 300x300 grayscale +
+  p gray-400. Texts: friends search-miss "Whooaps! No one found with this
+  name"; default friends "we can't find anyone with that name :("; pending
+  "Looks like no one requested to be your friend :("; blocked "You haven't
+  blocked anyone :)". Unicorn: own simple SVG illustration (magnifier/horn
+  outline), tinted via opacity; keep the copy style (short, casual) in own words.
+
+4.12 DM sidebar + user panel footer (dm-layout, dm-header-menu, voice-status-*)
+  Sidebar column (240, bg midground): FindChat header (48px, px-2);
+  scroll area (hover-scrollbar) py-2 pl-2 pr-0.5 containing:
+   - DMHeaderMenu rows (ListItem py-2.5 my-0.5 justify-between, icon 20px +
+     gap-3 label, right Badge): Friends (pending-count badge), then ONLY real
+     Unicorn destinations — rediscord's Nitro + Message requests are DEAD
+     there (no such Unicorn features): drop them, or map Message requests ->
+     nothing. Icons: users, (inbox only if a real feature backs it).
+   - DM list section (§4.5): header + rows; close-conversation X trailing.
+  Footer (VoiceStatusFooter): bg semibackground px-2 py-1.5 flex justify-
+  between gap-1:
+   - Left: user button flex gap-2 rounded-md py-1 pl-0.5 pr-2 hover bg-white/20:
+     Avatar md w/ status + col: name text-xs font-semibold, status label
+     text-[11px] gray-300. Click -> profile popover (§4.13).
+   - Right controls (§4.4 voice buttons 32px): Mic (muted := mute||deaf; click
+     toggles mute AND clears deaf), Headphones (deaf; click toggles deaf;
+     deafening implies mute in Unicorn VoiceService — keep semantics identical
+     to services/voice.rs:620-621 flags), Gear (opens Settings modal).
+     Tooltips: Mute/Unmute, Deaf/Undeaf, Settings (text-xs gray-200).
+  GPUI: RootView user-panel area (find current render in root.rs workspace
+  layout ~10911/11132) — restyle to above; wire buttons to EXISTING voice
+  commands (SetMuted/SetDeafened) and settings modal; state read-back from
+  VoiceEvent/model fields, never a local mock bool (rediscord's useState
+  {mute:true} demo state must NOT be copied).
+
+4.13 Profile popover + status menu (voice-status-popover-content-main/-sub,
+      voice-status-user-status.tsx)
+  Panel: min-w-[360px], gradient semibackground->background vertical, rounded-t-md.
+  Banner h-[60px] w-full bg gray-300 (Unicorn: user banner colour if DTO has
+  one — root.rs profile code reads cur_banner ~3576; else accent gradient).
+  Avatar lg scale-[2] (24->48px visual) relative -top-4 left-8 ring 3px #1E1F22,
+  w/ status badge. Card below mt-6: bg black rounded-lg p-2:
+   name text-lg font-semibold; username text-xs; custom status (if active)
+   mt-1 text-xs gray-300 break-words; divider mt-2 h-px;
+   label mt-2 text-xs font-semibold "{BRAND} MEMBER SINCE"; date py-2 text-xs
+   (omit row if DTO lacks created_at — never fake a date);
+   status row (ListItem group mt-2 rounded py-1 justify-between text-gray-200,
+   press bg primary): [StatusBadge small, border black -> group-hover border
+   foreground -> press border primary; customBackgroundColor flips likewise]
+   + status text ml-2 + right chevron 10px. Hover -> side submenu (right,
+   offset 0, w 180..380): rows my-1 min-w-[180px] !rounded px-3 py-2 text
+   gray-300 hover !bg-primary hover white: badge 9px borderless (hover bg
+   white) + capitalised label ml-2; desc ml-5 text-[12px] under label:
+   offline -> "You won't appear as available, but you'll have access to all
+   {brand} features."; dnd -> "You will not receive desktop notifications.";
+   divider h-px my-2 shown ONLY after "online" row. Click row = set presence
+   (Unicorn: existing settings_presence flow root.rs:6556-6583 + server call it
+   already makes — reuse, restyle) and close.
+   Custom-status dialog (voice-status-dialog-content-main.tsx): text field +
+   clear-after options (Don't clear / Today / Tomorrow / …) — server has NO
+   custom-status field (presence is a plain string). v1: LOCAL-ONLY custom
+   status persisted in settings.json with expiry (port expiry logic:
+   CustomStatus{text, clearAfter: never|today|tomorrow|.., expiresAt} +
+   getActiveCustomStatus check), shown in popover/footer; do NOT add a server
+   field in this UI pass. If local-only feels wrong, drop the dialog — no fake.
+   Sub-popover (voice-status-popover-content-sub.tsx, hover actions under the
+   card): READ that file in the rediscord clone before building; v1 may skip
+   it entirely (profile card + status row are the core).
+
+4.14 Conversation view (dm-channel.tsx + dm-chat/index.tsx)
+  Structure: PageHeader (avatar sm + name semibold sm; right cluster §4.9,
+  call icon only when user is a person) / scroll column / pinned composer.
+  Hero (UserProfileInfo): Avatar scale-[2] left-4 top-4 mb-12; name text-3xl
+  font-bold; username text-xl font-semibold my-3; sub text-base gray-300
+  "this is the beginning of your story with {name}" (adapt copy to Unicorn
+  voice, keep structure); actions row my-4 text-[14px] gap-4: muted note
+  ("no shared servers" -> Unicorn equivalent or omit) + Add/Delete Friend pill
+  (px-3 py-0.5 rounded; add: bg blue-500 hover blue-600; delete: bg gray-600
+  hover gray-500; white text; transition-colors) + Block pill gray-600.
+  (Rediscord reuses this screen for servers with isServer: hide person actions
+  and call — Unicorn guild views keep their own rich rendering; only borrow
+  the hero/date/message/composer anatomy.)
+  Date divider: flex items-center: 1px line flex-1 / label px-1 text-xs
+  font-semibold gray-400 whitespace-nowrap "{d} {Month} {yyyy}" / line flex-1.
+  Message groups (ChatDM): consecutive same-author = compact (avatar h-0
+  opacity-0, no name row, my-0; group head my-4). Head row: name text-sm
+  font-semibold + time ml-2 text-xs gray-400 (toLocaleString full).
+  Hover-time: absolute top-1.5 left-0 text-xs gray-400, visible only while
+  hovering the body text (time-only "h:mm AM"). Body: break-words pr-12 (48px
+  right pad for hover actions), default 16px, colour inherits gray-100.
+  Call-system row: flex items-center gap-2 py-1 text-xs gray-300: green phone
+  glyph 18px + actor name white + text + time text-xs gray-400.
+  Auto-scroll: sentinel after last message scrollIntoView smooth on change.
+   GPUI: ScrollHandle scroll_to_offset(max_offset) jump (llms:2595) — smooth
+   scrolling is not available; jump-cut is acceptable and matches most native apps.
+  Composer (InputField, absolute bottom-0 inset-x-0 mx-6 mb-4 z-10 over an
+  h-8 foreground fade strip z-9): startIcon plus-circle 22px gray-400
+  hover gray-200 (Unicorn: attach action — real); input py-2 pl-12 pr-36,
+  placeholder gray-600 "write something to @{name}" (Unicorn: "Message
+  @{name}" — avoid rediscord's lowercase phrasing); endIcon cluster absolute
+  right-4 gap-2.5 gray-400 hover gray-300 size 22: gift/gif/file/smile in
+  rediscord -> Unicorn REAL actions only (attach file, emoji picker if exists,
+  sticker/gif ONLY if feature exists — else drop icons, no decoration buttons).
+  Enter-to-send MUST ignore IME composition + repeats (rediscord:163-172:
+  !isComposing && keyCode!==229 && !repeat). GPUI text_field.rs: check for
+  IME/composing support first (grep "composition" in components/text_field.rs
+  + llms.txt input-method sections); if missing, send-on-Enter only when not
+  composing via the field's existing key-action plumbing — add the guard,
+  don't ship broken IME-Enter.
+
+4.15 Dialog (ui/dialog/index.tsx) — modal shell spec
+  Overlay: fixed inset-0 bg black/80 backdrop-blur-sm z-50.
+  Content: centred (left/top 50%, translate -50%), w-full max-w-lg (512px),
+  grid gap-4(16), bg midground, p-6(24), shadow-lg, rounded-lg(8px);
+  motion: fade + zoom-95->100 (+slide) 200ms.
+  Close X: absolute right-4 top-4, 16px glyph, opacity .7 -> 1 hover,
+  sr-only "Close". Header: flex-col space-y-1.5 text-left; Title text-lg(18)
+  font-semibold tracking-tight leading-none; Description text-sm gray-ish.
+  Footer: row justify-end gap-2 (col-reverse on mobile).
+  GPUI: Unicorn render_modal() (root.rs:5927) + Modal enum is the machinery —
+  restyle ITS shell to: full-window absolute overlay div bg_rgb_alpha(black,
+  0.8) with on_click close (and stop_propagation on card), centred card
+  w(px(512)) p(px(24)) rounded(px(8)) bg theme bg_sidebar, gap(px(16)),
+  shadow. Backdrop blur does NOT exist in GPUI 0.3 — plain 80% black is the
+  correct port (note the delta in code comment). Zoom/fade via
+  with_animation optional v2 (§4.17).
+
+4.16 Select (ui/select/index.tsx)
+  Trigger: h-10(40) w-full flex justify-between items-center rounded-md border
+  bg background px-3 py-2 text-sm white; chevron-down 16px opacity-50.
+  Content: min-w-[8rem] rounded-md border gray-800 bg midground shadow-md p-1.
+  Item: relative flex w-full py-1.5 pl-4 pr-2 text-sm gray-300 hover
+  bg-foreground text-white; selected check: absolute right-4 14px box with
+  check glyph in primary circle.
+  GPUI: build components/select.rs as RenderOnce: trigger div (id, on_click
+  toggles open state stored via window.use_state or RootView field per modal),
+  menu = absolute div below (parent relative), items w/ check dot when
+  selected, outside-click/Esc closes (same catcher pattern as popovers).
+  Use for: device pickers, settings dropdowns (replace ad-hoc rows only when
+  touching that settings section — don't mass-rewrite settings in UI pass).
+
+4.17 Skeletons + loading gates (demo-loading-gate + *-skeleton.tsx files)
+  Rediscord: DemoLoadingGate swaps fallback skeleton <-> content after 1000ms
+  (mock delay, demo-only — comments in source say don't copy for production).
+  Skeleton geometries to mirror (as BLOCKS, not the gate): rail column w-70
+  (side-menu-skeleton), sidebar blocks (dm-layout-skeleton), friend rows
+  (friend-list-skeleton), DM rows (dm-channel-list-skeleton), avatar circles
+  (avatar-skeleton), page header bar (page-header-skeleton), active-now cards
+  h-[70px] rounded-md bg-gray-900 animate-pulse, text lines (text-skeleton:
+  h-3/4 bars), input-skeleton (h-10 rounded bg).
+  GPUI: blocks bg theme bg_hover with with_animation(Animation::new(900ms)
+  .repeat(), opacity pulse 0.45<->1.0) — llms.txt Animations (line 2614).
+  Gate on REAL state only: REST in-flight (api run_blocking futures), WS not
+  yet synced flags in RootView. Never a fixed timer.
+
+4.18 Active Now panel (active-now-panel/*)
+  Column w-[360px] (hidden below md), header "Active Now" (panel index) +
+  List of cards: ListItem-like border 1px gray-800 bg midground p-4(16) gap-3:
+  Avatar md flex-none + col flex-1 truncate: name gray-100 text-sm; activity
+  line h-4 text-xs leading-3 "{game} - {N} hours" (hours = whole hours since
+  activity start); right: game icon 24px contain. Hover tooltip (side left,
+  offset 15, w-[200px] p-2 text-xs leading-3): menu rows h-8 px-2 rounded
+  hover bg blue-600: "Message" + divider my-1 + profile row (avatar 24 + name).
+  Empty: p-4 text-center: bold "quiet for now..." mb-4 + text-sm explanation.
+  Unicorn data reality: server presence has NO game/activity field. Adapt:
+  cards = friends currently in voice channels + online friends without
+  activity (subline = "In voice · {channel}" / presence label). Keep card
+  chrome/tooltip menu (Message -> opens DM, real). Do not fake "Playing".
+
+--------------------------------------------------------------------------------
+5. PAGE-LEVEL COMPOSITIONS
+--------------------------------------------------------------------------------
+Friends page ("Direct messages" home): PageHeader[person icon 22 gray-500 +
+"Friends" semibold sm + vertical divider + TabGroup] / content row:
+[FriendList flex-1 px-6 pt-4] [ActiveNow 360px]. (app/(dm)/channels/me/page.tsx)
+DM page: DMLayout sidebar (§4.12) + Page[ PageHeader(avatar+name) /
+scroll(hero, date divider, grouped messages) / composer pinned ].
+Server page: rediscord reuses DM screen with isServer (pseudo-user header,
+no hero actions/call). UNICORN DIVERGENCE (intentional): guild view keeps
+Unicorn's channel sidebar (categories, text/voice rows, unread badges, voice
+participants under channels) and member list — borrow ONLY rediscord chrome:
+rail (70) + sidebar shell (240, header, footer user panel) + page header (48,
+shadow) + message grouping + composer shell + ListItem row styling.
+
+--------------------------------------------------------------------------------
+6. GPUI CONVERSION PRECAUTIONS (the part that bites — read twice)
+--------------------------------------------------------------------------------
+P1. Tailwind != GPUI layout engines. GPUI div() is flexbox-like ONLY:
+    no CSS grid (there IS .grid() in 0.3 per llms but prefer flex rows/cols),
+    no margins collapsing, no % heights against auto parents, no sticky.
+    Express every redlord flex/gap/justify with div().flex().gap(px()) etc.
+    Absolute overlays need an explicit .relative() parent with definite size.
+P2. Hover groups: GPUI 0.3 DOES have group()/group_hover() (llms.txt:2588) —
+    rediscord's group-hover/list-item and group-hover username reveals port
+    directly. If a refinement property doesn't exist (e.g. corner radius on
+    hover), fall back to hovered-id state in the view + cx.notify().
+P3. Nested clickables: trailing buttons (DM delete X, friend actions) MUST be
+    siblings of the row's click div (rediscord trailing pattern). Child clicks
+    bubble in GPUI unless stopped; sibling+group_hover avoids the issue and
+    matches rediscord exactly.
+P4. Every clickable row needs a stable id (channel/user/server id strings).
+    In uniform_list processors use the item id, NOT the index (reorder-safe).
+    Forgetting .id() compiles but hover/click state silently misbehaves.
+P5. cx.notify() or it didn't happen: every handler that mutates RootView
+    fields must end with cx.notify() (connection pattern connect.rs:100-121).
+    Hover-only changes: notify is needed too (redraw) — keep hover state
+    minimal (single Option<SharedString>) to limit redraw cost in long lists.
+P6. Text metrics: Segoe UI (Unicorn) vs Open Sans (rediscord) differ by ~1px
+    per line at 14px. Truncation (truncate()) will bite at slightly different
+    points — acceptable; verify no layout depends on exact text width
+    (badges use min-w + px padding, fine).
+P7. Colours by VALUE not name (§2.2): rediscord gray-800 = #40444C, NOT stock
+    #1F2937. When transcribing a class, look up §2.2 hex first. All other
+    colours in Unicorn components MUST come from theme accessors (§2.1 rule).
+P8. Images: gpui::img(String url) loads async internally; area shows blank
+    until loaded — pair with bg colour behind (avatar fallback pattern) so
+    rows don't flash hollow. Local files via img(path). Remote avatars come
+    from Unicorn server base URL concatenation (existing root.rs pattern) —
+    never hotlink pravatar/picsum placeholders from rediscord mocks.
+P9. Tooltips/popovers positioning: Radix handles collision/flip; GPUI does
+    not. Clamp manually: rail tooltips at right edge are safe (rail is at
+    window left); header popovers near right edge need right-anchoring
+    (use .right(px) offsets instead of left). Test at 900px min window.
+P10. Scrollbars: verify GPUI 0.3 overflow_y_scroll rendering first thing
+     (Phase A). If native bars appear everywhere, that's the v1 reality —
+     document it; custom thin thumbs are polish, not v1 scope. The rail must
+     hide its bar if the API allows (overflow without scrollbar rendering);
+     if impossible in 0.3, note as known delta.
+P11. Emoji/unicode in rows: rediscord relies on react-icons svgs; Unicorn
+     root.rs renders some glyphs as text. Unify on svg() icons (§0) — text
+     emoji fallback widths break 32px footer buttons. Emoji in MESSAGE BODY
+     stays text (existing markdown-lite rendering) — untouched by this brief.
+P12. Focus/text input: extend components/text_field.rs (822 lines, already
+     has focus handles/bindings bind_text_field_keys main.rs:20). Add size
+     variants + icon slots there. IME-Enter guard (§4.14) is mandatory.
+P13. root.rs is 13,937 lines: new primitives go in src/components/
+     (avatar.rs, badge.rs, buttons.rs, list_item.rs, icon.rs, select.rs) as
+     RenderOnce components or plain fn builders following text_field.rs
+     style; root.rs calls them. Do NOT refactor root.rs wholesale — restyle
+     in place per phase (§7), one surface at a time, screenshot each.
+P14. Window is 1280x780 default, min 900x560 (main.rs:21-25). Rediscord
+     responsive breakpoints (md=768) map to: hide ActiveNow <1024px width,
+     hide header chat icon <768px (never triggers at min 900 — keep anyway
+     via viewport check for future smaller mins). Test BOTH sizes per phase.
+
+--------------------------------------------------------------------------------
+7. IMPLEMENTATION PLAN (phases, in order; screenshot-verify each)
+--------------------------------------------------------------------------------
+Phase A — Foundations (no visual change):
+  theme.rs: confirm slate == §2.1 values (already ✓ — diff them), add SPACING
+  consts (RAIL_W=70, SIDEBAR_W=240, PAGE_X=310, HEADER_H=48) + use at
+  root.rs:10911 (72->70) and page offset. Verify GPUI scrollbar behaviour +
+  group_hover/StyleRefinement fields + tooltip API in llms.txt/registry src.
+  assets/icons/: create initial set (mic, mic-off, headphones, headphones-off,
+  gear, search, x, check, plus, chevron-right/down, chat, phone, users, inbox,
+  hash, volume-2, dots-vertical, smile, paperclip, home/DM horn) as SVGs.
+Phase B — Primitives: components/avatar.rs (Avatar+StatusBadge §4.2),
+  badge.rs (§4.3), buttons.rs (primary/rounded/voice §4.4), list_item.rs
+  (List/ListItem+trailing §4.5), icon.rs helper. Unit-test pure fns
+  (badge cap "99+", status->colours) like screen.rs encoder_tests.
+Phase C — Rail + sidebar shells: restyle server rail (§4.1: pill, radius,
+  bordered badge, tooltips, DM button), sidebar column (FindChat §4.8,
+  DMHeaderMenu §4.12 adapted, DM list §4.5 incl. trailing X + create-DM
+  popover §4.10 wired to existing dm/open API), guild channel list restyled
+  on ListItem (categories/voice rows keep Unicorn behaviour).
+Phase D — User panel + profile popover (§4.12-4.13) wired to real
+  VoiceService mute/deafen + existing presence setter; local-only custom
+  status in settings.json (expiry logic ported + unit tests) or defer dialog.
+Phase E — Friends page (§4.11 + §4.6 tabs + §4.18 ActiveNow adapted):
+  search, counts, empty states, accept/decline/message/more wired to api.rs
+  friend endpoints; username validation fn + tests (port result messages).
+Phase F — Conversation (§4.14): hero, date divider, grouped messages restyle
+  (keep Unicorn markdown/reactions/reply rendering — restyle chrome only),
+  composer shell w/ real actions only, IME Enter guard, quick-switcher
+  restyle + prefix filters (§4.8).
+Phase G — Skeletons (§4.17) on real loading flags; header polish (§4.9);
+  select.rs (§4.16) only where a settings section is touched anyway.
+
+--------------------------------------------------------------------------------
+8. ACCEPTANCE CHECKLIST (visual + behavioural)
+--------------------------------------------------------------------------------
+[ ] Rail 70px: 48px icons circle->squircle on hover/active, white pill sizes
+    (active full-8, idle 24 centred, hidden otherwise), badge caps at 99+,
+    name tooltip at right offset ~15px, DM button primary when active.
+[ ] Sidebar 240px: 48px find-chat header w/ Ctrl-K chip; section header +
+    plus tooltip; DM rows: 32px avatar + activity subline, X appears only on
+    row hover/focus and row text gains right padding.
+[ ] User footer: avatar+name+status button opens 360px profile popover;
+    status submenu hover=primary rows w/ correct badge inversion; mic/deafen
+    slash icons reflect REAL voice state; gear opens Settings.
+[ ] Friends: tab bar matches (incl. green Add Friend + pending badge);
+    search clears via X icon swap; counts line; empty states per tab;
+    pending rows show request actions and NO presence dot; Add Friend
+    validation messages exact; disabled submit at empty input.
+[ ] Conversation: group-head-only avatar/name/timestamp; hover time-only
+    timestamp; date divider; hero block; composer icons right-aligned and
+    only real actions; Enter sends, IME-Enter doesn't; auto-scroll on receive.
+[ ] Quick switcher: Ctrl+K opens, LAST CHANNELS section + tip line render,
+    @/#/* prefixes filter, Esc/outside click closes.
+[ ] All 8 themes: switch instantly, no hardcoded hex in new components
+    (grep components/ for "0x" outside theme.rs — only status semantics OK).
+[ ] 900x560 min window: no clipped footer, ActiveNow hidden, rail tooltips
+    don't overflow right edge, popovers anchored sanely.
+[ ] cargo test green (existing 2 encoder tests + new unit tests).
+
+--------------------------------------------------------------------------------
+9. SOURCE MAP (rediscord file -> UniGPUI home) + REFERENCES
+--------------------------------------------------------------------------------
+  tailwind.config.ts, app/globals.css ........ theme.rs (tokens) + Phase A consts
+  layout/sidemenu/* .......................... root.rs rail render (~10911)
+  layout/sidebar, islets/dm-layout ........... root.rs sidebar render (~11132)
+  layout/page/*, layout/header ............... root.rs workspace header (10373)
+  ui/avatar, ui/badge/* ...................... components/avatar.rs, badge.rs
+  ui/button/*, ui/hybrid ..................... components/buttons.rs
+  ui/list .................................... components/list_item.rs
+  ui/input/* ................................. components/text_field.rs (extend)
+  ui/tooltip, ui/popover, ui/dialog .......... root.rs Modal/popover shells (restyle)
+  ui/select .................................. components/select.rs (new, Phase G)
+  ui/tab-group, islets/friends-tab-group ..... root.rs friends header
+  islets/friend-list/* ....................... root.rs friends view (~12687+)
+  islets/dm-channel-list/*, find-chat-button . root.rs DM sidebar
+  islets/dm-header-menu ...................... root.rs DM sidebar top rows
+  islets/dm-channel + dm-chat ................ root.rs conversation render
+  islets/user-info-in-chat ................... conversation hero
+  islets/voice-status-footer/* ............... root.rs user panel + render_user_menu (3856)
+  islets/search-modal ........................ Modal::QuickSwitch restyle
+  islets/active-now-panel .................... friends right column
+  lib/entities/user.ts (statuses) ............ presence mapping §4.2 (no new fields)
+  lib/state/* (zustand) ...................... RootView fields (no global stores)
+  lib/utils/custom-status.ts ................. local custom-status expiry (Phase D)
+  state/friendRequest-list.ts validation ..... Rust fn + unit tests (Phase E)
+  lib/utils/mock.ts .......................... DATA SHAPES ONLY — never mock data in prod UI
+
+Rediscord clone path used for this brief: measured from igorm84/rediscord@main
+(files cited inline as file:line in sections above). Pixel values are from
+source classes, not screenshots — when in doubt, the cited file wins.
+
+Known rediscord gaps (do not copy): demo loading gate + MOCK_DELAY, pravatar/
+picsum avatars, hardcoded DM notificationCount=432 (side-menu-track.tsx:58),
+Nitro/Message-requests dead entries, gift/GIF composer icons, stub
+audio-video-calls component, single-line composer, no guild channel/member
+lists, "DISCORD MEMBER SINCE" copy and hashtag.png asset.
+================================================================================
+END OF BRIEF
+================================================================================
